@@ -292,6 +292,28 @@
       </div>
       <div id="testResult" style="margin-top:10px;font-size:12.5px"></div>
     </div>
+
+    <div class="section-title">底层管理 <span class="count">Elastic Agent</span></div>
+    <div class="panel">
+      <div class="list-item">
+        <div class="sev medium"></div>
+        <div class="main">
+          <div class="t1">底层引擎状态</div>
+          <div class="t2" id="agentSub">检测中…</div>
+        </div>
+        <span class="badge" id="agentBadge">检测中</span>
+      </div>
+      <div style="padding:12px 16px;display:flex;gap:10px;flex-wrap:wrap">
+        <button class="mini-btn primary" id="agentInstallBtn">⬇ 安装底层引擎</button>
+        <button class="mini-btn" id="agentRestartBtn">↻ 重启底层服务</button>
+        <button class="mini-btn" id="dbUpdateBtn">🔄 更新数据库规则库</button>
+      </div>
+      <div id="agentInstallProg" style="display:none;padding:0 16px 12px">
+        <div class="progress-track"><div class="progress-fill" id="agentProgFill"></div></div>
+        <div class="progress-label" id="agentProgLabel">安装中…</div>
+      </div>
+      <div id="dbStatus" style="padding:0 16px 12px;font-size:12px;color:var(--muted)">数据库状态检测中…</div>
+    </div>
   </div>
 </div>
 
@@ -550,9 +572,85 @@ $('demoToggle').addEventListener('click', async () => {
   if (r) { toast('演示模式: ' + (r.demo_mode ? '开' : '关')); loadStatus(); }
 });
 
+/* ---------- 底层管理 ---------- */
+async function loadAgentStatus() {
+  const st = await api('/api/agent/status');
+  if (!st) return;
+  const badge = $('agentBadge'), sub = $('agentSub');
+  if (st.installed) {
+    badge.textContent = '已安装'; badge.className = 'badge ok';
+    sub.textContent = '版本 ' + (st.version || '?') + ' · 服务 ' + (st.service || '?') +
+      (st.service === 'active' ? ' ✓' : ' ✗');
+  } else {
+    badge.textContent = '未安装'; badge.className = 'badge danger';
+    sub.textContent = '点击下方按钮安装底层引擎（Elastic Agent + 检测规则）';
+  }
+}
+
+async function pollAgentInstall() {
+  const st = await api('/api/agent/install/status');
+  if (!st || !st.running) return;
+  $('agentInstallProg').style.display = 'block';
+  $('agentProgFill').style.width = (st.progress || 0) + '%';
+  $('agentProgLabel').textContent = st.phase || '安装中…';
+  if (st.progress >= 100 && st.phase === '安装完成') {
+    $('agentInstallProg').style.display = 'none';
+    toast('底层引擎安装完成');
+    loadAgentStatus();
+    return;
+  }
+  setTimeout(pollAgentInstall, 800);
+}
+
+$('agentInstallBtn').addEventListener('click', async () => {
+  $('agentInstallBtn').disabled = true; $('agentInstallBtn').textContent = '安装中…';
+  await api('/api/agent/install', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+  });
+  pollAgentInstall();
+});
+
+$('agentRestartBtn').addEventListener('click', async () => {
+  const r = await api('/api/agent/restart', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+  });
+  if (r) toast(r.ok ? '底层服务已重启' : '重启失败: ' + (r.msg || ''));
+  loadAgentStatus();
+});
+
+async function loadDbStatus() {
+  const st = await api('/api/db/status');
+  if (!st) return;
+  const box = $('dbStatus');
+  clear(box);
+  const rules = st.rules || {};
+  box.appendChild(el('span', '', '规则库: ' + (rules.rules_version || '无') +
+    ' · ' + (rules.count || 0) + ' 条规则'));
+  if (st.es_connected) {
+    box.appendChild(el('span', '', ' · ES 已连接（' + (st.index_count || 0) + ' 个索引）'));
+  } else {
+    box.appendChild(el('span', '', ' · ES 未连接'));
+  }
+}
+
+$('dbUpdateBtn').addEventListener('click', async () => {
+  const r = await api('/api/db/update', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+  });
+  if (r && r.results) {
+    const ok = r.results.filter(x => x.ok).length;
+    toast('数据库更新完成: ' + ok + '/' + r.results.length + ' 项成功');
+    loadDbStatus();
+  }
+});
+
 /* ---------- init ---------- */
 loadStatus();
+loadAgentStatus();
+loadDbStatus();
 setInterval(loadStatus, 30000);
+setInterval(loadAgentStatus, 30000);
+setInterval(loadDbStatus, 60000);
 </script>
 </body>
 </html>

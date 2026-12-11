@@ -54,6 +54,7 @@ DEFAULT_SETTINGS = {
 DEFAULT_STATE = {
     "scan": {"running": False, "progress": 0, "phase": "", "files_scanned": 0,
              "threats_found": 0, "finished_at": None, "type": ""},
+    "agent_install": {"running": False, "progress": 0, "phase": "", "rc": None, "log": ""},
 }
 
 _lock = threading.Lock()
@@ -312,6 +313,152 @@ def scan_worker():
             return
 
 
+# ---------------------------------------------------------------- 底层管理 (Elastic Agent)
+
+ED_DIR = "/var/lib/elastic-defend"
+ELASTIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "elastic")
+INSTALL_SH = os.path.join(ELASTIC_DIR, "install.sh")
+RULES_FILE = os.path.join(ELASTIC_DIR, "rules.json")
+POLICY_DIR = os.path.join(ED_DIR, "policy")
+SERVICE_NAME = "elastic-defend-agent.service"
+
+
+def _run(cmd, timeout=30):
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, timeout=timeout, check=False)
+        return res.returncode, res.stdout, res.stderr
+    except Exception as e:
+        return -1, "", str(e)
+
+
+def _agent_arch_dir():
+    try:
+        import platform
+        machine = platform.machine().lower()
+    except Exception:
+        machine = ""
+    for prefix in ("x86_64", "aarch64", "armv7l", "arm64", "arm"):
+        if machine.startswith(prefix[:4]) or machine == prefix:
+            return os.path.join(ED_DIR, "elastic-agent-" + ("x86_64" if prefix.startswith("x86") else
+                                                          ("arm64" if prefix in ("aarch64", "arm64") else "arm")))
+    return os.path.join(ED_DIR, "elastic-agent")
+
+
+def agent_status():
+    """底层 Agent 状态：是否已安装、版本、服务运行状态。"""
+    installed = False
+    version = None
+    arch_dir = _agent_arch_dir()
+    for cand in (os.path.join(ED_DIR, "elastic-agent-x86_64", "elastic-agent"),
+                  os.path.join(ED_DIR, "elastic-agent-arm64", "elastic-agent"),
+                  os.path.join(ED_DIR, "elastic-agent-arm", "elastic-agent")):
+        if os.path.isfile(cand):
+            installed = True
+            break
+    if installed:
+        try:
+            with open(os.path.join(ED_DIR, ".installed-version")) as f:
+                version = f.read().strip()
+        except OSError:
+            version = "unknown"
+    rc, out, _ = _run(["systemctl", "is-active", SERVICE_NAME], timeout=5)
+    service = out.strip() if rc == 0 else "unknown"
+    log_tail = ""
+    try:
+        with open(os.path.join(ED_DIR, "install.log"), "r", encoding="utf-8", errors="replace") as f:
+            log_tail = "".join(f.readlines()[-5:])
+    except OSError:
+        pass
+    return {"installed": installed, "version": version, "service": service,
+            "service_name": SERVICE_NAME, "log_tail": log_tail[-500:]}
+
+
+def agent_install_worker(settings):
+    """后台执行 install.sh，进度写入 state。"""
+    st = get_state()
+    st["agent_install"] = {"running": True, "progress": 10, "phase": "下载 Elastic Agent…"}
+    save_state(st)
+    env = os.environ.copy()
+    env["DEFEND_ES_URL"] = settings.get("es_url", "http://127.0.0.1:9200")
+    env["DEFEND_ES_USER"] = settings.get("es_user", "elastic")
+    env["DEFEND_ES_PASS"] = settings.get("es_password", "")
+    env["DEFEND_ENROLL_TOKEN"] = settings.get("enroll_token", "")
+    try:
+        os.makedirs(ED_DIR, exist_ok=True)
+    except OSError:
+        pass
+    with _lock:
+        st = get_state()
+        st["agent_install"]["progress"] = 30
+        st["agent_install"]["phase"] = "解压安装中…"
+        save_state(st)
+    rc, out, err = _run(["bash", INSTALL_SH], timeout=300)
+    with _lock:
+        st = get_state()
+        st["agent_install"] = {"running": False, "progress": 100 if rc == 0 else 0,
+                                "phase": "安装完成" if rc == 0 else "安装失败(rc=%d)" % rc,
+                                "rc": rc, "log": (out + err)[-800:]}
+        save_state(st)
+
+
+def db_status(settings):
+    """底层数据库状态：规则库版本/条数、ES 连通性、索引概览。"""
+    rules = {"rules_version": "未安装", "count": 0, "source": ""}
+    try:
+        with open(RULES_FILE, "r", encoding="utf-8") as f:
+            r = json.load(f)
+        rules = {"rules_version": r.get("rules_version", "?"),
+                  "count": len(r.get("rules", [])),
+                  "source": r.get("source", "")}
+    except Exception:
+        pass
+    es_ok = False
+    es_error = ""
+    index_count = 0
+    if es_configured(settings):
+        try:
+            es_request(settings, "GET", "/_cat/indices?format=json", timeout=4)
+            es_ok = True
+        except Exception as e:
+            es_error = str(e)[:150]
+        try:
+            stats = es_request(settings, "GET", "/_cat/indices?format=json", timeout=4)
+            if isinstance(stats, list):
+                index_count = len(stats)
+        except Exception:
+            pass
+    return {"rules": rules, "es_connected": es_ok, "es_error": es_error,
+            "index_count": index_count}
+
+
+def db_update(settings):
+    """更新底层数据库：应用规则库到策略目录 + ES 缓存清理。返回结果摘要。"""
+    results = []
+    try:
+        os.makedirs(POLICY_DIR, exist_ok=True)
+        with open(RULES_FILE, "r", encoding="utf-8") as f:
+            rules = json.load(f)
+        with open(os.path.join(POLICY_DIR, "rules.lock"), "w", encoding="utf-8") as f:
+            json.dump({"rules_version": rules.get("rules_version"),
+                        "applied_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        "count": len(rules.get("rules", []))}, f, ensure_ascii=False)
+        results.append({"step": "规则库应用", "ok": True,
+                          "msg": "版本 %s · %d 条规则已写入策略目录" % (
+                              rules.get("rules_version", "?"), len(rules.get("rules", [])))})
+    except Exception as e:
+        results.append({"step": "规则库应用", "ok": False, "msg": str(e)[:150]})
+    if es_configured(settings):
+        try:
+            es_request(settings, "POST", "/_cache/clear", timeout=5)
+            results.append({"step": "ES 缓存清理", "ok": True, "msg": "已清理查询缓存"})
+        except Exception as e:
+            results.append({"step": "ES 缓存清理", "ok": False, "msg": str(e)[:150]})
+    else:
+        results.append({"step": "ES 缓存清理", "ok": False, "msg": "未配置 Elasticsearch，跳过"})
+    return results
+
+
 # ---------------------------------------------------------------- HTTP handler
 
 class Handler(BaseHTTPRequestHandler):
@@ -401,6 +548,12 @@ class Handler(BaseHTTPRequestHandler):
                         "es_api_key_set": bool(settings.get("es_api_key")),
                         "agent_id": settings.get("agent_id", ""),
                         "demo_mode": settings.get("demo_mode")})
+        elif p.endswith("/api/agent/status"):
+            self._json(agent_status())
+        elif p.endswith("/api/agent/install/status"):
+            self._json(get_state().get("agent_install", {"running": False}))
+        elif p.endswith("/api/db/status"):
+            self._json(db_status(settings))
         else:
             self._serve_static(p)
 
@@ -450,6 +603,14 @@ class Handler(BaseHTTPRequestHandler):
             s["demo_mode"] = new
             save_settings(s)
             self._json({"demo_mode": new})
+        elif p.endswith("/api/agent/install"):
+            threading.Thread(target=agent_install_worker, args=(settings,), daemon=True).start()
+            self._json({"started": True, "phase": "底层安装中…"})
+        elif p.endswith("/api/agent/restart"):
+            rc, out, err = _run(["systemctl", "restart", SERVICE_NAME], timeout=30)
+            self._json({"ok": rc == 0, "rc": rc, "msg": (out + err).strip()[:200]})
+        elif p.endswith("/api/db/update"):
+            self._json({"results": db_update(settings)})
         else:
             self._send(404, json.dumps({"error": "not found"}))
 
