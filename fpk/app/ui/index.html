@@ -465,6 +465,10 @@
           <span class="step" data-step="done">完成</span>
         </div>
       </div>
+      <div id="agentErr" style="display:none;margin:0 16px 12px;padding:10px 12px;border-radius:8px;background:rgba(239,68,68,.08);border:1px solid rgba(239,68,68,.3)">
+        <div style="font-size:13px;color:var(--red,#ef4444);font-weight:600" id="agentErrMsg">安装失败</div>
+        <pre id="agentErrLog" style="margin:8px 0 0;max-height:160px;overflow:auto;font-size:11px;white-space:pre-wrap;color:var(--muted)"></pre>
+      </div>
       <div id="dbStatus" style="padding:0 16px 12px;font-size:12px;color:var(--muted)">数据库状态检测中…</div>
     </div>
   </div>
@@ -480,7 +484,13 @@
 <div class="toast" id="toast"></div>
 
 <script>
-const API = '';
+/* API 基址：应用挂在飞牛网关子路径（/app/elastic-defend/）下，绝对路径 /api 会打到 fnOS 根导致 404。
+   取当前页面目录作为前缀，兼容直接访问与网关访问。 */
+const API = (() => {
+  let p = location.pathname || '/';
+  if (!p.endsWith('/')) p = p.replace(/\/[^/]*$/, '/');
+  return p.replace(/\/$/, '');
+})();
 const $ = (id) => document.getElementById(id);
 let scanTimer = null;
 
@@ -517,9 +527,17 @@ function toast(msg, type) {
 
 async function api(path, opts) {
   try {
-    const r = await fetch(API + path, opts || { cache: 'no-store' });
-    return await r.json();
-  } catch (e) { return null; }
+    const o = Object.assign({ cache: 'no-store', credentials: 'same-origin' }, opts || {});
+    const r = await fetch(API + path, o);
+    const txt = await r.text();
+    let data = null;
+    try { data = JSON.parse(txt); } catch (_) { data = null; }
+    if (!r.ok || data === null) {
+      console.warn('[api]', path, r.status, txt.slice(0, 120));
+      return data && typeof data === 'object' ? Object.assign({ _httpError: r.status }, data) : null;
+    }
+    return data;
+  } catch (e) { console.warn('[api]', path, e); return null; }
 }
 
 /* ---------- tabs ---------- */
@@ -778,22 +796,43 @@ $('demoToggle').addEventListener('click', async () => {
 });
 
 /* ---------- 底层管理 ---------- */
+const SERVICE_TEXT = { active: '运行中', inactive: '已停止', failed: '启动失败',
+  activating: '启动中', deactivating: '停止中', unknown: '未知' };
+
 async function loadAgentStatus() {
-  const st = await api('/api/agent/status');
-  if (!st) return;
   const badge = $('agentBadge'), sub = $('agentSub');
-  if (st.installed) {
-    badge.textContent = '已安装'; badge.className = 'badge ok';
-    sub.textContent = '版本 ' + (st.version || '?') + ' · 服务 ' + (st.service || '?') +
-      (st.service === 'active' ? ' ✓' : ' ✗');
+  const st = await api('/api/agent/status');
+  if (!st || st._httpError) {
+    badge.textContent = '连接失败'; badge.className = 'badge danger';
+    sub.textContent = '无法连接安全中心后台服务，请刷新页面或在应用中心重启本应用';
+    return;
+  }
+  if (agentInstalling) return; // 安装中由进度轮询接管显示
+  setInstallBtn(st.installed ? '重新安装底层引擎' : '安装底层引擎', false);
+  if (st.installed && st.healthy) {
+    badge.textContent = '运行正常'; badge.className = 'badge ok';
+    sub.textContent = 'Elastic Agent ' + (st.version || '?') + ' · 服务' + SERVICE_TEXT.active;
+  } else if (st.installed) {
+    badge.textContent = '服务异常'; badge.className = 'badge warn';
+    sub.textContent = 'Elastic Agent ' + (st.version || '?') + ' · 服务' +
+      (SERVICE_TEXT[st.service] || st.service) + '，可点击「重启底层服务」';
   } else {
     badge.textContent = '未安装'; badge.className = 'badge danger';
-    sub.textContent = '点击下方按钮安装底层引擎（Elastic Agent + 检测规则）';
-    if (!agentInstallStarted) { startAgentInstall(); }
+    sub.textContent = '底层引擎随应用内置（离线安装，无需联网），正在自动安装…';
+    if (!autoInstallTried) { autoInstallTried = true; startAgentInstall(); }
   }
 }
 
-let agentInstallStarted = false;
+let agentInstalling = false;
+let autoInstallTried = false;
+
+function setInstallBtn(text, busy) {
+  const btn = $('agentInstallBtn');
+  btn.disabled = !!busy;
+  clear(btn);
+  btn.appendChild(icon(busy ? 'i-refresh' : 'i-download'));
+  btn.appendChild(document.createTextNode(text));
+}
 
 function setAgentStep(step) {
   const order = ['downloading', 'extracting', 'configuring', 'starting', 'healthcheck', 'done'];
@@ -805,39 +844,59 @@ function setAgentStep(step) {
   });
 }
 
+function finishAgentInstall(ok, st) {
+  agentInstalling = false;
+  $('agentInstallProg').style.display = 'none';
+  const box = $('agentErr');
+  if (ok) {
+    box.style.display = 'none';
+    toast('底层引擎安装完成，防护已开启', 'ok');
+  } else {
+    box.style.display = 'block';
+    $('agentErrMsg').textContent = (st && (st.error || st.phase)) || '安装失败（无法连接后台服务）';
+    $('agentErrLog').textContent = (st && st.log) || '';
+    toast('底层引擎安装失败，详情见下方日志', 'err');
+  }
+  loadAgentStatus();
+}
+
+let pollFails = 0;
 async function pollAgentInstall() {
   const st = await api('/api/agent/install/status');
-  if (!st) return;
+  if (!st || st._httpError) {
+    if (++pollFails >= 8) { finishAgentInstall(false, null); return; }
+    setTimeout(pollAgentInstall, 1500); return;
+  }
+  pollFails = 0;
   $('agentInstallProg').style.display = 'block';
   $('agentProgFill').style.width = (st.progress || 0) + '%';
   $('agentProgLabel').textContent = st.phase || '安装中…';
   setAgentStep(st.step || 'downloading');
   if (st.running) { setTimeout(pollAgentInstall, 800); return; }
-  if (st.phase === '安装完成' || st.phase === '安装失败') {
-    $('agentInstallProg').style.display = 'none';
-    const ok = st.phase === '安装完成';
-    toast(ok ? '底层引擎安装完成' : '底层引擎安装失败', ok ? 'ok' : 'err');
-    loadAgentStatus();
-    return;
-  }
-  setTimeout(pollAgentInstall, 800);
+  // 非运行态即终态（完成/失败/未开始），绝不无限轮询
+  finishAgentInstall(st.ok === true || st.phase === '安装完成', st);
 }
 
-function startAgentInstall() {
-  agentInstallStarted = true;
-  const btn = $('agentInstallBtn');
-  btn.disabled = true;
-  clear(btn); btn.appendChild(icon('i-refresh')); btn.appendChild(document.createTextNode('安装中…'));
-  api('/api/agent/install', {
+async function startAgentInstall() {
+  if (agentInstalling) return;
+  agentInstalling = true; pollFails = 0;
+  $('agentErr').style.display = 'none';
+  setInstallBtn('安装中…', true);
+  $('agentBadge').textContent = '安装中'; $('agentBadge').className = 'badge warn';
+  $('agentSub').textContent = '正在从内置安装包部署 Elastic Agent…';
+  $('agentInstallProg').style.display = 'block';
+  $('agentProgFill').style.width = '5%';
+  $('agentProgLabel').textContent = '准备安装…';
+  setAgentStep('downloading');
+  const r = await api('/api/agent/install', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
   });
-  pollAgentInstall();
+  if (!r || r._httpError) { finishAgentInstall(false, { error: '无法提交安装任务：后台服务不可达' }); return; }
+  // started=false 表示已有安装在进行，直接跟随其进度
+  setTimeout(pollAgentInstall, 600);
 }
 
-$('agentInstallBtn').addEventListener('click', () => {
-  if (agentInstallStarted) return;
-  startAgentInstall();
-});
+$('agentInstallBtn').addEventListener('click', () => startAgentInstall());
 
 $('agentRestartBtn').addEventListener('click', async () => {
   const r = await api('/api/agent/restart', {

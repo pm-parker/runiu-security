@@ -31,7 +31,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.4"
 
 SOCKET_PATH = os.environ.get("DEFEND_SOCKET", "/tmp/elastic-defend.sock")
 GATEWAY_PREFIX = os.environ.get("DEFEND_PREFIX", "/app/elastic-defend").rstrip("/")
@@ -345,14 +345,26 @@ def _agent_arch_dir():
     return os.path.join(ED_DIR, "elastic-agent")
 
 
+def _install_log_tail(n=12):
+    try:
+        with open(os.path.join(ED_DIR, "install.log"), "r", encoding="utf-8", errors="replace") as f:
+            return "".join(f.readlines()[-n:])[-1500:]
+    except OSError:
+        return ""
+
+
 def agent_status():
-    """底层 Agent 状态：是否已安装、版本、服务运行状态。"""
+    """底层 Agent 状态：是否已安装、版本、服务运行状态。
+
+    注意：systemctl is-active 在 inactive/failed/activating 时返回码非 0，
+    但 stdout 仍有真实状态文本 —— 必须无条件采用 stdout，否则 UI 永远显示 unknown。
+    """
     installed = False
     version = None
-    arch_dir = _agent_arch_dir()
     for cand in (os.path.join(ED_DIR, "elastic-agent-x86_64", "elastic-agent"),
                   os.path.join(ED_DIR, "elastic-agent-arm64", "elastic-agent"),
-                  os.path.join(ED_DIR, "elastic-agent-arm", "elastic-agent")):
+                  os.path.join(ED_DIR, "elastic-agent-arm", "elastic-agent"),
+                  os.path.join(_agent_arch_dir(), "elastic-agent")):
         if os.path.isfile(cand):
             installed = True
             break
@@ -362,16 +374,15 @@ def agent_status():
                 version = f.read().strip()
         except OSError:
             version = "unknown"
-    rc, out, _ = _run(["systemctl", "is-active", SERVICE_NAME], timeout=5)
-    service = out.strip() if rc == 0 else "unknown"
-    log_tail = ""
-    try:
-        with open(os.path.join(ED_DIR, "install.log"), "r", encoding="utf-8", errors="replace") as f:
-            log_tail = "".join(f.readlines()[-5:])
-    except OSError:
-        pass
+    rc, out, err = _run(["systemctl", "is-active", SERVICE_NAME], timeout=5)
+    service = (out or err).strip().splitlines()[0] if (out or err).strip() else "unknown"
+    if service not in ("active", "inactive", "failed", "activating", "deactivating"):
+        service = "unknown"
+    phase = _agent_phase()
     return {"installed": installed, "version": version, "service": service,
-            "service_name": SERVICE_NAME, "log_tail": log_tail[-500:]}
+            "service_name": SERVICE_NAME, "phase": phase,
+            "healthy": bool(installed and service == "active"),
+            "log_tail": _install_log_tail()}
 
 
 _PHASE_LABELS = {
@@ -396,11 +407,27 @@ def _agent_phase():
         return ""
 
 
+def _agent_install_state():
+    return get_state().get("agent_install") or {}
+
+
+def _reset_phase_file(value="downloading"):
+    """安装前必须重置 phase 文件：否则上一次安装留下的 done/failed 会让本次结果被误判。"""
+    try:
+        os.makedirs(ED_DIR, exist_ok=True)
+        with open(os.path.join(ED_DIR, "phase"), "w") as f:
+            f.write(value)
+    except OSError:
+        pass
+
+
 def agent_install_worker(settings):
     """后台执行 install.sh，实时读取 phase 文件映射进度/阶段标签。"""
     st = get_state()
-    st["agent_install"] = {"running": True, "progress": 5, "phase": "准备安装…"}
+    st["agent_install"] = {"running": True, "progress": 5, "phase": "准备安装…",
+                            "step": "downloading", "log": ""}
     save_state(st)
+    _reset_phase_file("downloading")
     env = os.environ.copy()
     env["DEFEND_ES_URL"] = settings.get("es_url", "http://127.0.0.1:9200")
     env["DEFEND_ES_USER"] = settings.get("es_user", "elastic")
@@ -432,18 +459,18 @@ def agent_install_worker(settings):
         time.sleep(0.5)
     rc = proc.returncode
     ph = _agent_phase()
-    if ph == "done":
-        phase_label, prog = "安装完成", 100
-    elif ph == "failed":
-        phase_label, prog = "安装失败", 0
+    if ph == "done" and rc == 0:
+        phase_label, prog, ok = "安装完成", 100, True
     else:
-        phase_label = "安装完成" if rc == 0 else "安装失败(rc=%d)" % rc
-        prog = 100 if rc == 0 else 0
+        # phase=done 但 rc!=0、或 phase=failed/其它，一律判失败（不再把陈旧 done 当成功）
+        phase_label, prog, ok = "安装失败", 0, False
     with _lock:
         st = get_state()
         st["agent_install"] = {"running": False, "progress": prog,
-                                "phase": phase_label, "rc": rc, "log": "",
-                                "step": ph or "done"}
+                                "phase": phase_label, "ok": ok, "rc": rc,
+                                "log": _install_log_tail(),
+                                "error": "" if ok else ("install.sh 退出码 %d，阶段 %s" % (rc, ph or "未知")),
+                                "step": ph or ("done" if ok else "failed")}
         save_state(st)
 
 
@@ -463,16 +490,12 @@ def db_status(settings):
     index_count = 0
     if es_configured(settings):
         try:
-            es_request(settings, "GET", "/_cat/indices?format=json", timeout=4)
-            es_ok = True
-        except Exception as e:
-            es_error = str(e)[:150]
-        try:
             stats = es_request(settings, "GET", "/_cat/indices?format=json", timeout=4)
+            es_ok = True
             if isinstance(stats, list):
                 index_count = len(stats)
-        except Exception:
-            pass
+        except Exception as e:
+            es_error = str(e)[:150]
     return {"rules": rules, "es_connected": es_ok, "es_error": es_error,
             "index_count": index_count}
 
@@ -597,7 +620,16 @@ class Handler(BaseHTTPRequestHandler):
         elif p.endswith("/api/agent/status"):
             self._json(agent_status())
         elif p.endswith("/api/agent/install/status"):
-            self._json(get_state().get("agent_install", {"running": False}))
+            st = _agent_install_state()
+            if not st:
+                # 从未发起过安装：给出明确终态，避免前端把空状态当成"安装中"死循环轮询
+                self._json({"running": False, "progress": 0, "phase": "未开始",
+                            "step": "", "ok": None, "rc": None,
+                            "log": _install_log_tail(), "error": ""})
+            else:
+                st = dict(st)
+                st["log"] = st.get("log") or _install_log_tail()
+                self._json(st)
         elif p.endswith("/api/db/status"):
             self._json(db_status(settings))
         else:
@@ -650,8 +682,13 @@ class Handler(BaseHTTPRequestHandler):
             save_settings(s)
             self._json({"demo_mode": new})
         elif p.endswith("/api/agent/install"):
-            threading.Thread(target=agent_install_worker, args=(settings,), daemon=True).start()
-            self._json({"started": True, "phase": "底层安装中…"})
+            cur = _agent_install_state()
+            if cur.get("running"):
+                # 并发保护：install.sh 会重写同一批文件/服务，重复触发会互相踩踏
+                self._json({"started": False, "error": "安装已在进行中", "phase": cur.get("phase", "")})
+            else:
+                threading.Thread(target=agent_install_worker, args=(settings,), daemon=True).start()
+                self._json({"started": True, "phase": "底层安装中…"})
         elif p.endswith("/api/agent/restart"):
             rc, out, err = _run(["systemctl", "restart", SERVICE_NAME], timeout=30)
             self._json({"ok": rc == 0, "rc": rc, "msg": (out + err).strip()[:200]})

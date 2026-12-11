@@ -23,6 +23,7 @@ phase() { echo "$1" > "$PHASE_FILE" 2>/dev/null; }
 phase extracting
 echo "[install] start $(date -u +%FT%TZ) arch=$(uname -m) ver=$AGENT_VERSION" >> "$LOG"
 
+phase downloading
 ARCH=$(uname -m)
 case "$ARCH" in
   x86_64)        EARCH=x86_64 ;;
@@ -46,7 +47,9 @@ if [ "$need_install" = "1" ]; then
   if [ -f "$PREBUILT" ] && gzip -t "$PREBUILT" 2>/dev/null; then
     echo "[install] using prebuilt $PREBUILT (offline)" >> "$LOG"
     cp "$PREBUILT" "$ED_DIR/agent.tar.gz"
+    gzip -t "$ED_DIR/agent.tar.gz" 2>/dev/null || { echo "[install] prebuilt copy corrupt" >> "$LOG"; phase failed; exit 4; }
     DL_ARCH="$EARCH"
+    echo "[install] prebuilt ok, size=$(stat -c %s "$ED_DIR/agent.tar.gz" 2>/dev/null)" >> "$LOG"
   else
     # ---- 路径2: 联网多源下载兜底 ----
     BASE="https://artifacts.elastic.co/downloads/beats/elastic-agent"
@@ -56,20 +59,22 @@ if [ "$need_install" = "1" ]; then
     downloaded=0
     for u in $ALT_URLS; do
       echo "[install] trying $u" >> "$LOG"
-      if curl -sfL "$u" -o "$ED_DIR/agent.tar.gz" >> "$LOG" 2>&1; then
-        if gzip -t "$ED_DIR/agent.tar.gz" 2>/dev/null; then
-          downloaded=1
-          echo "[install] downloaded valid gzip from $u" >> "$LOG"
-          break
-        else
-          echo "[install] $u not a valid gzip, retry next" >> "$LOG"
-        fi
+      if curl -fL --connect-timeout 10 --max-time 900 -o "$ED_DIR/agent.tar.gz.part" "$u" >>"$LOG" 2>&1 && \
+         gzip -t "$ED_DIR/agent.tar.gz.part" 2>/dev/null; then
+        mv "$ED_DIR/agent.tar.gz.part" "$ED_DIR/agent.tar.gz"
+        downloaded=1
+        echo "[install] downloaded valid gzip from $u" >> "$LOG"
+        break
+      else
+        echo "[install] $u failed or not a valid gzip, try next" >> "$LOG"
+        rm -f "$ED_DIR/agent.tar.gz.part"
       fi
     done
     if [ "$downloaded" = "0" ]; then
       echo "[install] all sources failed" >> "$LOG"; phase failed; exit 3
     fi
   fi
+  phase extracting
   rm -rf "$TAGDIR"
   tar -xzf "$ED_DIR/agent.tar.gz" -C "$ED_DIR" >> "$LOG" 2>&1 || { echo "[install] extract failed" >> "$LOG"; phase failed; exit 4; }
   # tarball 解出 elastic-agent-<ver>-linux-<arch>/ 目录，归一化为 elastic-agent-<arch>/
@@ -122,7 +127,7 @@ EOF
 
 systemctl daemon-reload >> "$LOG" 2>&1
 systemctl enable elastic-defend-agent.service >> "$LOG" 2>&1
-systemctl restart elastic-defend-agent.service >> "$LOG" 2>&1
+systemctl restart elastic-defend-agent.service >> "$LOG" 2>&1 || echo "[install] systemctl restart rc=$?" >> "$LOG"
 
 phase healthcheck
 # ---- 健康检查: 轮询服务状态直到 active (最多 30 秒) ----
@@ -131,6 +136,8 @@ st=""
 while [ $hc -lt 30 ]; do
   st="$(systemctl is-active elastic-defend-agent.service 2>/dev/null)"
   [ "$st" = "active" ] && break
+  # failed 是终态（Restart=on-failure 会反复重启拉低为 activating），提前失败
+  [ "$st" = "failed" ] && break
   sleep 1
   hc=$((hc + 1))
 done
@@ -140,7 +147,9 @@ if [ "$st" = "active" ]; then
   echo "[install] done, service active $(date -u +%FT%TZ)" >> "$LOG"
   exit 0
 else
+  # 失败时把服务日志尾巴写进 install.log，UI 错误面板可直接展示
+  echo "[install] FAIL service state=$st; last journal:" >> "$LOG"
+  journalctl -u elastic-defend-agent.service -n 15 --no-pager >> "$LOG" 2>&1
   phase failed
-  echo "[install] done but service not active (st=$st) $(date -u +%FT%TZ)" >> "$LOG"
   exit 6
 fi
