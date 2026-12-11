@@ -539,11 +539,12 @@ class Handler(BaseHTTPRequestHandler):
     # ---------------- static
 
     def _serve_static(self, path):
-        if path in ("", "/"):
-            path = "/index.html"
-        # strip gateway prefix
+        # 先剥网关前缀（网关转发带前缀路径如 /app/elastic-defend/index.html）
         if GATEWAY_PREFIX and path.startswith(GATEWAY_PREFIX):
             path = path[len(GATEWAY_PREFIX):] or "/"
+        # 再映射根路径到 index.html（修复 /app/elastic-defend/ 剥前缀后变 / 报 404）
+        if path in ("", "/"):
+            path = "/index.html"
         fpath = os.path.normpath(os.path.join(UI_DIR, path.lstrip("/")))
         if not fpath.startswith(os.path.normpath(UI_DIR)) or not os.path.isfile(fpath):
             self._send(404, json.dumps({"error": "not found"}))

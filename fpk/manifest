@@ -1,5 +1,5 @@
 appname               = elastic-defend
-version               = 1.0.1
+version               = 1.0.2
 display_name          = 飞牛安全中心
 desc                  = 基于 Elastic Defend 的 NAS 安全软件：防护总览、威胁处置、隔离找回、一键扫描，火绒式极简体验
 maintainer            = pm-parker
@@ -10,4 +10,4 @@ os_min_version        = 1.1.0
 desktop_uidir         = ui
 desktop_applaunchname = elastic-defend.main
 ctl_stop              = true
-changelog             = V1.0.1: 整合包——预置双架构 Elastic Agent 离线安装器，安装即自动装好底层，开箱即用免配置
+changelog             = V1.0.2: 修复网关前缀路径静态文件404(飞牛网关转发 /app/elastic-defend/ 打不开页面)
