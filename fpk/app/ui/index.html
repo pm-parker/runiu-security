@@ -26,7 +26,9 @@
     --line: rgba(15, 23, 42, .085);
     --shadow-sm: 0 1px 2px rgba(15, 23, 42, .04), 0 1px 3px rgba(15, 23, 42, .02);
     --shadow-md: 0 12px 30px rgba(15, 23, 42, .07);
+    --shadow-lift: 0 6px 16px rgba(15, 23, 42, .10), 0 2px 4px rgba(15, 23, 42, .05);
     --ring-track: #E2E8F0;
+    --ease: cubic-bezier(.4, 0, .2, 1);
   }
   body.dark {
     --shell-bg: #0D1321;
@@ -38,6 +40,7 @@
     --muted: #94A3B8;
     --line: rgba(148, 163, 184, .14);
     --shadow-md: 0 14px 34px rgba(0, 0, 0, .35);
+    --shadow-lift: 0 6px 16px rgba(0, 0, 0, .40);
     --ring-track: rgba(148, 163, 184, .18);
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -45,8 +48,14 @@
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
     color: var(--ink); background: var(--shell-bg);
     font-size: 13.5px; line-height: 1.5; -webkit-font-smoothing: antialiased;
+    transition: background .3s var(--ease), color .3s var(--ease);
   }
   .wrap { max-width: 1080px; margin: 0 auto; padding: 18px 20px 60px; }
+
+  /* ---------- icon system (自绘 stroke SVG) ---------- */
+  .ico { width: 1em; height: 1em; vertical-align: -0.14em; fill: none;
+         stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .ico-lg { width: 1.2em; height: 1.2em; }
 
   /* ---------- header ---------- */
   .topbar { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
@@ -55,20 +64,22 @@
   .brand .sub { font-size: 12px; color: var(--muted); }
   .topbar .spacer { flex: 1; }
   .mode-chip {
+    display: inline-flex; align-items: center; gap: 5px;
     font-size: 12px; padding: 3px 10px; border-radius: 999px;
     background: var(--amber-soft); color: var(--amber); font-weight: 600;
   }
   .mode-chip.live { background: var(--green-soft); color: var(--green); }
   .iconbtn {
+    display: inline-flex; align-items: center; gap: 6px;
     border: 1px solid var(--line); background: var(--surface-solid); color: var(--ink-2);
     border-radius: 8px; padding: 6px 12px; cursor: pointer; font-size: 12.5px;
+    transition: border-color .2s var(--ease), color .2s var(--ease), transform .1s var(--ease);
   }
   .iconbtn:hover { border-color: var(--blue); color: var(--blue); }
+  .iconbtn:active { transform: scale(.97); }
 
   /* ---------- hero shield ---------- */
-  .hero {
-    display: flex; flex-direction: column; align-items: center; padding: 26px 0 8px;
-  }
+  .hero { display: flex; flex-direction: column; align-items: center; padding: 26px 0 8px; }
   .shield-stage { position: relative; width: 190px; height: 190px; }
   .halo {
     position: absolute; inset: 0; border-radius: 50%;
@@ -78,11 +89,11 @@
   @keyframes breathe { 0%,100% { transform: scale(1); opacity: .8; } 50% { transform: scale(1.07); opacity: 1; } }
   .shield-ring { position: absolute; inset: 12px; }
   .shield-ring svg { width: 100%; height: 100%; }
-  .shield-core {
-    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-  }
+  .shield-core { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
   .shield-core svg { width: 96px; height: 96px; }
-  .hero .verdict { margin-top: 10px; font-size: 21px; font-weight: 700; }
+  .hero .verdict { margin-top: 10px; font-size: 21px; font-weight: 700;
+    display: flex; align-items: center; gap: 8px; }
+  .hero .verdict .ico { width: 22px; height: 22px; }
   .hero .verdict.safe { color: var(--green); }
   .hero .verdict.warn { color: var(--amber); }
   .hero .verdict.danger { color: var(--red); }
@@ -91,33 +102,39 @@
   /* ---------- scan button ---------- */
   .scan-zone { display: flex; justify-content: center; margin: 18px 0 6px; }
   .scan-btn {
+    display: inline-flex; align-items: center; gap: 8px;
     border: none; cursor: pointer; font-size: 15px; font-weight: 700; color: #fff;
     background: linear-gradient(135deg, var(--blue), var(--blue-hover));
     padding: 13px 46px; border-radius: 999px;
     box-shadow: 0 6px 18px rgba(37, 99, 235, .35);
-    transition: transform .15s, box-shadow .15s;
+    transition: transform .15s var(--ease), box-shadow .15s var(--ease), opacity .2s;
   }
   .scan-btn:hover { transform: translateY(-1px); box-shadow: 0 9px 24px rgba(37, 99, 235, .42); }
+  .scan-btn:active { transform: translateY(0) scale(.98); }
   .scan-btn:disabled { opacity: .65; cursor: wait; transform: none; }
+  .scan-btn .ico { width: 18px; height: 18px; }
   .scan-progress { width: min(520px, 90%); margin: 10px auto 0; display: none; }
-  .scan-progress.show { display: block; }
+  .scan-progress.show { display: block; animation: fadeSlide .3s var(--ease); }
+  @keyframes fadeSlide { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
   .progress-track { height: 8px; border-radius: 999px; background: var(--ring-track); overflow: hidden; }
   .progress-fill {
     height: 100%; width: 0%; border-radius: 999px;
     background: linear-gradient(90deg, var(--blue), #60A5FA);
-    transition: width .3s;
+    transition: width .3s var(--ease);
   }
   .progress-label { text-align: center; color: var(--muted); font-size: 12px; margin-top: 6px; }
   .step { padding: 3px 10px; border-radius: 999px; font-size: 11px; border: 1px solid var(--line);
-          color: var(--muted); background: var(--surface-solid); }
-  .step.active { border-color: var(--blue); color: var(--blue); background: var(--blue-soft, rgba(59,130,246,.12)); }
+          color: var(--muted); background: var(--surface-solid);
+          transition: all .3s var(--ease); }
+  .step.active { border-color: var(--blue); color: var(--blue); background: var(--blue-soft); }
   .step.done { border-color: var(--green); color: var(--green); background: var(--green-soft); }
 
-  /* ---------- module cards ---------- */
+  /* ---------- section / cards ---------- */
   .section-title {
     display: flex; align-items: center; gap: 8px; margin: 22px 0 10px;
     font-size: 14px; font-weight: 700; color: var(--ink);
   }
+  .section-title .ico { color: var(--muted); }
   .section-title .count {
     font-size: 11.5px; color: var(--muted); font-weight: 500;
     background: var(--surface-subtle); padding: 1px 8px; border-radius: 999px;
@@ -127,11 +144,20 @@
     background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
     padding: 14px 16px; box-shadow: var(--shadow-sm);
     display: flex; align-items: center; gap: 12px;
+    transition: transform .2s var(--ease), box-shadow .2s var(--ease), border-color .2s var(--ease);
+    animation: cardIn .4s var(--ease) backwards;
   }
-  .card .dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
-  .card.on .dot { background: var(--green); box-shadow: 0 0 0 4px var(--green-soft); }
-  .card.warn .dot { background: var(--amber); box-shadow: 0 0 0 4px var(--amber-soft); }
-  .card.off .dot { background: var(--red); box-shadow: 0 0 0 4px var(--red-soft); }
+  .card:nth-child(2) { animation-delay: .05s; } .card:nth-child(3) { animation-delay: .1s; }
+  .card:nth-child(4) { animation-delay: .15s; } .card:nth-child(5) { animation-delay: .2s; }
+  .card:nth-child(6) { animation-delay: .25s; } .card:nth-child(7) { animation-delay: .3s; }
+  @keyframes cardIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  .card:hover { transform: translateY(-2px); box-shadow: var(--shadow-lift); border-color: rgba(37, 99, 235, .25); }
+  .card .ico-wrap { width: 34px; height: 34px; border-radius: 9px; display: flex;
+    align-items: center; justify-content: center; flex-shrink: 0; }
+  .card.on .ico-wrap { background: var(--green-soft); color: var(--green); }
+  .card.warn .ico-wrap { background: var(--amber-soft); color: var(--amber); }
+  .card.off .ico-wrap { background: var(--red-soft); color: var(--red); }
+  .card .ico-wrap .ico { width: 18px; height: 18px; }
   .card .info { flex: 1; min-width: 0; }
   .card .name { font-weight: 650; font-size: 13px; }
   .card .desc { color: var(--muted); font-size: 11.5px; margin-top: 1px; }
@@ -140,7 +166,7 @@
   .card.warn .state { color: var(--amber); }
   .card.off .state { color: var(--red); }
 
-  /* ---------- tables / lists ---------- */
+  /* ---------- panels / lists ---------- */
   .panel {
     background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
     box-shadow: var(--shadow-sm); overflow: hidden;
@@ -148,11 +174,14 @@
   .list-item {
     display: flex; align-items: center; gap: 12px; padding: 12px 16px;
     border-bottom: 1px solid var(--line);
+    transition: background .15s var(--ease);
+    animation: cardIn .35s var(--ease) backwards;
   }
+  .list-item:nth-child(2) { animation-delay: .04s; } .list-item:nth-child(3) { animation-delay: .08s; }
+  .list-item:nth-child(4) { animation-delay: .12s; } .list-item:nth-child(5) { animation-delay: .16s; }
+  .list-item:hover { background: var(--blue-soft); }
   .list-item:last-child { border-bottom: none; }
-  .list-item .sev {
-    width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0;
-  }
+  .list-item .sev { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
   .sev.high { background: var(--red); }
   .sev.medium { background: var(--amber); }
   .sev.low { background: var(--blue); }
@@ -168,23 +197,38 @@
   .badge.warn { background: var(--amber-soft); color: var(--amber); }
   .badge.danger { background: var(--red-soft); color: var(--red); }
   .mini-btn {
+    display: inline-flex; align-items: center; gap: 5px;
     border: 1px solid var(--line); background: var(--surface-solid); color: var(--ink-2);
-    border-radius: 7px; padding: 4px 10px; cursor: pointer; font-size: 11.5px;
+    border-radius: 7px; padding: 5px 11px; cursor: pointer; font-size: 11.5px;
+    transition: border-color .2s var(--ease), color .2s var(--ease), transform .1s var(--ease), box-shadow .2s;
   }
-  .mini-btn:hover { border-color: var(--blue); color: var(--blue); }
+  .mini-btn:hover { border-color: var(--blue); color: var(--blue); box-shadow: 0 2px 8px rgba(37,99,235,.15); }
+  .mini-btn:active { transform: scale(.96); }
   .mini-btn.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
-  .mini-btn.primary:hover { background: var(--blue-hover); }
+  .mini-btn.primary:hover { background: var(--blue-hover); box-shadow: 0 2px 10px rgba(37,99,235,.3); }
+  .mini-btn .ico { width: 13px; height: 13px; }
   .empty { padding: 26px; text-align: center; color: var(--muted); font-size: 12.5px; }
+  .empty .ico { width: 28px; height: 28px; display: block; margin: 0 auto 8px; opacity: .5; }
 
   /* ---------- tabs ---------- */
-  .tabs { display: flex; gap: 6px; margin: 18px 0 12px; border-bottom: 1px solid var(--line); }
-  .tab {
-    padding: 8px 16px; cursor: pointer; font-size: 13px; color: var(--muted);
-    border-bottom: 2px solid transparent; margin-bottom: -1px; font-weight: 600;
+  .tabbar {
+    position: fixed; bottom: 0; left: 0; right: 0;
+    background: var(--surface-solid); border-top: 1px solid var(--line);
+    display: flex; justify-content: center; padding: 6px 0; z-index: 50;
+    box-shadow: 0 -4px 16px rgba(15, 23, 42, .05);
   }
-  .tab.active { color: var(--blue); border-bottom-color: var(--blue); }
+  .tab {
+    display: flex; flex-direction: column; align-items: center; gap: 2px;
+    padding: 7px 26px; cursor: pointer; font-size: 11.5px; color: var(--muted);
+    border-radius: 10px; font-weight: 600; position: relative;
+    transition: color .2s var(--ease), background .2s var(--ease);
+  }
+  .tab .ico { width: 20px; height: 20px; stroke-width: 1.8; }
+  .tab.active { color: var(--blue); background: var(--blue-soft); }
+  .tab:hover:not(.active) { color: var(--ink-2); background: var(--surface-subtle); }
   .page { display: none; }
-  .page.active { display: block; }
+  .page.active { display: block; animation: pageIn .3s var(--ease); }
+  @keyframes pageIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
   /* ---------- settings ---------- */
   .form-row { display: flex; align-items: center; gap: 10px; margin: 10px 0; }
@@ -192,8 +236,9 @@
   .form-row input {
     flex: 1; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px;
     font-size: 13px; background: var(--surface-solid); color: var(--ink);
+    transition: border-color .2s var(--ease), box-shadow .2s var(--ease);
   }
-  .form-row input:focus { outline: none; border-color: var(--blue); }
+  .form-row input:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px rgba(37,99,235,.12); }
   .setup-box { padding: 18px; }
   .setup-step { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 14px; }
   .setup-step .num {
@@ -203,15 +248,111 @@
   }
   .setup-step .body { font-size: 12.5px; color: var(--ink-2); }
   .setup-step .body b { color: var(--ink); }
+
+  /* ---------- toast ---------- */
   .toast {
-    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%) translateY(20px);
-    background: var(--ink); color: var(--surface-solid); padding: 9px 18px; border-radius: 10px;
-    font-size: 12.5px; opacity: 0; pointer-events: none; transition: all .25s; z-index: 99;
+    position: fixed; bottom: 72px; left: 50%; transform: translateX(-50%) translateY(20px);
+    background: var(--ink); color: var(--surface-solid); padding: 10px 18px; border-radius: 10px;
+    font-size: 12.5px; opacity: 0; pointer-events: none; transition: all .25s var(--ease);
+    z-index: 99; display: flex; align-items: center; gap: 8px;
+    box-shadow: 0 8px 24px rgba(0,0,0,.25);
   }
   .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .toast .ico { width: 15px; height: 15px; }
+  .toast.ok .ico { color: var(--green); }
+  .toast.err .ico { color: var(--red); }
+
+  /* ---------- skeleton ---------- */
+  .skeleton { padding: 12px 16px; border-bottom: 1px solid var(--line); display: flex; gap: 12px; align-items: center; }
+  .sk-line { height: 10px; border-radius: 5px; background: var(--surface-subtle);
+    animation: skPulse 1.4s ease-in-out infinite; }
+  @keyframes skPulse { 0%,100% { opacity: .5; } 50% { opacity: 1; } }
 </style>
 </head>
 <body>
+
+<!-- ============ 自绘图标库 (symbol defs, stroke style) ============ -->
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <!-- shield-check 防护盾+对勾 -->
+    <symbol id="i-shield" viewBox="0 0 24 24">
+      <path d="M12 2 L20 5.5 V11 C20 16.5 16.9 20.4 12 22 C7.1 20.4 4 16.5 4 11 V5.5 Z"/>
+      <path d="M8.5 11.5 L11 14 L15.5 9"/>
+    </symbol>
+    <!-- shield-alert 防护盾+感叹号 -->
+    <symbol id="i-shield-alert" viewBox="0 0 24 24">
+      <path d="M12 2 L20 5.5 V11 C20 16.5 16.9 20.4 12 22 C7.1 20.4 4 16.5 4 11 V5.5 Z"/>
+      <path d="M12 7.5 V12.5"/><path d="M12 16 V16.01"/>
+    </symbol>
+    <!-- alert-triangle 警告三角 -->
+    <symbol id="i-alert" viewBox="0 0 24 24">
+      <path d="M12 3 L22 20 H2 Z"/><path d="M12 9.5 V14"/><path d="M12 17 V17.01"/>
+    </symbol>
+    <!-- settings 齿轮 -->
+    <symbol id="i-gear" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="3.2"/>
+      <path d="M12 2.5 V5 M12 19 V21.5 M2.5 12 H5 M19 12 H21.5 M5.3 5.3 L7 7 M17 17 L18.7 18.7 M18.7 5.3 L17 7 M7 17 L5.3 18.7"/>
+    </symbol>
+    <!-- sun 浅色 -->
+    <symbol id="i-sun" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="4"/>
+      <path d="M12 2.5 V4.5 M12 19.5 V21.5 M2.5 12 H4.5 M19.5 12 H21.5 M5.6 5.6 L7 7 M17 17 L18.4 18.4 M18.4 5.6 L17 7 M7 17 L5.6 18.4"/>
+    </symbol>
+    <!-- moon 深色 -->
+    <symbol id="i-moon" viewBox="0 0 24 24">
+      <path d="M20 14.5 A8.5 8.5 0 1 1 9.5 4 A7 7 0 0 0 20 14.5 Z"/>
+    </symbol>
+    <!-- download 下载 -->
+    <symbol id="i-download" viewBox="0 0 24 24">
+      <path d="M12 3.5 V15 M12 15 L7.5 10.5 M12 15 L16.5 10.5"/><path d="M4.5 19.5 H19.5"/>
+    </symbol>
+    <!-- refresh 重启 -->
+    <symbol id="i-refresh" viewBox="0 0 24 24">
+      <path d="M20 12 A8 8 0 1 1 12 4 A8 8 0 0 1 18.5 7.5"/><path d="M19 3.5 V8 H14.5"/>
+    </symbol>
+    <!-- database 数据库/规则库 -->
+    <symbol id="i-db" viewBox="0 0 24 24">
+      <ellipse cx="12" cy="5.5" rx="7.5" ry="2.8"/>
+      <path d="M4.5 5.5 V12 C4.5 13.6 7.9 14.8 12 14.8 C16.1 14.8 19.5 13.6 19.5 12 V5.5"/>
+      <path d="M4.5 12 V18.5 C4.5 20.1 7.9 21.3 12 21.3 C16.1 21.3 19.5 20.1 19.5 18.5 V12"/>
+    </symbol>
+    <!-- scan 扫描 -->
+    <symbol id="i-scan" viewBox="0 0 24 24">
+      <path d="M4 8 V5.5 A1.5 1.5 0 0 1 5.5 4 H8 M16 4 H18.5 A1.5 1.5 0 0 1 20 5.5 V8 M20 16 V18.5 A1.5 1.5 0 0 1 18.5 20 H16 M8 20 H5.5 A1.5 1.5 0 0 1 4 18.5 V16"/><path d="M4 12 H20"/>
+    </symbol>
+    <!-- check-circle 通过 -->
+    <symbol id="i-check" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="9"/><path d="M8 12.5 L11 15.5 L16.5 9"/>
+    </symbol>
+    <!-- x-circle 失败 -->
+    <symbol id="i-x" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="9"/><path d="M9 9 L15 15 M15 9 L9 15"/>
+    </symbol>
+    <!-- virus/bug 威胁 -->
+    <symbol id="i-bug" viewBox="0 0 24 24">
+      <path d="M8 9 A4 4 0 0 1 16 9 V13 A4 4 0 0 1 8 13 Z"/>
+      <path d="M12 5 V3.5 M5 9.5 H8 M16 9.5 H19 M5 15 H8 M16 15 H19 M6.5 6.5 L8.5 8.5 M17.5 6.5 L15.5 8.5 M6.5 17.5 L8.5 15.5 M17.5 17.5 L15.5 15.5"/>
+    </symbol>
+    <!-- box 隔离区 -->
+    <symbol id="i-box" viewBox="0 0 24 24">
+      <path d="M4 8 L12 4 L20 8 V16 L12 20 L4 16 Z"/><path d="M4 8 L12 12 L20 8 M12 12 V20"/>
+    </symbol>
+    <!-- undo 找回 -->
+    <symbol id="i-undo" viewBox="0 0 24 24">
+      <path d="M8 5 L3.5 9.5 L8 14"/><path d="M3.5 9.5 H15 A5.5 5.5 0 0 1 15 20.5 H8"/>
+    </symbol>
+    <!-- shield-plus 加白 -->
+    <symbol id="i-trust" viewBox="0 0 24 24">
+      <path d="M12 2 L20 5.5 V11 C20 16.5 16.9 20.4 12 22 C7.1 20.4 4 16.5 4 11 V5.5 Z"/>
+      <path d="M12 8 V15 M8.5 11.5 H15.5"/>
+    </symbol>
+    <!-- activity 状态 -->
+    <symbol id="i-pulse" viewBox="0 0 24 24">
+      <path d="M3 12 H7 L10 5 L14 19 L17 12 H21"/>
+    </symbol>
+  </defs>
+</svg>
+
 <div class="wrap">
   <!-- topbar -->
   <div class="topbar">
@@ -226,7 +367,7 @@
     </div>
     <div class="spacer"></div>
     <span class="mode-chip" id="modeChip">检测中…</span>
-    <button class="iconbtn" id="themeBtn">🌙 深色</button>
+    <button class="iconbtn" id="themeBtn"><svg class="ico"><use href="#i-moon"/></svg>深色模式</button>
   </div>
 
   <!-- ============ 首页 ============ -->
@@ -253,32 +394,32 @@
     </div>
 
     <div class="scan-zone">
-      <button class="scan-btn" id="scanBtn">🛡️ 一键扫描</button>
+      <button class="scan-btn" id="scanBtn"><svg class="ico"><use href="#i-scan"/></svg>一键扫描</button>
     </div>
     <div class="scan-progress" id="scanProg">
       <div class="progress-track"><div class="progress-fill" id="progFill"></div></div>
       <div class="progress-label" id="progLabel">扫描中…</div>
     </div>
 
-    <div class="section-title">防护模块 <span class="count" id="modCount"></span></div>
+    <div class="section-title"><svg class="ico"><use href="#i-shield"/></svg>防护模块 <span class="count" id="modCount"></span></div>
     <div class="grid" id="modGrid"></div>
 
-    <div class="section-title">最近扫描</div>
+    <div class="section-title"><svg class="ico"><use href="#i-pulse"/></svg>最近扫描</div>
     <div class="panel" id="lastScanPanel"><div class="empty">暂无扫描记录</div></div>
   </div>
 
   <!-- ============ 威胁与处置 ============ -->
   <div class="page" id="page-threats">
-    <div class="section-title">威胁列表 <span class="count" id="threatCount"></span></div>
+    <div class="section-title"><svg class="ico"><use href="#i-bug"/></svg>威胁列表 <span class="count" id="threatCount"></span></div>
     <div class="panel" id="threatList"><div class="empty">加载中…</div></div>
 
-    <div class="section-title">隔离区 <span class="count" id="quarCount"></span></div>
+    <div class="section-title"><svg class="ico"><use href="#i-box"/></svg>隔离区 <span class="count" id="quarCount"></span></div>
     <div class="panel" id="quarList"><div class="empty">加载中…</div></div>
   </div>
 
   <!-- ============ 设置 ============ -->
   <div class="page" id="page-setup">
-    <div class="section-title">连接向导</div>
+    <div class="section-title"><svg class="ico"><use href="#i-gear"/></svg>连接向导</div>
     <div class="panel setup-box">
       <div class="setup-step"><div class="num">1</div><div class="body"><b>安装 Elastic Agent</b>：在 NAS 上安装并注册 Elastic Agent（endpoint_security 集成）。</div></div>
       <div class="setup-step"><div class="num">2</div><div class="body"><b>填写连接信息</b>：Elasticsearch 地址与凭据，或 API Key。</div></div>
@@ -290,14 +431,14 @@
       <div class="form-row"><label>演示模式</label>
         <span style="font-size:12px;color:var(--muted)">未配置时自动使用模拟数据预览全部功能</span></div>
       <div style="display:flex;gap:10px;margin-top:14px">
-        <button class="mini-btn primary" id="testBtn">测试连接</button>
-        <button class="mini-btn" id="saveBtn">保存配置</button>
-        <button class="mini-btn" id="demoToggle">切换演示模式</button>
+        <button class="mini-btn primary" id="testBtn"><svg class="ico"><use href="#i-pulse"/></svg>测试连接</button>
+        <button class="mini-btn" id="saveBtn"><svg class="ico"><use href="#i-check"/></svg>保存配置</button>
+        <button class="mini-btn" id="demoToggle"><svg class="ico"><use href="#i-refresh"/></svg>切换演示模式</button>
       </div>
       <div id="testResult" style="margin-top:10px;font-size:12.5px"></div>
     </div>
 
-    <div class="section-title">底层管理 <span class="count">Elastic Agent</span></div>
+    <div class="section-title"><svg class="ico"><use href="#i-shield"/></svg>底层管理 <span class="count">Elastic Agent</span></div>
     <div class="panel">
       <div class="list-item">
         <div class="sev medium"></div>
@@ -308,9 +449,9 @@
         <span class="badge" id="agentBadge">检测中</span>
       </div>
       <div style="padding:12px 16px;display:flex;gap:10px;flex-wrap:wrap">
-        <button class="mini-btn primary" id="agentInstallBtn">⬇ 安装底层引擎</button>
-        <button class="mini-btn" id="agentRestartBtn">↻ 重启底层服务</button>
-        <button class="mini-btn" id="dbUpdateBtn">🔄 更新数据库规则库</button>
+        <button class="mini-btn primary" id="agentInstallBtn"><svg class="ico"><use href="#i-download"/></svg>安装底层引擎</button>
+        <button class="mini-btn" id="agentRestartBtn"><svg class="ico"><use href="#i-refresh"/></svg>重启底层服务</button>
+        <button class="mini-btn" id="dbUpdateBtn"><svg class="ico"><use href="#i-db"/></svg>更新规则库</button>
       </div>
       <div id="agentInstallProg" style="display:none;padding:0 16px 12px">
         <div class="progress-track"><div class="progress-fill" id="agentProgFill"></div></div>
@@ -330,10 +471,10 @@
 </div>
 
 <!-- tab bar -->
-<div style="position:fixed;bottom:0;left:0;right:0;background:var(--surface-solid);border-top:1px solid var(--line);display:flex;justify-content:center;gap:0;padding:6px 0;z-index:50">
-  <div class="tab active" data-page="page-home" style="border-bottom:none;padding:8px 22px">🛡️ 防护总览</div>
-  <div class="tab" data-page="page-threats" style="border-bottom:none;padding:8px 22px">⚠️ 威胁处置</div>
-  <div class="tab" data-page="page-setup" style="border-bottom:none;padding:8px 22px">⚙️ 设置</div>
+<div class="tabbar">
+  <div class="tab active" data-page="page-home"><svg class="ico"><use href="#i-shield"/></svg>防护总览</div>
+  <div class="tab" data-page="page-threats"><svg class="ico"><use href="#i-bug"/></svg>威胁处置</div>
+  <div class="tab" data-page="page-setup"><svg class="ico"><use href="#i-gear"/></svg>设置</div>
 </div>
 
 <div class="toast" id="toast"></div>
@@ -343,23 +484,35 @@ const API = '';
 const $ = (id) => document.getElementById(id);
 let scanTimer = null;
 
-/* DOM helpers — no innerHTML anywhere */
+/* DOM helpers — no innerHTML for dynamic content */
 function el(tag, cls, text) {
   const n = document.createElement(tag);
   if (cls) n.className = cls;
   if (text !== undefined) n.textContent = text;
   return n;
 }
+/* 自绘图标元素: icon('i-shield', '18px') → <svg> use 引用 symbol */
+function icon(name, size) {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  s.setAttribute('class', 'ico');
+  if (size) { s.style.width = size; s.style.height = size; }
+  const u = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+  u.setAttribute('href', '#' + name);
+  s.appendChild(u);
+  return s;
+}
 function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
 function fmtTime(iso) {
   try { return new Date(iso).toLocaleString('zh-CN'); } catch (e) { return iso || ''; }
 }
 
-function toast(msg) {
+function toast(msg, type) {
   const t = $('toast');
-  t.textContent = msg;
-  t.classList.add('show');
-  setTimeout(() => t.classList.remove('show'), 2200);
+  clear(t);
+  t.appendChild(icon(type === 'err' ? 'i-x' : 'i-check'));
+  t.appendChild(document.createTextNode(msg));
+  t.className = 'toast show ' + (type === 'err' ? 'err' : 'ok');
+  setTimeout(() => { t.classList.remove('show'); }, 2200);
 }
 
 async function api(path, opts) {
@@ -375,16 +528,19 @@ document.querySelectorAll('.tab').forEach(tab => {
     document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
     tab.classList.add('active');
     document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
-    $(tab.dataset.page).classList.add('active');
-    if (tab.dataset.page === 'page-threats') loadThreats();
+    const page = $(tab.dataset.page);
+    page.classList.add('active');
+    if (tab.dataset.page === 'page-threats') { loadThreats(); loadQuarantine(); }
   });
 });
 
 /* ---------- theme ---------- */
 $('themeBtn').addEventListener('click', () => {
-  document.body.classList.toggle('dark');
-  const dark = document.body.classList.contains('dark');
-  $('themeBtn').textContent = dark ? '☀️ 浅色' : '🌙 深色';
+  const dark = document.body.classList.toggle('dark');
+  const btn = $('themeBtn');
+  clear(btn);
+  btn.appendChild(icon(dark ? 'i-sun' : 'i-moon'));
+  btn.appendChild(document.createTextNode(dark ? '浅色模式' : '深色模式'));
 });
 
 /* ---------- status ---------- */
@@ -397,12 +553,15 @@ async function loadStatus() {
 
   const v = $('verdict'), sub = $('verdictSub'), halo = $('halo'), ring = $('ringArc');
   const map = {
-    safe:   { text: '✓ 整体安全', cls: 'safe',   color: 'var(--green)',  halo: 'rgba(0,176,86,.25)',  dash: 0 },
-    warn:   { text: '⚠ ' + (st.overall_text || '部分需注意'), cls: 'warn',   color: 'var(--amber)', halo: 'rgba(245,158,11,.25)', dash: 96 },
-    danger: { text: '✗ 需要注意', cls: 'danger', color: 'var(--red)',    halo: 'rgba(239,68,68,.25)',  dash: 190 },
+    safe:   { text: '整体安全', icon: 'i-check',  cls: 'safe',   color: 'var(--green)',  halo: 'rgba(0,176,86,.25)',  dash: 0 },
+    warn:   { text: (st.overall_text || '部分需注意'), icon: 'i-alert', cls: 'warn', color: 'var(--amber)', halo: 'rgba(245,158,11,.25)', dash: 96 },
+    danger: { text: '需要注意', icon: 'i-x', cls: 'danger', color: 'var(--red)', halo: 'rgba(239,68,68,.25)', dash: 190 },
   };
   const m = map[st.overall] || map.safe;
-  v.textContent = m.text; v.className = 'verdict ' + m.cls;
+  clear(v);
+  v.appendChild(icon(m.icon));
+  v.appendChild(document.createTextNode(m.text));
+  v.className = 'verdict ' + m.cls;
   sub.textContent = st.agent ? ('Agent: ' + st.agent.host + ' · v' + st.agent.version + ' · ' + (st.agent.status === 'online' ? '在线' : st.agent.status)) : '';
   halo.style.setProperty('--halo-color', m.halo);
   halo.style.background = 'radial-gradient(circle, ' + m.halo + ' 0%, transparent 65%)';
@@ -411,13 +570,17 @@ async function loadStatus() {
 
   const grid = $('modGrid');
   clear(grid);
-  const stateMap = { on: ['已保护', 'on'], warn: ['部分保护', 'warn'], off: ['未保护', 'off'] };
+  const stateMap = { on: ['已保护', 'on', 'i-check'], warn: ['部分保护', 'warn', 'i-alert'], off: ['未保护', 'off', 'i-x'] };
+  const moduleIcons = { malware: 'i-bug', ransom: 'i-shield-alert', behavior: 'i-pulse',
+                        memory: 'i-db', device: 'i-gear', tamper: 'i-shield', policy: 'i-check' };
   let warnCount = 0;
   (st.modules || []).forEach(mo => {
     const s = stateMap[mo.state] || stateMap.off;
     if (mo.state !== 'on') warnCount++;
     const card = el('div', 'card ' + s[1]);
-    card.appendChild(el('div', 'dot'));
+    const icoWrap = el('div', 'ico-wrap');
+    icoWrap.appendChild(icon(moduleIcons[mo.id] || s[2]));
+    card.appendChild(icoWrap);
     const info = el('div', 'info');
     info.appendChild(el('div', 'name', mo.name));
     info.appendChild(el('div', 'desc', mo.desc));
@@ -431,27 +594,45 @@ async function loadStatus() {
   clear(lsp);
   if (st.last_scan) {
     const row = el('div', 'list-item');
-    row.appendChild(el('div', 'sev medium'));
+    const icoWrap = el('div', 'ico-wrap');
+    icoWrap.appendChild(icon('i-check'));
+    row.appendChild(icoWrap);
     const main = el('div', 'main');
     main.appendChild(el('div', 't1', st.last_scan.type + ' · ' + fmtTime(st.last_scan.time)));
     main.appendChild(el('div', 't2', '扫描 ' + st.last_scan.files.toLocaleString() + ' 个文件 · ' + st.last_scan.result));
     row.appendChild(main);
-    row.appendChild(el('span', 'badge ok', '完成'));
+    const badge = el('span', 'badge ok', '完成');
+    row.appendChild(badge);
     lsp.appendChild(row);
   } else {
-    lsp.appendChild(el('div', 'empty', '暂无扫描记录'));
+    const empty = el('div', 'empty');
+    empty.appendChild(icon('i-check'));
+    empty.appendChild(document.createTextNode('暂无扫描记录'));
+    lsp.appendChild(empty);
   }
 }
 
 /* ---------- threats ---------- */
 async function loadThreats() {
-  const data = await api('/api/threats');
   const list = $('threatList');
+  // skeleton loading
+  clear(list);
+  for (let i = 0; i < 3; i++) {
+    const sk = el('div', 'skeleton');
+    const l1 = el('div', 'sk-line'); l1.style.width = '30%';
+    const l2 = el('div', 'sk-line'); l2.style.width = '50%'; l2.style.marginLeft = 'auto';
+    sk.appendChild(l1); sk.appendChild(l2);
+    list.appendChild(sk);
+  }
+  const data = await api('/api/threats');
   const items = (data && data.threats) || [];
   $('threatCount').textContent = items.length + ' 条';
   clear(list);
   if (!items.length) {
-    list.appendChild(el('div', 'empty', '暂无威胁记录，一切安全 ✓'));
+    const empty = el('div', 'empty');
+    empty.appendChild(icon('i-check'));
+    empty.appendChild(document.createTextNode('暂无威胁记录，一切安全'));
+    list.appendChild(empty);
     return;
   }
   items.forEach(t => {
@@ -468,27 +649,33 @@ async function loadThreats() {
 }
 
 async function loadQuarantine() {
-  const data = await api('/api/quarantine');
   const list = $('quarList');
+  const data = await api('/api/quarantine');
   const items = (data && data.items) || [];
   $('quarCount').textContent = items.length + ' 项';
   clear(list);
   if (!items.length) {
-    list.appendChild(el('div', 'empty', '隔离区为空'));
+    const empty = el('div', 'empty');
+    empty.appendChild(icon('i-box'));
+    empty.appendChild(document.createTextNode('隔离区为空'));
+    list.appendChild(empty);
     return;
   }
   items.forEach(q => {
     const row = el('div', 'list-item');
-    row.appendChild(el('div', 'sev medium'));
     const main = el('div', 'main');
     main.appendChild(el('div', 't1', q.path));
     main.appendChild(el('div', 't2', 'SHA256: ' + q.sha256.slice(0, 16) + '… · 隔离于 ' + fmtTime(q.time)));
     row.appendChild(main);
     row.appendChild(el('span', 'badge ' + (q.exists ? 'warn' : ''), q.exists ? '文件存在' : '已删除'));
-    const restoreBtn = el('button', 'mini-btn', '找回');
+    const restoreBtn = el('button', 'mini-btn');
+    restoreBtn.appendChild(icon('i-undo'));
+    restoreBtn.appendChild(document.createTextNode('找回'));
     restoreBtn.addEventListener('click', () => restoreOne(q.id));
     row.appendChild(restoreBtn);
-    const trustBtn = el('button', 'mini-btn primary', '加白');
+    const trustBtn = el('button', 'mini-btn primary');
+    trustBtn.appendChild(icon('i-trust'));
+    trustBtn.appendChild(document.createTextNode('加白'));
     trustBtn.addEventListener('click', () => trustOne(q.id));
     row.appendChild(trustBtn);
     list.appendChild(row);
@@ -500,7 +687,7 @@ async function restoreOne(id) {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ids: [id] })
   });
-  if (r && r.results && r.results[0]) toast('找回结果: ' + r.results[0].msg);
+  if (r && r.results && r.results[0]) toast('找回结果: ' + r.results[0].msg, 'ok');
   loadQuarantine();
 }
 
@@ -509,14 +696,15 @@ async function trustOne(id) {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ids: [id] })
   });
-  if (r && r.results && r.results[0]) toast('加白结果: ' + r.results[0].msg);
+  if (r && r.results && r.results[0]) toast('加白结果: ' + r.results[0].msg, 'ok');
   loadQuarantine();
 }
 
 /* ---------- scan ---------- */
 $('scanBtn').addEventListener('click', async () => {
   const btn = $('scanBtn');
-  btn.disabled = true; btn.textContent = '扫描中…';
+  btn.disabled = true;
+  clear(btn); btn.appendChild(icon('i-refresh')); btn.appendChild(document.createTextNode('扫描中…'));
   $('scanProg').classList.add('show');
   await api('/api/scan/start', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -529,9 +717,10 @@ $('scanBtn').addEventListener('click', async () => {
     $('progLabel').textContent = (s.phase || '扫描中…') + ' · 已扫描 ' + (s.files_scanned || 0).toLocaleString() + ' 个文件';
     if (!s.running) {
       clearInterval(scanTimer);
-      btn.disabled = false; btn.textContent = '🛡️ 一键扫描';
+      btn.disabled = false;
+      clear(btn); btn.appendChild(icon('i-scan')); btn.appendChild(document.createTextNode('一键扫描'));
       $('scanProg').classList.remove('show');
-      toast('扫描完成: ' + (s.phase || ''));
+      toast('扫描完成: ' + (s.phase || ''), 'ok');
       loadStatus(); loadThreats();
     }
   }, 400);
@@ -545,19 +734,23 @@ $('testBtn').addEventListener('click', async () => {
     es_password: $('esPass').value,
     es_api_key: $('esKey').value.trim(),
   };
+  const box = $('testResult');
+  clear(box);
   const r = await api('/api/setup/test', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
   });
-  const box = $('testResult');
-  clear(box);
   if (r && r.ok) {
-    const ok = el('span', '', '✓ 连接成功 · ES v' + r.version + ' · ' + (r.cluster || ''));
-    ok.style.color = 'var(--green)';
+    const ok = el('span', '');
+    ok.style.color = 'var(--green)'; ok.style.display = 'inline-flex'; ok.style.alignItems = 'center'; ok.style.gap = '5px';
+    ok.appendChild(icon('i-check'));
+    ok.appendChild(document.createTextNode('连接成功 · ES v' + r.version + ' · ' + (r.cluster || '')));
     box.appendChild(ok);
   } else {
-    const bad = el('span', '', '✗ 连接失败: ' + ((r && r.error) || '未知错误'));
-    bad.style.color = 'var(--red)';
+    const bad = el('span', '');
+    bad.style.color = 'var(--red)'; bad.style.display = 'inline-flex'; bad.style.alignItems = 'center'; bad.style.gap = '5px';
+    bad.appendChild(icon('i-x'));
+    bad.appendChild(document.createTextNode('连接失败: ' + ((r && r.error) || '未知错误')));
     box.appendChild(bad);
   }
 });
@@ -573,7 +766,7 @@ $('saveBtn').addEventListener('click', async () => {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
   });
-  if (r && r.ok) { toast('配置已保存'); loadStatus(); }
+  if (r && r.ok) { toast('配置已保存', 'ok'); loadStatus(); }
 });
 
 $('demoToggle').addEventListener('click', async () => {
@@ -581,7 +774,7 @@ $('demoToggle').addEventListener('click', async () => {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: '{}'
   });
-  if (r) { toast('演示模式: ' + (r.demo_mode ? '开' : '关')); loadStatus(); }
+  if (r) { toast('演示模式: ' + (r.demo_mode ? '开' : '关'), 'ok'); loadStatus(); }
 });
 
 /* ---------- 底层管理 ---------- */
@@ -596,7 +789,6 @@ async function loadAgentStatus() {
   } else {
     badge.textContent = '未安装'; badge.className = 'badge danger';
     sub.textContent = '点击下方按钮安装底层引擎（Elastic Agent + 检测规则）';
-    // 未安装时自动启动安装流程（用户打开应用啥也没有 → 自动进入初始化状态机）
     if (!agentInstallStarted) { startAgentInstall(); }
   }
 }
@@ -623,7 +815,8 @@ async function pollAgentInstall() {
   if (st.running) { setTimeout(pollAgentInstall, 800); return; }
   if (st.phase === '安装完成' || st.phase === '安装失败') {
     $('agentInstallProg').style.display = 'none';
-    toast(st.phase === '安装完成' ? '底层引擎安装完成' : '底层引擎安装失败');
+    const ok = st.phase === '安装完成';
+    toast(ok ? '底层引擎安装完成' : '底层引擎安装失败', ok ? 'ok' : 'err');
     loadAgentStatus();
     return;
   }
@@ -632,7 +825,9 @@ async function pollAgentInstall() {
 
 function startAgentInstall() {
   agentInstallStarted = true;
-  $('agentInstallBtn').disabled = true; $('agentInstallBtn').textContent = '安装中…';
+  const btn = $('agentInstallBtn');
+  btn.disabled = true;
+  clear(btn); btn.appendChild(icon('i-refresh')); btn.appendChild(document.createTextNode('安装中…'));
   api('/api/agent/install', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
   });
@@ -640,19 +835,15 @@ function startAgentInstall() {
 }
 
 $('agentInstallBtn').addEventListener('click', () => {
-  agentInstallStarted = true;
-  $('agentInstallBtn').disabled = true; $('agentInstallBtn').textContent = '安装中…';
-  api('/api/agent/install', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
-  });
-  pollAgentInstall();
+  if (agentInstallStarted) return;
+  startAgentInstall();
 });
 
 $('agentRestartBtn').addEventListener('click', async () => {
   const r = await api('/api/agent/restart', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
   });
-  if (r) toast(r.ok ? '底层服务已重启' : '重启失败: ' + (r.msg || ''));
+  if (r) toast(r.ok ? '底层服务已重启' : '重启失败: ' + (r.msg || ''), r.ok ? 'ok' : 'err');
   loadAgentStatus();
 });
 
@@ -662,24 +853,33 @@ async function loadDbStatus() {
   const box = $('dbStatus');
   clear(box);
   const rules = st.rules || {};
-  box.appendChild(el('span', '', '规则库: ' + (rules.rules_version || '无') +
+  const line = el('span', '');
+  line.style.display = 'inline-flex'; line.style.alignItems = 'center'; line.style.gap = '5px';
+  line.appendChild(icon('i-db'));
+  line.appendChild(document.createTextNode('规则库: ' + (rules.rules_version || '无') +
     ' · ' + (rules.count || 0) + ' 条规则'));
   if (st.es_connected) {
-    box.appendChild(el('span', '', ' · ES 已连接（' + (st.index_count || 0) + ' 个索引）'));
+    line.appendChild(document.createTextNode(' · ES 已连接（' + (st.index_count || 0) + ' 个索引）'));
   } else {
-    box.appendChild(el('span', '', ' · ES 未连接'));
+    line.appendChild(document.createTextNode(' · ES 未连接'));
   }
+  box.appendChild(line);
 }
 
 $('dbUpdateBtn').addEventListener('click', async () => {
+  const btn = $('dbUpdateBtn');
+  btn.disabled = true;
+  clear(btn); btn.appendChild(icon('i-refresh')); btn.appendChild(document.createTextNode('更新中…'));
   const r = await api('/api/db/update', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
   });
   if (r && r.results) {
     const ok = r.results.filter(x => x.ok).length;
-    toast('数据库更新完成: ' + ok + '/' + r.results.length + ' 项成功');
+    toast('规则库更新完成: ' + ok + '/' + r.results.length + ' 项成功', 'ok');
     loadDbStatus();
   }
+  clear(btn); btn.appendChild(icon('i-db')); btn.appendChild(document.createTextNode('更新规则库'));
+  btn.disabled = false;
 });
 
 /* ---------- init ---------- */

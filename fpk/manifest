@@ -1,5 +1,5 @@
 appname               = elastic-defend
-version               = 1.0.2
+version               = 1.0.3
 display_name          = 飞牛安全中心
 desc                  = 基于 Elastic Defend 的 NAS 安全软件：防护总览、威胁处置、隔离找回、一键扫描，火绒式极简体验
 maintainer            = pm-parker
@@ -10,4 +10,4 @@ os_min_version        = 1.1.0
 desktop_uidir         = ui
 desktop_applaunchname = elastic-defend.main
 ctl_stop              = true
-changelog             = V1.0.2: 修复网关前缀路径静态文件404(飞牛网关转发 /app/elastic-defend/ 打不开页面)
+changelog             = V1.0.3: UI专业化改造——全部emoji替换为自绘SVG图标系统(盾形/扫描/齿轮/下载/数据库等18个图标)，卡片悬浮动效、扫描进度条、骨架屏加载、toast提示、页面切换动画
