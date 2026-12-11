@@ -1,26 +1,34 @@
 #!/bin/bash
-# 飞牛安全中心 — Elastic Defend 底层一键安装器
-# 按架构下载 elastic-agent，生成 standalone 配置（endpoint_security 集成），
-# 注册 systemd 服务 elastic-defend-agent。幂等：重复执行只升级不重装。
+# 飞牛安全中心 — Elastic Defend 底层安装器 v3（整合包版）
+# 改进: ① 优先使用包内预置二进制离线安装（开箱即用免联网） ② 预置缺失时才联网多源下载兜底
+#       ③ 阶段上报(phase 文件) ④ 启动后健康检查
 set -u
 
-ED_DIR=/var/lib/elastic-defend
+ED_DIR="${DEFEND_ED_DIR:-/var/lib/elastic-defend}"
 LOG="$ED_DIR/install.log"
+PHASE_FILE="$ED_DIR/phase"
 AGENT_VERSION="${DEFEND_AGENT_VERSION:-8.15.3}"
 ES_URL="${DEFEND_ES_URL:-http://127.0.0.1:9200}"
 ES_USER="${DEFEND_ES_USER:-elastic}"
 ES_PASS="${DEFEND_ES_PASS:-}"
 ENROLL_TOKEN="${DEFEND_ENROLL_TOKEN:-}"
+# 预置二进制目录：随 fpk 打包，位于应用目录下 elastic/prebuilt/
+PREBUILT_DIR="$(cd "$(dirname "$0")" && pwd)/prebuilt"
 
 mkdir -p "$ED_DIR" 2>/dev/null
+
+# ---- 阶段上报 ----
+phase() { echo "$1" > "$PHASE_FILE" 2>/dev/null; }
+
+phase extracting
 echo "[install] start $(date -u +%FT%TZ) arch=$(uname -m) ver=$AGENT_VERSION" >> "$LOG"
 
 ARCH=$(uname -m)
 case "$ARCH" in
   x86_64)        EARCH=x86_64 ;;
   aarch64|arm64) EARCH=arm64 ;;
-  armv7l)       EARCH=arm ;;
-  *) echo "[install] unsupported arch: $ARCH" >> "$LOG"; exit 2 ;;
+  armv7l)       EARCH=arm64 ;;  # 官方无 32 位 arm 包，回退 arm64（需 64 位内核）
+  *) echo "[install] unsupported arch: $ARCH" >> "$LOG"; phase failed; exit 2 ;;
 esac
 
 TAGDIR="$ED_DIR/elastic-agent-$EARCH"
@@ -33,24 +41,49 @@ if [ -x "$TAGDIR/elastic-agent" ] && [ -f "$STAMP" ]; then
 fi
 
 if [ "$need_install" = "1" ]; then
-  URL="https://artifacts.elastic.co/downloads/elastic-agent/elastic-agent-$AGENT_VERSION-linux-$EARCH.tar.gz"
-  echo "[install] downloading $URL" >> "$LOG"
-  if ! curl -sfL "$URL" -o "$ED_DIR/agent.tar.gz" >> "$LOG" 2>&1; then
-    echo "[install] download failed" >> "$LOG"; exit 3
+  # ---- 路径1: 包内预置二进制（离线，开箱即用）----
+  PREBUILT="$PREBUILT_DIR/elastic-agent-$AGENT_VERSION-linux-$EARCH.tar.gz"
+  if [ -f "$PREBUILT" ] && gzip -t "$PREBUILT" 2>/dev/null; then
+    echo "[install] using prebuilt $PREBUILT (offline)" >> "$LOG"
+    cp "$PREBUILT" "$ED_DIR/agent.tar.gz"
+    DL_ARCH="$EARCH"
+  else
+    # ---- 路径2: 联网多源下载兜底 ----
+    BASE="https://artifacts.elastic.co/downloads/beats/elastic-agent"
+    URLS="$BASE/elastic-agent-$AGENT_VERSION-linux-$EARCH.tar.gz"
+    ALT_URLS="https://mirrors.huaweicloud.com/elastic-agent/elastic-agent-$AGENT_VERSION-linux-$EARCH.tar.gz $URLS $URLS"
+    DL_ARCH="$EARCH"
+    downloaded=0
+    for u in $ALT_URLS; do
+      echo "[install] trying $u" >> "$LOG"
+      if curl -sfL "$u" -o "$ED_DIR/agent.tar.gz" >> "$LOG" 2>&1; then
+        if gzip -t "$ED_DIR/agent.tar.gz" 2>/dev/null; then
+          downloaded=1
+          echo "[install] downloaded valid gzip from $u" >> "$LOG"
+          break
+        else
+          echo "[install] $u not a valid gzip, retry next" >> "$LOG"
+        fi
+      fi
+    done
+    if [ "$downloaded" = "0" ]; then
+      echo "[install] all sources failed" >> "$LOG"; phase failed; exit 3
+    fi
   fi
   rm -rf "$TAGDIR"
-  tar -xzf "$ED_DIR/agent.tar.gz" -C "$ED_DIR" >> "$LOG" 2>&1 || { echo "[install] extract failed" >> "$LOG"; exit 4; }
+  tar -xzf "$ED_DIR/agent.tar.gz" -C "$ED_DIR" >> "$LOG" 2>&1 || { echo "[install] extract failed" >> "$LOG"; phase failed; exit 4; }
   # tarball 解出 elastic-agent-<ver>-linux-<arch>/ 目录，归一化为 elastic-agent-<arch>/
-  INNER="$ED_DIR/elastic-agent-$AGENT_VERSION-linux-$EARCH"
+  INNER="$ED_DIR/elastic-agent-$AGENT_VERSION-linux-$DL_ARCH"
   if [ -d "$INNER" ]; then
     rm -rf "$TAGDIR"
     mv "$INNER" "$TAGDIR"
   fi
-  [ -x "$TAGDIR/elastic-agent" ] || { echo "[install] binary missing after extract" >> "$LOG"; exit 5; }
+  [ -x "$TAGDIR/elastic-agent" ] || { echo "[install] binary missing after extract" >> "$LOG"; phase failed; exit 5; }
   echo "$AGENT_VERSION" > "$STAMP"
   echo "[install] installed $AGENT_VERSION ($EARCH)" >> "$LOG"
 fi
 
+phase configuring
 # standalone 配置：输出到用户 ES，inputs 含 endpoint_security（Elastic Defend 核心）
 cat > "$ED_DIR/elastic-agent.yml" <<EOF
 # managed by 飞牛安全中心 (elastic-defend fpk) — do not edit by hand
@@ -68,6 +101,7 @@ outputs:
     preset: balanced
 EOF
 
+phase starting
 # systemd 服务
 cat > /etc/systemd/system/elastic-defend-agent.service <<EOF
 [Unit]
@@ -89,6 +123,24 @@ EOF
 systemctl daemon-reload >> "$LOG" 2>&1
 systemctl enable elastic-defend-agent.service >> "$LOG" 2>&1
 systemctl restart elastic-defend-agent.service >> "$LOG" 2>&1
-RC=$?
-echo "[install] done rc=$RC $(date -u +%FT%TZ)" >> "$LOG"
-exit $RC
+
+phase healthcheck
+# ---- 健康检查: 轮询服务状态直到 active (最多 30 秒) ----
+hc=0
+st=""
+while [ $hc -lt 30 ]; do
+  st="$(systemctl is-active elastic-defend-agent.service 2>/dev/null)"
+  [ "$st" = "active" ] && break
+  sleep 1
+  hc=$((hc + 1))
+done
+
+if [ "$st" = "active" ]; then
+  phase done
+  echo "[install] done, service active $(date -u +%FT%TZ)" >> "$LOG"
+  exit 0
+else
+  phase failed
+  echo "[install] done but service not active (st=$st) $(date -u +%FT%TZ)" >> "$LOG"
+  exit 6
+fi

@@ -315,7 +315,7 @@ def scan_worker():
 
 # ---------------------------------------------------------------- 底层管理 (Elastic Agent)
 
-ED_DIR = "/var/lib/elastic-defend"
+ED_DIR = os.environ.get("DEFEND_ED_DIR", "/var/lib/elastic-defend")
 ELASTIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "elastic")
 INSTALL_SH = os.path.join(ELASTIC_DIR, "install.sh")
 RULES_FILE = os.path.join(ELASTIC_DIR, "rules.json")
@@ -374,31 +374,76 @@ def agent_status():
             "service_name": SERVICE_NAME, "log_tail": log_tail[-500:]}
 
 
+_PHASE_LABELS = {
+    "downloading": "下载 Elastic Agent（约300MB，多源回退）…",
+    "extracting": "解压安装中…",
+    "configuring": "生成配置…",
+    "starting": "启动服务…",
+    "healthcheck": "健康检查…",
+    "done": "安装完成",
+    "failed": "安装失败",
+}
+_PHASE_PROGRESS = {"downloading": 20, "extracting": 45, "configuring": 60,
+                  "starting": 75, "healthcheck": 88, "done": 100, "failed": 0}
+
+
+def _agent_phase():
+    """读取 install.sh 写入的阶段标记文件。"""
+    try:
+        with open(os.path.join(ED_DIR, "phase")) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
 def agent_install_worker(settings):
-    """后台执行 install.sh，进度写入 state。"""
+    """后台执行 install.sh，实时读取 phase 文件映射进度/阶段标签。"""
     st = get_state()
-    st["agent_install"] = {"running": True, "progress": 10, "phase": "下载 Elastic Agent…"}
+    st["agent_install"] = {"running": True, "progress": 5, "phase": "准备安装…"}
     save_state(st)
     env = os.environ.copy()
     env["DEFEND_ES_URL"] = settings.get("es_url", "http://127.0.0.1:9200")
     env["DEFEND_ES_USER"] = settings.get("es_user", "elastic")
     env["DEFEND_ES_PASS"] = settings.get("es_password", "")
     env["DEFEND_ENROLL_TOKEN"] = settings.get("enroll_token", "")
+    env["DEFEND_ED_DIR"] = ED_DIR  # install.sh 用同一可写目录，保证 phase 文件可写
     try:
         os.makedirs(ED_DIR, exist_ok=True)
     except OSError:
         pass
+    try:
+        proc = subprocess.Popen(["bash", INSTALL_SH], env=env,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as e:
+        with _lock:
+            st = get_state()
+            st["agent_install"] = {"running": False, "progress": 0,
+                                   "phase": "启动失败: %s" % e, "rc": -1, "log": ""}
+            save_state(st)
+        return
+    while proc.poll() is None:
+        ph = _agent_phase()
+        with _lock:
+            st = get_state()
+            st["agent_install"]["progress"] = _PHASE_PROGRESS.get(ph, 10)
+            st["agent_install"]["phase"] = _PHASE_LABELS.get(ph, "安装中…")
+            st["agent_install"]["step"] = ph or "downloading"
+            save_state(st)
+        time.sleep(0.5)
+    rc = proc.returncode
+    ph = _agent_phase()
+    if ph == "done":
+        phase_label, prog = "安装完成", 100
+    elif ph == "failed":
+        phase_label, prog = "安装失败", 0
+    else:
+        phase_label = "安装完成" if rc == 0 else "安装失败(rc=%d)" % rc
+        prog = 100 if rc == 0 else 0
     with _lock:
         st = get_state()
-        st["agent_install"]["progress"] = 30
-        st["agent_install"]["phase"] = "解压安装中…"
-        save_state(st)
-    rc, out, err = _run(["bash", INSTALL_SH], timeout=300)
-    with _lock:
-        st = get_state()
-        st["agent_install"] = {"running": False, "progress": 100 if rc == 0 else 0,
-                                "phase": "安装完成" if rc == 0 else "安装失败(rc=%d)" % rc,
-                                "rc": rc, "log": (out + err)[-800:]}
+        st["agent_install"] = {"running": False, "progress": prog,
+                                "phase": phase_label, "rc": rc, "log": "",
+                                "step": ph or "done"}
         save_state(st)
 
 

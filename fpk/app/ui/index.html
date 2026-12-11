@@ -108,6 +108,10 @@
     transition: width .3s;
   }
   .progress-label { text-align: center; color: var(--muted); font-size: 12px; margin-top: 6px; }
+  .step { padding: 3px 10px; border-radius: 999px; font-size: 11px; border: 1px solid var(--line);
+          color: var(--muted); background: var(--surface-solid); }
+  .step.active { border-color: var(--blue); color: var(--blue); background: var(--blue-soft, rgba(59,130,246,.12)); }
+  .step.done { border-color: var(--green); color: var(--green); background: var(--green-soft); }
 
   /* ---------- module cards ---------- */
   .section-title {
@@ -311,6 +315,14 @@
       <div id="agentInstallProg" style="display:none;padding:0 16px 12px">
         <div class="progress-track"><div class="progress-fill" id="agentProgFill"></div></div>
         <div class="progress-label" id="agentProgLabel">安装中…</div>
+        <div id="agentSteps" style="display:flex;gap:6px;justify-content:center;margin-top:10px;flex-wrap:wrap">
+          <span class="step" data-step="downloading">下载引擎</span>
+          <span class="step" data-step="extracting">解压安装</span>
+          <span class="step" data-step="configuring">生成配置</span>
+          <span class="step" data-step="starting">启动服务</span>
+          <span class="step" data-step="healthcheck">健康检查</span>
+          <span class="step" data-step="done">完成</span>
+        </div>
       </div>
       <div id="dbStatus" style="padding:0 16px 12px;font-size:12px;color:var(--muted)">数据库状态检测中…</div>
     </div>
@@ -584,27 +596,53 @@ async function loadAgentStatus() {
   } else {
     badge.textContent = '未安装'; badge.className = 'badge danger';
     sub.textContent = '点击下方按钮安装底层引擎（Elastic Agent + 检测规则）';
+    // 未安装时自动启动安装流程（用户打开应用啥也没有 → 自动进入初始化状态机）
+    if (!agentInstallStarted) { startAgentInstall(); }
   }
+}
+
+let agentInstallStarted = false;
+
+function setAgentStep(step) {
+  const order = ['downloading', 'extracting', 'configuring', 'starting', 'healthcheck', 'done'];
+  const idx = order.indexOf(step);
+  document.querySelectorAll('#agentSteps .step').forEach((el, i) => {
+    el.classList.remove('active', 'done');
+    if (i < idx) el.classList.add('done');
+    else if (i === idx) el.classList.add('active');
+  });
 }
 
 async function pollAgentInstall() {
   const st = await api('/api/agent/install/status');
-  if (!st || !st.running) return;
+  if (!st) return;
   $('agentInstallProg').style.display = 'block';
   $('agentProgFill').style.width = (st.progress || 0) + '%';
   $('agentProgLabel').textContent = st.phase || '安装中…';
-  if (st.progress >= 100 && st.phase === '安装完成') {
+  setAgentStep(st.step || 'downloading');
+  if (st.running) { setTimeout(pollAgentInstall, 800); return; }
+  if (st.phase === '安装完成' || st.phase === '安装失败') {
     $('agentInstallProg').style.display = 'none';
-    toast('底层引擎安装完成');
+    toast(st.phase === '安装完成' ? '底层引擎安装完成' : '底层引擎安装失败');
     loadAgentStatus();
     return;
   }
   setTimeout(pollAgentInstall, 800);
 }
 
-$('agentInstallBtn').addEventListener('click', async () => {
+function startAgentInstall() {
+  agentInstallStarted = true;
   $('agentInstallBtn').disabled = true; $('agentInstallBtn').textContent = '安装中…';
-  await api('/api/agent/install', {
+  api('/api/agent/install', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+  });
+  pollAgentInstall();
+}
+
+$('agentInstallBtn').addEventListener('click', () => {
+  agentInstallStarted = true;
+  $('agentInstallBtn').disabled = true; $('agentInstallBtn').textContent = '安装中…';
+  api('/api/agent/install', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
   });
   pollAgentInstall();
