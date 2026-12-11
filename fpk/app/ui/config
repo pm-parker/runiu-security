@@ -1,0 +1,18 @@
+{
+  ".url": {
+    "elastic-defend.main": {
+      "title": "飞牛安全中心",
+      "desc": "基于 Elastic Defend 的 NAS 安全软件",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "http",
+      "gatewayPrefix": "/app/elastic-defend",
+      "gatewaySocket": "app.sock",
+      "url": "/app/elastic-defend/",
+      "allUsers": false,
+      "control": {
+        "accessPerm": "readonly"
+      }
+    }
+  }
+}

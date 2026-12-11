@@ -1,0 +1,558 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>飞牛安全中心</title>
+<style>
+  :root {
+    --green: #00B056;
+    --green-soft: rgba(0, 176, 86, .12);
+    --amber: #F59E0B;
+    --amber-soft: rgba(245, 158, 11, .13);
+    --red: #EF4444;
+    --red-soft: rgba(239, 68, 68, .12);
+    --blue: #2563EB;
+    --blue-hover: #1D4ED8;
+    --blue-soft: rgba(37, 99, 235, .10);
+
+    --shell-bg: #F5F7FB;
+    --surface: rgba(255, 255, 255, .95);
+    --surface-solid: #FFFFFF;
+    --surface-subtle: #F1F5F9;
+    --ink: #0F172A;
+    --ink-2: #334155;
+    --muted: #64748B;
+    --line: rgba(15, 23, 42, .085);
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, .04), 0 1px 3px rgba(15, 23, 42, .02);
+    --shadow-md: 0 12px 30px rgba(15, 23, 42, .07);
+    --ring-track: #E2E8F0;
+  }
+  body.dark {
+    --shell-bg: #0D1321;
+    --surface: rgba(23, 33, 54, .90);
+    --surface-solid: #162033;
+    --surface-subtle: rgba(148, 163, 184, .10);
+    --ink: #F8FAFC;
+    --ink-2: #CBD5E1;
+    --muted: #94A3B8;
+    --line: rgba(148, 163, 184, .14);
+    --shadow-md: 0 14px 34px rgba(0, 0, 0, .35);
+    --ring-track: rgba(148, 163, 184, .18);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    color: var(--ink); background: var(--shell-bg);
+    font-size: 13.5px; line-height: 1.5; -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 18px 20px 60px; }
+
+  /* ---------- header ---------- */
+  .topbar { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+  .logo { width: 34px; height: 34px; }
+  .brand h1 { font-size: 17px; font-weight: 700; }
+  .brand .sub { font-size: 12px; color: var(--muted); }
+  .topbar .spacer { flex: 1; }
+  .mode-chip {
+    font-size: 12px; padding: 3px 10px; border-radius: 999px;
+    background: var(--amber-soft); color: var(--amber); font-weight: 600;
+  }
+  .mode-chip.live { background: var(--green-soft); color: var(--green); }
+  .iconbtn {
+    border: 1px solid var(--line); background: var(--surface-solid); color: var(--ink-2);
+    border-radius: 8px; padding: 6px 12px; cursor: pointer; font-size: 12.5px;
+  }
+  .iconbtn:hover { border-color: var(--blue); color: var(--blue); }
+
+  /* ---------- hero shield ---------- */
+  .hero {
+    display: flex; flex-direction: column; align-items: center; padding: 26px 0 8px;
+  }
+  .shield-stage { position: relative; width: 190px; height: 190px; }
+  .halo {
+    position: absolute; inset: 0; border-radius: 50%;
+    background: radial-gradient(circle, var(--halo-color, rgba(0,176,86,.25)) 0%, transparent 65%);
+    animation: breathe 3.2s ease-in-out infinite;
+  }
+  @keyframes breathe { 0%,100% { transform: scale(1); opacity: .8; } 50% { transform: scale(1.07); opacity: 1; } }
+  .shield-ring { position: absolute; inset: 12px; }
+  .shield-ring svg { width: 100%; height: 100%; }
+  .shield-core {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  }
+  .shield-core svg { width: 96px; height: 96px; }
+  .hero .verdict { margin-top: 10px; font-size: 21px; font-weight: 700; }
+  .hero .verdict.safe { color: var(--green); }
+  .hero .verdict.warn { color: var(--amber); }
+  .hero .verdict.danger { color: var(--red); }
+  .hero .verdict-sub { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+
+  /* ---------- scan button ---------- */
+  .scan-zone { display: flex; justify-content: center; margin: 18px 0 6px; }
+  .scan-btn {
+    border: none; cursor: pointer; font-size: 15px; font-weight: 700; color: #fff;
+    background: linear-gradient(135deg, var(--blue), var(--blue-hover));
+    padding: 13px 46px; border-radius: 999px;
+    box-shadow: 0 6px 18px rgba(37, 99, 235, .35);
+    transition: transform .15s, box-shadow .15s;
+  }
+  .scan-btn:hover { transform: translateY(-1px); box-shadow: 0 9px 24px rgba(37, 99, 235, .42); }
+  .scan-btn:disabled { opacity: .65; cursor: wait; transform: none; }
+  .scan-progress { width: min(520px, 90%); margin: 10px auto 0; display: none; }
+  .scan-progress.show { display: block; }
+  .progress-track { height: 8px; border-radius: 999px; background: var(--ring-track); overflow: hidden; }
+  .progress-fill {
+    height: 100%; width: 0%; border-radius: 999px;
+    background: linear-gradient(90deg, var(--blue), #60A5FA);
+    transition: width .3s;
+  }
+  .progress-label { text-align: center; color: var(--muted); font-size: 12px; margin-top: 6px; }
+
+  /* ---------- module cards ---------- */
+  .section-title {
+    display: flex; align-items: center; gap: 8px; margin: 22px 0 10px;
+    font-size: 14px; font-weight: 700; color: var(--ink);
+  }
+  .section-title .count {
+    font-size: 11.5px; color: var(--muted); font-weight: 500;
+    background: var(--surface-subtle); padding: 1px 8px; border-radius: 999px;
+  }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+  .card {
+    background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
+    padding: 14px 16px; box-shadow: var(--shadow-sm);
+    display: flex; align-items: center; gap: 12px;
+  }
+  .card .dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+  .card.on .dot { background: var(--green); box-shadow: 0 0 0 4px var(--green-soft); }
+  .card.warn .dot { background: var(--amber); box-shadow: 0 0 0 4px var(--amber-soft); }
+  .card.off .dot { background: var(--red); box-shadow: 0 0 0 4px var(--red-soft); }
+  .card .info { flex: 1; min-width: 0; }
+  .card .name { font-weight: 650; font-size: 13px; }
+  .card .desc { color: var(--muted); font-size: 11.5px; margin-top: 1px; }
+  .card .state { font-size: 11.5px; font-weight: 700; flex-shrink: 0; }
+  .card.on .state { color: var(--green); }
+  .card.warn .state { color: var(--amber); }
+  .card.off .state { color: var(--red); }
+
+  /* ---------- tables / lists ---------- */
+  .panel {
+    background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
+    box-shadow: var(--shadow-sm); overflow: hidden;
+  }
+  .list-item {
+    display: flex; align-items: center; gap: 12px; padding: 12px 16px;
+    border-bottom: 1px solid var(--line);
+  }
+  .list-item:last-child { border-bottom: none; }
+  .list-item .sev {
+    width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0;
+  }
+  .sev.high { background: var(--red); }
+  .sev.medium { background: var(--amber); }
+  .sev.low { background: var(--blue); }
+  .list-item .main { flex: 1; min-width: 0; }
+  .list-item .t1 { font-weight: 600; font-size: 13px; }
+  .list-item .t2 { color: var(--muted); font-size: 11.5px; margin-top: 1px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge {
+    font-size: 11px; padding: 2px 9px; border-radius: 999px; font-weight: 600;
+    background: var(--surface-subtle); color: var(--ink-2);
+  }
+  .badge.ok { background: var(--green-soft); color: var(--green); }
+  .badge.warn { background: var(--amber-soft); color: var(--amber); }
+  .badge.danger { background: var(--red-soft); color: var(--red); }
+  .mini-btn {
+    border: 1px solid var(--line); background: var(--surface-solid); color: var(--ink-2);
+    border-radius: 7px; padding: 4px 10px; cursor: pointer; font-size: 11.5px;
+  }
+  .mini-btn:hover { border-color: var(--blue); color: var(--blue); }
+  .mini-btn.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+  .mini-btn.primary:hover { background: var(--blue-hover); }
+  .empty { padding: 26px; text-align: center; color: var(--muted); font-size: 12.5px; }
+
+  /* ---------- tabs ---------- */
+  .tabs { display: flex; gap: 6px; margin: 18px 0 12px; border-bottom: 1px solid var(--line); }
+  .tab {
+    padding: 8px 16px; cursor: pointer; font-size: 13px; color: var(--muted);
+    border-bottom: 2px solid transparent; margin-bottom: -1px; font-weight: 600;
+  }
+  .tab.active { color: var(--blue); border-bottom-color: var(--blue); }
+  .page { display: none; }
+  .page.active { display: block; }
+
+  /* ---------- settings ---------- */
+  .form-row { display: flex; align-items: center; gap: 10px; margin: 10px 0; }
+  .form-row label { width: 130px; color: var(--ink-2); font-size: 12.5px; flex-shrink: 0; }
+  .form-row input {
+    flex: 1; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px;
+    font-size: 13px; background: var(--surface-solid); color: var(--ink);
+  }
+  .form-row input:focus { outline: none; border-color: var(--blue); }
+  .setup-box { padding: 18px; }
+  .setup-step { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 14px; }
+  .setup-step .num {
+    width: 22px; height: 22px; border-radius: 50%; background: var(--blue); color: #fff;
+    display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700;
+    flex-shrink: 0;
+  }
+  .setup-step .body { font-size: 12.5px; color: var(--ink-2); }
+  .setup-step .body b { color: var(--ink); }
+  .toast {
+    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%) translateY(20px);
+    background: var(--ink); color: var(--surface-solid); padding: 9px 18px; border-radius: 10px;
+    font-size: 12.5px; opacity: 0; pointer-events: none; transition: all .25s; z-index: 99;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <!-- topbar -->
+  <div class="topbar">
+    <svg class="logo" viewBox="0 0 64 64"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#00C868"/><stop offset="1" stop-color="#009A4C"/></linearGradient></defs>
+      <path d="M32 4 L56 13 V32 C56 47 45 56 32 60 C19 56 8 47 8 32 V13 Z" fill="url(#lg)"/>
+      <path d="M22 32 L29 39 L43 24" stroke="#fff" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <div class="brand">
+      <h1>飞牛安全中心</h1>
+      <div class="sub">基于 Elastic Defend · 守护每一台飞牛 NAS</div>
+    </div>
+    <div class="spacer"></div>
+    <span class="mode-chip" id="modeChip">检测中…</span>
+    <button class="iconbtn" id="themeBtn">🌙 深色</button>
+  </div>
+
+  <!-- ============ 首页 ============ -->
+  <div class="page active" id="page-home">
+    <div class="hero">
+      <div class="shield-stage">
+        <div class="halo" id="halo"></div>
+        <div class="shield-ring">
+          <svg viewBox="0 0 100 100">
+            <circle cx="50" cy="50" r="46" fill="none" stroke="var(--ring-track)" stroke-width="2.5"/>
+            <circle cx="50" cy="50" r="46" fill="none" id="ringArc" stroke="var(--green)"
+              stroke-width="2.5" stroke-linecap="round" stroke-dasharray="289"
+              stroke-dashoffset="0" transform="rotate(-90 50 50)"/>
+          </svg>
+        </div>
+        <div class="shield-core">
+          <svg viewBox="0 0 64 64"><path d="M32 4 L56 13 V32 C56 47 45 56 32 60 C19 56 8 47 8 32 V13 Z" fill="var(--green)" opacity=".16"/>
+          <path d="M32 4 L56 13 V32 C56 47 45 56 32 60 C19 56 8 47 8 32 V13 Z" fill="none" stroke="var(--green)" stroke-width="2.5"/>
+          <path d="M22 32 L29 39 L43 24" stroke="var(--green)" stroke-width="4.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </div>
+      </div>
+      <div class="verdict safe" id="verdict">正在检测防护状态…</div>
+      <div class="verdict-sub" id="verdictSub">连接防护引擎中</div>
+    </div>
+
+    <div class="scan-zone">
+      <button class="scan-btn" id="scanBtn">🛡️ 一键扫描</button>
+    </div>
+    <div class="scan-progress" id="scanProg">
+      <div class="progress-track"><div class="progress-fill" id="progFill"></div></div>
+      <div class="progress-label" id="progLabel">扫描中…</div>
+    </div>
+
+    <div class="section-title">防护模块 <span class="count" id="modCount"></span></div>
+    <div class="grid" id="modGrid"></div>
+
+    <div class="section-title">最近扫描</div>
+    <div class="panel" id="lastScanPanel"><div class="empty">暂无扫描记录</div></div>
+  </div>
+
+  <!-- ============ 威胁与处置 ============ -->
+  <div class="page" id="page-threats">
+    <div class="section-title">威胁列表 <span class="count" id="threatCount"></span></div>
+    <div class="panel" id="threatList"><div class="empty">加载中…</div></div>
+
+    <div class="section-title">隔离区 <span class="count" id="quarCount"></span></div>
+    <div class="panel" id="quarList"><div class="empty">加载中…</div></div>
+  </div>
+
+  <!-- ============ 设置 ============ -->
+  <div class="page" id="page-setup">
+    <div class="section-title">连接向导</div>
+    <div class="panel setup-box">
+      <div class="setup-step"><div class="num">1</div><div class="body"><b>安装 Elastic Agent</b>：在 NAS 上安装并注册 Elastic Agent（endpoint_security 集成）。</div></div>
+      <div class="setup-step"><div class="num">2</div><div class="body"><b>填写连接信息</b>：Elasticsearch 地址与凭据，或 API Key。</div></div>
+      <div class="setup-step"><div class="num">3</div><div class="body"><b>测试并保存</b>：连接成功后自动进入实时模式。</div></div>
+      <div class="form-row"><label>Elasticsearch 地址</label><input id="esUrl" placeholder="http://192.168.1.10:9200"></div>
+      <div class="form-row"><label>用户名</label><input id="esUser" placeholder="elastic"></div>
+      <div class="form-row"><label>密码</label><input id="esPass" type="password" placeholder="••••••••"></div>
+      <div class="form-row"><label>API Key（可选）</label><input id="esKey" placeholder="与用户名密码二选一"></div>
+      <div class="form-row"><label>演示模式</label>
+        <span style="font-size:12px;color:var(--muted)">未配置时自动使用模拟数据预览全部功能</span></div>
+      <div style="display:flex;gap:10px;margin-top:14px">
+        <button class="mini-btn primary" id="testBtn">测试连接</button>
+        <button class="mini-btn" id="saveBtn">保存配置</button>
+        <button class="mini-btn" id="demoToggle">切换演示模式</button>
+      </div>
+      <div id="testResult" style="margin-top:10px;font-size:12.5px"></div>
+    </div>
+  </div>
+</div>
+
+<!-- tab bar -->
+<div style="position:fixed;bottom:0;left:0;right:0;background:var(--surface-solid);border-top:1px solid var(--line);display:flex;justify-content:center;gap:0;padding:6px 0;z-index:50">
+  <div class="tab active" data-page="page-home" style="border-bottom:none;padding:8px 22px">🛡️ 防护总览</div>
+  <div class="tab" data-page="page-threats" style="border-bottom:none;padding:8px 22px">⚠️ 威胁处置</div>
+  <div class="tab" data-page="page-setup" style="border-bottom:none;padding:8px 22px">⚙️ 设置</div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const API = '';
+const $ = (id) => document.getElementById(id);
+let scanTimer = null;
+
+/* DOM helpers — no innerHTML anywhere */
+function el(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  return n;
+}
+function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+function fmtTime(iso) {
+  try { return new Date(iso).toLocaleString('zh-CN'); } catch (e) { return iso || ''; }
+}
+
+function toast(msg) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 2200);
+}
+
+async function api(path, opts) {
+  try {
+    const r = await fetch(API + path, opts || { cache: 'no-store' });
+    return await r.json();
+  } catch (e) { return null; }
+}
+
+/* ---------- tabs ---------- */
+document.querySelectorAll('.tab').forEach(tab => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    tab.classList.add('active');
+    document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+    $(tab.dataset.page).classList.add('active');
+    if (tab.dataset.page === 'page-threats') loadThreats();
+  });
+});
+
+/* ---------- theme ---------- */
+$('themeBtn').addEventListener('click', () => {
+  document.body.classList.toggle('dark');
+  const dark = document.body.classList.contains('dark');
+  $('themeBtn').textContent = dark ? '☀️ 浅色' : '🌙 深色';
+});
+
+/* ---------- status ---------- */
+async function loadStatus() {
+  const st = await api('/api/status');
+  if (!st) return;
+  const chip = $('modeChip');
+  if (st.demo) { chip.textContent = '演示模式'; chip.className = 'mode-chip'; }
+  else { chip.textContent = '实时模式 · ES 已连接'; chip.className = 'mode-chip live'; }
+
+  const v = $('verdict'), sub = $('verdictSub'), halo = $('halo'), ring = $('ringArc');
+  const map = {
+    safe:   { text: '✓ 整体安全', cls: 'safe',   color: 'var(--green)',  halo: 'rgba(0,176,86,.25)',  dash: 0 },
+    warn:   { text: '⚠ ' + (st.overall_text || '部分需注意'), cls: 'warn',   color: 'var(--amber)', halo: 'rgba(245,158,11,.25)', dash: 96 },
+    danger: { text: '✗ 需要注意', cls: 'danger', color: 'var(--red)',    halo: 'rgba(239,68,68,.25)',  dash: 190 },
+  };
+  const m = map[st.overall] || map.safe;
+  v.textContent = m.text; v.className = 'verdict ' + m.cls;
+  sub.textContent = st.agent ? ('Agent: ' + st.agent.host + ' · v' + st.agent.version + ' · ' + (st.agent.status === 'online' ? '在线' : st.agent.status)) : '';
+  halo.style.setProperty('--halo-color', m.halo);
+  halo.style.background = 'radial-gradient(circle, ' + m.halo + ' 0%, transparent 65%)';
+  ring.setAttribute('stroke', m.color);
+  ring.setAttribute('stroke-dashoffset', m.dash);
+
+  const grid = $('modGrid');
+  clear(grid);
+  const stateMap = { on: ['已保护', 'on'], warn: ['部分保护', 'warn'], off: ['未保护', 'off'] };
+  let warnCount = 0;
+  (st.modules || []).forEach(mo => {
+    const s = stateMap[mo.state] || stateMap.off;
+    if (mo.state !== 'on') warnCount++;
+    const card = el('div', 'card ' + s[1]);
+    card.appendChild(el('div', 'dot'));
+    const info = el('div', 'info');
+    info.appendChild(el('div', 'name', mo.name));
+    info.appendChild(el('div', 'desc', mo.desc));
+    card.appendChild(info);
+    card.appendChild(el('div', 'state', s[0]));
+    grid.appendChild(card);
+  });
+  $('modCount').textContent = (st.modules || []).length + ' 项 · ' + warnCount + ' 项需注意';
+
+  const lsp = $('lastScanPanel');
+  clear(lsp);
+  if (st.last_scan) {
+    const row = el('div', 'list-item');
+    row.appendChild(el('div', 'sev medium'));
+    const main = el('div', 'main');
+    main.appendChild(el('div', 't1', st.last_scan.type + ' · ' + fmtTime(st.last_scan.time)));
+    main.appendChild(el('div', 't2', '扫描 ' + st.last_scan.files.toLocaleString() + ' 个文件 · ' + st.last_scan.result));
+    row.appendChild(main);
+    row.appendChild(el('span', 'badge ok', '完成'));
+    lsp.appendChild(row);
+  } else {
+    lsp.appendChild(el('div', 'empty', '暂无扫描记录'));
+  }
+}
+
+/* ---------- threats ---------- */
+async function loadThreats() {
+  const data = await api('/api/threats');
+  const list = $('threatList');
+  const items = (data && data.threats) || [];
+  $('threatCount').textContent = items.length + ' 条';
+  clear(list);
+  if (!items.length) {
+    list.appendChild(el('div', 'empty', '暂无威胁记录，一切安全 ✓'));
+    return;
+  }
+  items.forEach(t => {
+    const sevCls = t.severity === 'high' ? 'high' : t.severity === 'medium' ? 'medium' : 'low';
+    const row = el('div', 'list-item');
+    row.appendChild(el('div', 'sev ' + sevCls));
+    const main = el('div', 'main');
+    main.appendChild(el('div', 't1', t.rule));
+    main.appendChild(el('div', 't2', t.path + ' · ' + fmtTime(t.time)));
+    row.appendChild(main);
+    row.appendChild(el('span', 'badge ' + (t.action === 'quarantined' ? 'danger' : 'ok'), t.status));
+    list.appendChild(row);
+  });
+}
+
+async function loadQuarantine() {
+  const data = await api('/api/quarantine');
+  const list = $('quarList');
+  const items = (data && data.items) || [];
+  $('quarCount').textContent = items.length + ' 项';
+  clear(list);
+  if (!items.length) {
+    list.appendChild(el('div', 'empty', '隔离区为空'));
+    return;
+  }
+  items.forEach(q => {
+    const row = el('div', 'list-item');
+    row.appendChild(el('div', 'sev medium'));
+    const main = el('div', 'main');
+    main.appendChild(el('div', 't1', q.path));
+    main.appendChild(el('div', 't2', 'SHA256: ' + q.sha256.slice(0, 16) + '… · 隔离于 ' + fmtTime(q.time)));
+    row.appendChild(main);
+    row.appendChild(el('span', 'badge ' + (q.exists ? 'warn' : ''), q.exists ? '文件存在' : '已删除'));
+    const restoreBtn = el('button', 'mini-btn', '找回');
+    restoreBtn.addEventListener('click', () => restoreOne(q.id));
+    row.appendChild(restoreBtn);
+    const trustBtn = el('button', 'mini-btn primary', '加白');
+    trustBtn.addEventListener('click', () => trustOne(q.id));
+    row.appendChild(trustBtn);
+    list.appendChild(row);
+  });
+}
+
+async function restoreOne(id) {
+  const r = await api('/api/quarantine/restore', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids: [id] })
+  });
+  if (r && r.results && r.results[0]) toast('找回结果: ' + r.results[0].msg);
+  loadQuarantine();
+}
+
+async function trustOne(id) {
+  const r = await api('/api/quarantine/trust', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids: [id] })
+  });
+  if (r && r.results && r.results[0]) toast('加白结果: ' + r.results[0].msg);
+  loadQuarantine();
+}
+
+/* ---------- scan ---------- */
+$('scanBtn').addEventListener('click', async () => {
+  const btn = $('scanBtn');
+  btn.disabled = true; btn.textContent = '扫描中…';
+  $('scanProg').classList.add('show');
+  await api('/api/scan/start', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ type: 'full' })
+  });
+  scanTimer = setInterval(async () => {
+    const s = await api('/api/scan/status');
+    if (!s) return;
+    $('progFill').style.width = (s.progress || 0) + '%';
+    $('progLabel').textContent = (s.phase || '扫描中…') + ' · 已扫描 ' + (s.files_scanned || 0).toLocaleString() + ' 个文件';
+    if (!s.running) {
+      clearInterval(scanTimer);
+      btn.disabled = false; btn.textContent = '🛡️ 一键扫描';
+      $('scanProg').classList.remove('show');
+      toast('扫描完成: ' + (s.phase || ''));
+      loadStatus(); loadThreats();
+    }
+  }, 400);
+});
+
+/* ---------- setup ---------- */
+$('testBtn').addEventListener('click', async () => {
+  const body = {
+    es_url: $('esUrl').value.trim(),
+    es_user: $('esUser').value.trim(),
+    es_password: $('esPass').value,
+    es_api_key: $('esKey').value.trim(),
+  };
+  const r = await api('/api/setup/test', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  const box = $('testResult');
+  clear(box);
+  if (r && r.ok) {
+    const ok = el('span', '', '✓ 连接成功 · ES v' + r.version + ' · ' + (r.cluster || ''));
+    ok.style.color = 'var(--green)';
+    box.appendChild(ok);
+  } else {
+    const bad = el('span', '', '✗ 连接失败: ' + ((r && r.error) || '未知错误'));
+    bad.style.color = 'var(--red)';
+    box.appendChild(bad);
+  }
+});
+
+$('saveBtn').addEventListener('click', async () => {
+  const body = {
+    es_url: $('esUrl').value.trim(),
+    es_user: $('esUser').value.trim(),
+    es_password: $('esPass').value,
+    es_api_key: $('esKey').value.trim(),
+  };
+  const r = await api('/api/setup/save', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  if (r && r.ok) { toast('配置已保存'); loadStatus(); }
+});
+
+$('demoToggle').addEventListener('click', async () => {
+  const r = await api('/api/demo/toggle', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: '{}'
+  });
+  if (r) { toast('演示模式: ' + (r.demo_mode ? '开' : '关')); loadStatus(); }
+});
+
+/* ---------- init ---------- */
+loadStatus();
+setInterval(loadStatus, 30000);
+</script>
+</body>
+</html>
