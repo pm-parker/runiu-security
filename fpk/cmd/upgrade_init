@@ -1,6 +1,21 @@
 #!/bin/bash
-# 升级 → 幂等重跑 bootstrap（已完成的步骤自动跳过；新版本组件会重新解压安装）
+# 升级 → 幂等重跑 bootstrap（已完成的步骤自动跳过；新版本组件会重新解压安装）。
+# 同 install_init：等预置包完整落盘后再启动，避免用旧版脚本初始化。
 APP="${TRIM_APPDEST:-/vol1/@appcenter/elastic-defend}"
 chmod +x "$APP/elastic/"*.sh 2>/dev/null
-nohup bash "$APP/elastic/ctl.sh" bootstrap >/dev/null 2>&1 &
+
+nohup bash -c '
+  APP="$1"; n=0
+  while [ "$n" -lt 240 ]; do
+    ok=1; cnt=0
+    for f in "$APP"/elastic/prebuilt/*.tar.gz; do
+      [ -f "$f" ] || { ok=0; break; }
+      cnt=$((cnt + 1))
+      gzip -t "$f" 2>/dev/null || { ok=0; break; }
+    done
+    [ "$ok" = 1 ] && [ "$cnt" -ge 3 ] && break
+    sleep 5; n=$((n + 1))
+  done
+  exec bash "$APP/elastic/ctl.sh" bootstrap
+' _ "$APP" >/dev/null 2>&1 &
 exit 0

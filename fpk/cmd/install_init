@@ -1,8 +1,26 @@
 #!/bin/bash
-# 安装完成 → 后台开始初始化（体检→解压→ES→Kibana→Fleet→Agent）。不阻塞安装流程。
-ED_DIR="${DEFEND_ROOT:-/var/lib/elastic-defend}"
+# 安装完成 → 后台初始化（体检→解压→ES→Kibana→Fleet→Agent）。不阻塞安装流程。
+#
+# 应用中心解包与生命周期脚本并发：cmd/ 先落地、1.5GB 的 app.tgz 后落地，本脚本可能在
+# elastic/ 下还是旧版脚本时就被调用。实测因此用旧脚本初始化并失败。
+# 所以必须等预置包（最后落盘、体积最大）全部 gzip 完整后，再启动 bootstrap。
 APP="${TRIM_APPDEST:-/vol1/@appcenter/elastic-defend}"
-mkdir -p "$ED_DIR" "$APP/elastic"
+ED_DIR="${DEFEND_ROOT:-/var/lib/elastic-defend}"
+mkdir -p "$ED_DIR" "$APP/elastic" 2>/dev/null
 chmod +x "$APP/elastic/"*.sh 2>/dev/null
-nohup bash "$APP/elastic/ctl.sh" bootstrap >/dev/null 2>&1 &
+
+nohup bash -c '
+  APP="$1"; n=0
+  while [ "$n" -lt 240 ]; do
+    ok=1; cnt=0
+    for f in "$APP"/elastic/prebuilt/*.tar.gz; do
+      [ -f "$f" ] || { ok=0; break; }
+      cnt=$((cnt + 1))
+      gzip -t "$f" 2>/dev/null || { ok=0; break; }
+    done
+    [ "$ok" = 1 ] && [ "$cnt" -ge 3 ] && break
+    sleep 5; n=$((n + 1))
+  done
+  exec bash "$APP/elastic/ctl.sh" bootstrap
+' _ "$APP" >/dev/null 2>&1 &
 exit 0

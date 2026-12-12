@@ -1,8 +1,12 @@
 #!/bin/bash
-# 卸载：移除 Agent、自建 systemd 单元、运行账户与数据
+# 飞牛在「升级」时也会调用 uninstall_init，只能靠 TRIM_APP_STATUS 区分：
+#   UNINSTALL = 用户真卸载 → 彻底清理引擎与数据
+#   其他（升级/重装/维护）→ 什么都不动，保留防护引擎和数据
+if [ "${TRIM_APP_STATUS:-}" != "UNINSTALL" ]; then
+  exit 0
+fi
 APP="${TRIM_APPDEST:-/vol1/@appcenter/elastic-defend}"
-bash "$APP/elastic/ctl.sh" uninstall >/dev/null 2>&1
-# 兼容清理旧版遗留
+timeout 300 bash "$APP/elastic/ctl.sh" uninstall >/dev/null 2>&1
 systemctl disable --now elastic-defend-agent.service >/dev/null 2>&1
 rm -f /etc/systemd/system/elastic-defend-agent.service
 systemctl daemon-reload

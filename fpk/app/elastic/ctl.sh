@@ -27,8 +27,19 @@ stop_stack() { systemctl stop "$KB_UNIT" "$ES_UNIT" 2>>"$ED_LOG/bootstrap.log"; 
 
 remove_agent() {
   if [ -x "$AGENT_HOME/elastic-agent" ]; then
-    "$AGENT_HOME/elastic-agent" uninstall --force >>"$ED_LOG/bootstrap.log" 2>&1
+    # 带 Endpoint 时 uninstall 可能无限等待（实测卡 10+ 分钟），必须限时
+    timeout 180 "$AGENT_HOME/elastic-agent" uninstall --force >>"$ED_LOG/bootstrap.log" 2>&1
   fi
+  # 兜底：超时或失败后强制清理（服务、进程、安装目录）
+  if [ -d /opt/Elastic/Endpoint ] && [ -x /opt/Elastic/Endpoint/elastic-endpoint ]; then
+    timeout 120 /opt/Elastic/Endpoint/elastic-endpoint uninstall >>"$ED_LOG/bootstrap.log" 2>&1
+  fi
+  systemctl disable --now elastic-agent ElasticEndpoint >/dev/null 2>&1
+  pkill -9 -f '[/]opt/Elastic/' >/dev/null 2>&1
+  rm -f /etc/systemd/system/elastic-agent.service /etc/systemd/system/ElasticEndpoint.service
+  rm -rf /opt/Elastic/Agent /opt/Elastic/Endpoint /usr/bin/elastic-agent
+  rmdir /opt/Elastic 2>/dev/null
+  systemctl daemon-reload
 }
 
 case "${1:-status}" in

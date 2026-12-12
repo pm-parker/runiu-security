@@ -345,6 +345,24 @@ def _agent_arch_dir():
     return os.path.join(ED_DIR, "elastic-agent")
 
 
+def _diag_log_tail(name, lines=80):
+    """诊断：返回 /var/lib/elastic-defend/log/<name> 的末尾若干行。
+
+    仅 root unix-socket 可达。文件名取 basename 且只允许 [A-Za-z0-9._-]，目录写死，防路径穿越。
+    """
+    import re as _re
+    safe = _re.sub(r"[^A-Za-z0-9._-]", "", os.path.basename(name or ""))
+    if not safe or safe.startswith(".."):
+        return {"error": "bad name"}
+    path = os.path.join(ED_DIR, "log", safe)
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            data = "".join(f.readlines()[-lines:])
+        return {"name": safe, "lines": data.splitlines()}
+    except OSError as e:
+        return {"name": safe, "error": str(e)}
+
+
 def _install_log_tail(n=12):
     try:
         with open(os.path.join(ED_DIR, "install.log"), "r", encoding="utf-8", errors="replace") as f:
@@ -601,6 +619,23 @@ class Handler(BaseHTTPRequestHandler):
             self._json(_v11_status())
         elif p.endswith("/api/bootstrap"):
             self._json(_v11_bootstrap())
+        elif p.endswith("/api/diag/agents"):
+            # 诊断：Fleet 视角的 Agent 组件与 unit 消息（不含凭据）
+            code, d, err = stack.api("GET", stack.KB_URL + "/api/fleet/agents?per_page=5", timeout=10)
+            items = []
+            for a in (d or {}).get("items") or []:
+                items.append({"status": a.get("status"), "last_checkin_message": a.get("last_checkin_message"),
+                              "components": [{"type": c.get("type"), "status": c.get("status"),
+                                              "message": c.get("message"),
+                                              "units": [{"id": u.get("id"), "status": u.get("status"),
+                                                         "message": u.get("message")}
+                                                        for u in c.get("units") or []]}
+                                             for c in a.get("components") or []]})
+            self._json({"code": code, "err": err, "agents": items})
+        elif p.endswith("/api/bootstrap/log"):
+            # 诊断接口：仅 root unix-socket 可达；文件名白名单 + 目录固定，防路径穿越
+            name = os.path.basename(q.get("name", [""])[0])
+            self._json(_diag_log_tail(name, int(q.get("lines", ["80"])[0])))
         elif p.endswith("/api/scan/status"):
             self._json(_v11_scan_status())
         elif p.endswith("/api/threats"):
@@ -766,7 +801,7 @@ def _v11_bootstrap():
     phase = stack._read(os.path.join(stack.ED_STATE, "phase"), "none")
     try:
         with open(os.path.join(stack.ED_LOG, "bootstrap.log"), encoding="utf-8", errors="replace") as f:
-            tail = f.readlines()[-6:]
+            tail = f.readlines()[-40:]
     except OSError:
         tail = []
     pct = PHASE_PCT.get(phase, 0)

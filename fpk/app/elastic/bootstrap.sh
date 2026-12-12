@@ -27,6 +27,8 @@ if ! id "$SVC_USER" &>/dev/null; then
   useradd -r -s /usr/sbin/nologin -d "$ED_ROOT" "$SVC_USER" 2>>"$ED_LOG/bootstrap.log" || true
 fi
 chown "$SVC_USER:$SVC_USER" "$ED_ROOT"
+# 版本标记：用于确认实际运行的是哪一版脚本（升级竞态排查）
+log "[bootstrap] script rev=r3 (prebuilt gzip-validated wait)"
 
 # ======================= 1. 体检 =======================
 if ! step_done checkup; then
@@ -62,31 +64,29 @@ if ! step_done extract; then
   begin extract; phase_detail "正在释放内置组件"
   SUF="$(arch_suffix)"; ASUF="$(agent_arch_suffix)"
   [ -n "$SUF" ] && [ -n "$ASUF" ] || fail "不支持的 CPU 架构: $(uname -m)"
-  # 应用中心解包（1.5GB）与 install_init 并发：预置包可能还没落盘。等它写完（大小 6 秒内不变）
-  # 再解压，否则会误报「预置包缺失」。上限 20 分钟，超时才算真失败。
+  # 应用中心解包（1.5GB）与 install_init 并发：预置包可能还没落盘，且各包是并行写入的
+  # （实测 kibana 比 elasticsearch 晚 7 秒）。串行逐个等会误判，必须全部同时稳定后再解压。
+  # 判定用 gzip -t 完整性校验（比“大小不变”可靠），上限 20 分钟。
+  PKGS=()
   for item in "elasticsearch:$SUF" "kibana:$SUF" "elastic-agent:$ASUF"; do
     name="${item%%:*}"; s="${item##*:}"
-    pkg="$name-$STACK_VERSION-linux-$s.tar.gz"
-    src="$ED_PREBUILT/$pkg"
-    waited=0; last=-1; stable=0
-    while [ "$waited" -lt 1200 ]; do
-      if [ -f "$src" ]; then
-        size="$(stat -c %s "$src" 2>/dev/null || echo -1)"
-        if [ "$size" = "$last" ] && [ "$size" -gt 0 ]; then
-          stable=$((stable + 1)); [ "$stable" -ge 2 ] && break
-        else stable=0; fi
-        last="$size"
-      fi
-      sleep 3; waited=$((waited + 3))
-    done
-    [ "$stable" -ge 2 ] || fail "预置包缺失或未写完: $pkg（等待 ${waited}s）"
-    log "[extract] $pkg ready (waited ${waited}s)"
+    PKGS+=("$name-$STACK_VERSION-linux-$s.tar.gz")
   done
-  for item in "elasticsearch:$SUF" "kibana:$SUF" "elastic-agent:$ASUF"; do
-    name="${item%%:*}"; s="${item##*:}"
-    pkg="$name-$STACK_VERSION-linux-$s.tar.gz"
-    src="$ED_PREBUILT/$pkg"
-    tar -xzf "$src" -C "$ED_STACK" 2>>"$ED_LOG/bootstrap.log" || fail "解压失败: $pkg"
+  waited=0; ready=0
+  while [ "$waited" -lt 1200 ] && [ "$ready" -lt "${#PKGS[@]}" ]; do
+    ready=0
+    for pkg in "${PKGS[@]}"; do
+      [ -f "$ED_PREBUILT/$pkg" ] && gzip -t "$ED_PREBUILT/$pkg" 2>/dev/null && ready=$((ready + 1))
+    done
+    [ "$ready" -ge "${#PKGS[@]}" ] && break
+    sleep 5; waited=$((waited + 5))
+  done
+  [ "$ready" -ge "${#PKGS[@]}" ] || fail "预置包缺失或未写完（已就绪 $ready/${#PKGS[@]}，等待 ${waited}s）"
+  log "[extract] all ${#PKGS[@]} prebuilt packages ready (waited ${waited}s)"
+  # 运行中 ED_ROOT 可能被升级/卸载流程删除，解压前重建（否则 tar 报 No such file or directory）
+  mkdir -p "$ED_STACK" "$ED_LOG" "$ED_STATE" || fail "无法创建目录: $ED_STACK"
+  for pkg in "${PKGS[@]}"; do
+    tar -xzf "$ED_PREBUILT/$pkg" -C "$ED_STACK" 2>>"$ED_LOG/bootstrap.log" || fail "解压失败: $pkg"
     log "[extract] $pkg ok"
   done
   ln -sfn "$ED_STACK/elasticsearch-$STACK_VERSION" "$ED_STACK/elasticsearch"
@@ -109,7 +109,25 @@ if ! step_done config; then
   ES_HEAP=$(( MEM_GB / 4 )); [ "$ES_HEAP" -lt 1 ] && ES_HEAP=1; [ "$ES_HEAP" -gt 4 ] && ES_HEAP=4
   KB_HEAP=768; [ "$ES_HEAP" -le 1 ] && KB_HEAP=512
 
+  echo "$KB_HEAP" > "$ED_STATE/kb_heap"
+  mark_done config
+fi
+# 配置文件与 systemd 单元：每次重跑都重写（修正旧版错误配置，如已废弃的 telemetry.sendUsageFrom）
+if true; then
   mkdir -p "$ED_ROOT/es-data" "$ED_LOG/es" "$ED_ROOT/kibana-data"
+  [ -s "$ED_STATE/es_auth" ] || fail "缺少 ES 凭据文件，请卸载后重装"
+  # Kibana 加密密钥：持久化、只生成一次（重新生成会导致已保存对象无法解密）
+  if [ ! -s "$ED_STATE/kb_keys" ]; then
+    umask 077
+    { for i in 1 2 3; do printf 'E_KEY%s=%s\n' "$i" "$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')"; done; } > "$ED_STATE/kb_keys"
+    umask 022
+  fi
+  # shellcheck disable=SC1091
+  . "$ED_STATE/kb_keys"
+  if [ -s "$ED_STATE/kb_heap" ]; then KB_HEAP="$(cat "$ED_STATE/kb_heap")"; else KB_HEAP=768; fi
+  ES_PASS="$(cut -d: -f2 "$ED_STATE/es_auth")"
+  MEM_GB="$(awk '/MemTotal/ {print $2}' /proc/meminfo)"; MEM_GB=$(( MEM_GB / 1048576 ))
+  ES_HEAP=$(( MEM_GB / 4 )); [ "$ES_HEAP" -lt 1 ] && ES_HEAP=1; [ "$ES_HEAP" -gt 4 ] && ES_HEAP=4
   # --- Elasticsearch ---
   cat > "$ED_STACK/elasticsearch/config/elasticsearch.yml" <<YML
 cluster.name: fnos-security
@@ -136,9 +154,6 @@ YML
   chown -R "$SVC_USER:$SVC_USER" "$ED_STACK/elasticsearch-$STACK_VERSION" "$ED_ROOT/es-data" "$ED_LOG"
 
   # --- Kibana ---
-  E_KEY1="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
-  E_KEY2="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
-  E_KEY3="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
   cat > "$ED_STACK/kibana/config/kibana.yml" <<YML
 server.name: fnos-security-kb
 server.host: 127.0.0.1
@@ -152,7 +167,6 @@ xpack.security.encryptionKey: $E_KEY3
 xpack.fleet.agentIdVerificationEnabled: false
 xpack.fleet.outputs: [{id: fnos-default, name: default, type: elasticsearch, is_default: true, hosts: ["$ES_URL"], config: {protocol: http}}]
 telemetry.optIn: false
-telemetry.sendUsageFrom: false
 i18n.locale: "zh-CN"
 YML
   printf -- '--max-old-space-size=%s\n' "$KB_HEAP" > "$ED_STACK/kibana/config/node.options"
@@ -196,18 +210,32 @@ RestartSec=10
 WantedBy=multi-user.target
 UNIT
   systemctl daemon-reload
-  mark_done config
 fi
 
 # ======================= 5. 起 ES =======================
 begin starting_es; phase_detail "正在启动搜索引擎"
+# run 目录由 root 创建，ES 以 SVC_USER 运行需可写 pid 文件；残留 pid 也要清（否则 AccessDenied）
+chown "$SVC_USER:$SVC_USER" "$ED_RUN" 2>/dev/null
+rm -f "$ED_RUN/es.pid" "$ED_RUN/kb.pid" 2>/dev/null
+# 重试时目录可能由 root 重建（如升级清理），统一校正归属，否则 ES 写 data/log 报 AccessDenied
+chown -R "$SVC_USER:$SVC_USER" "$ED_ROOT/es-data" "$ED_LOG" 2>/dev/null
 systemctl enable "$ES_UNIT" >/dev/null 2>&1 || true
 systemctl restart "$ES_UNIT"
 for _ in $(seq 1 90); do
   [ "$(http_code "$ES_URL/")" = "200" ] && break
   sleep 2
 done
-[ "$(http_code "$ES_URL/")" = "200" ] || fail "Elasticsearch 未就绪（见 $ED_LOG/es-stdout.log）"
+if [ "$(http_code "$ES_URL/")" != "200" ]; then
+  # 把真实原因写进初始化日志（UI 可见；日志文件只有 root 能读）
+  log "[es] http_code=$(http_code "$ES_URL/") unit=$(systemctl is-active "$ES_UNIT" 2>&1)"
+  systemctl status "$ES_UNIT" --no-pager -l 2>&1 | tail -8 | while IFS= read -r l; do log "[es-unit] $l"; done
+  tail -n 25 "$ED_LOG/es-stdout.log" 2>/dev/null | cut -c1-300 | while IFS= read -r l; do log "[es-out] $l"; done
+  for f in "$ED_LOG"/es/*.log; do
+    [ -f "$f" ] || continue
+    grep -E 'ERROR|FATAL|Exception|bootstrap check' "$f" 2>/dev/null | tail -n 10 | cut -c1-300 | while IFS= read -r l; do log "[es-log] $l"; done
+  done
+  fail "Elasticsearch 未就绪（原因见初始化日志 [es-*] 行）"
+fi
 log "[es] up"
 
 # kibana_system / kibana 等内置账号密码对齐（首次会 401，用 bootstrap 密码兜底）
@@ -227,25 +255,86 @@ systemctl enable "$KB_UNIT" >/dev/null 2>&1 || true
 systemctl restart "$KB_UNIT"
 s=""
 for _ in $(seq 1 150); do
-  s="$(curl -s --max-time 5 "$KB_URL/api/status" | jget - "d.get('status',{}).get('overall',{}).get('state','')")"
-  [ "$s" = "green" ] && break
+  # Kibana 8.x 用 overall.level=available；旧版为 overall.state=green
+  s="$(curl -s --max-time 5 "$KB_URL/api/status" | jget - "(d.get('status',{}).get('overall',{}) or {}).get('level') or d.get('status',{}).get('overall',{}).get('state','')")"
+  case "$s" in available|green) break ;; esac
   sleep 2
 done
-[ "$s" = "green" ] || fail "Kibana 未就绪（status=$s，见 $ED_LOG/kibana-stdout.log）"
+case "$s" in available|green) : ;; *) false ;; esac || fail "Kibana 未就绪（status=$s，见 $ED_LOG/kibana-stdout.log）"
 log "[kibana] up"
 
 # ======================= 7. Fleet：策略 + Defend =======================
+if ! step_done fleet_setup; then
 begin fleet_setup; phase_detail "正在配置防护策略"
+# fleet_call NAME METHOD URL BODY — 调用并校验：2xx 或「已存在」(409) 算成功，其他记录并失败
+fleet_call() {
+  local name="$1" m="$2" u="$3" d="${4:-}" out code
+  out="$(mktemp)"
+  if [ -n "$d" ]; then
+    code="$(curl -s -o "$out" -w '%{http_code}' --max-time 120 -u "$(es_auth)" -H 'kbn-xsrf: true' -H 'Content-Type: application/json' -X "$m" "$u" -d "$d")"
+  else
+    code="$(curl -s -o "$out" -w '%{http_code}' --max-time 120 -u "$(es_auth)" -H 'kbn-xsrf: true' -X "$m" "$u")"
+  fi
+  case "$code" in
+    2*) log "[fleet] $name ok ($code)" ;;
+    409) log "[fleet] $name already exists" ;;
+    *) log "[fleet] $name FAILED http=$code: $(head -c 400 "$out")"; rm -f "$out"; fail "配置防护策略失败（$name）" ;;
+  esac
+  rm -f "$out"
+}
+# 7.0 Fleet 初始化（创建内置索引模板/服务账号等）
+fleet_call setup POST "$KB_URL/api/fleet/setup" '{}'
+# 7.1 安装集成包：用 Kibana 自带的 bundled_packages（离线可用、受信安装路径）。
+#     不能用上传接口：上传会拒绝 endpoint 包里访问系统索引的 transform / index_template。
+#     版本号从 Kibana 的 bundled_packages 目录读取，保证与内置包一致。
+BUNDLED="$ED_STACK/kibana/node_modules/@kbn/fleet-plugin/target/bundled_packages"
+pkg_ver() { find "$BUNDLED" -maxdepth 1 -name "$1-*.zip" -printf '%f\n' 2>/dev/null | sed "s/^$1-//;s/\.zip$//" | sort -V | tail -1; }
+EP_VER="$(pkg_ver endpoint)"; FS_VER="$(pkg_ver fleet_server)"
+[ -n "$EP_VER" ] && [ -n "$FS_VER" ] || fail "未找到内置集成包（endpoint=$EP_VER fleet_server=$FS_VER）"
+log "[fleet] bundled packages: endpoint=$EP_VER fleet_server=$FS_VER"
+fleet_call pkg_fleet_server POST "$KB_URL/api/fleet/epm/packages/fleet_server/$FS_VER" '{"force":true}'
+fleet_call pkg_endpoint POST "$KB_URL/api/fleet/epm/packages/endpoint/$EP_VER" '{"force":true}'
 # 7a. Fleet Server 地址（Agent 通过它注册）
-api POST "$KB_URL/api/fleet/fleet_server_hosts" "{\"name\":\"fnos-local\",\"host_urls\":[\"$FLEET_URL\"],\"is_default\":true}" >/dev/null
+fleet_call fleet_server_host POST "$KB_URL/api/fleet/fleet_server_hosts" "{\"id\":\"fnos-local\",\"name\":\"fnos-local\",\"host_urls\":[\"$FLEET_URL\"],\"is_default\":true}"
 # 7b. Agent 策略：一个 Agent 同时承担 Fleet Server 与 Defend
-api POST "$KB_URL/api/fleet/agent_policies" "{\"id\":\"$POLICY_ID\",\"name\":\"飞牛安全中心\",\"description\":\"本机防护\",\"namespace\":\"default\",\"monitoring_enabled\":[\"logs\",\"metrics\"],\"inactivity_timeout\":1209600,\"is_default\":true}" >/dev/null
-# 7c. Fleet Server 集成
-api POST "$KB_URL/api/fleet/package_policies" "{\"name\":\"fleet-server\",\"policy_id\":\"$POLICY_ID\",\"namespace\":\"default\",\"enabled\":true,\"package\":{\"name\":\"fleet_server\"},\"inputs\":[{\"type\":\"fleet-server\",\"enabled\":true,\"streams\":[],\"vars\":{\"host\":{\"value\":\"127.0.0.1\"},\"port\":{\"value\":$FLEET_PORT}}}]}" >/dev/null
-# 7d. Elastic Defend 集成（Linux 恶意软件防护=prevent；其余为付费项，Basic 下不可用）
-DEFEND_POLICY='{"windows":{"malware":{"mode":"prevent"}},"mac":{"malware":{"mode":"prevent"}},"linux":{"malware":{"mode":"prevent","on_write_scan":true,"blocklist":true},"behavior_protection":{"mode":"off"},"memory_protection":{"mode":"off"}}}'
-api POST "$KB_URL/api/fleet/package_policies" "{\"name\":\"elastic-defend\",\"policy_id\":\"$POLICY_ID\",\"namespace\":\"default\",\"enabled\":true,\"package\":{\"name\":\"endpoint\"},\"inputs\":[{\"type\":\"endpoint\",\"enabled\":true,\"streams\":[],\"config\":{\"policy\":{\"value\":$DEFEND_POLICY}}}]}" >/dev/null
+fleet_call agent_policy POST "$KB_URL/api/fleet/agent_policies" "{\"id\":\"$POLICY_ID\",\"name\":\"飞牛安全中心\",\"description\":\"本机防护\",\"namespace\":\"default\",\"monitoring_enabled\":[],\"inactivity_timeout\":1209600,\"has_fleet_server\":true}"
+# 7c. Fleet Server 集成（用最简参数，由 Fleet 补默认值，避免不同版本输入结构差异）
+fleet_call fleet_server_policy POST "$KB_URL/api/fleet/package_policies" "{\"id\":\"fnos-fleet-server\",\"name\":\"fleet-server\",\"policy_ids\":[\"$POLICY_ID\"],\"namespace\":\"default\",\"package\":{\"name\":\"fleet_server\",\"version\":\"$FS_VER\"},\"inputs\":{\"fleet_server-fleet-server\":{\"enabled\":true}}}"
+# 7d. Elastic Defend 集成：按 Kibana 界面同款方式用预设创建，由 Defend 插件生成完整默认策略
+#     （并按当前 Basic 授权自动降级付费项）。输入类型必须是 endpoint。
+fleet_call defend_policy POST "$KB_URL/api/fleet/package_policies" "{\"id\":\"fnos-defend\",\"name\":\"elastic-defend\",\"policy_id\":\"$POLICY_ID\",\"namespace\":\"default\",\"enabled\":true,\"package\":{\"name\":\"endpoint\",\"version\":\"$EP_VER\"},\"inputs\":[{\"type\":\"endpoint\",\"enabled\":true,\"streams\":[],\"config\":{\"_config\":{\"value\":{\"type\":\"endpoint\",\"endpointConfig\":{\"preset\":\"EDRComplete\"}}}}}]}"
+# 校验：策略已生成，且 Linux 恶意软件防护为 prevent（server.py 读写口径 inputs[0].config.policy.value）
+MW="$(api GET "$KB_URL/api/fleet/package_policies/fnos-defend" | jget - "((((d.get('item') or {}).get('inputs') or [{}])[0].get('config') or {}).get('policy') or {}).get('value',{}).get('linux',{}).get('malware',{}).get('mode','')")"
+log "[fleet] defend linux malware mode(default)=$MW"
+if [ "$MW" != "prevent" ]; then
+  # 预设在 Basic 授权下生成 off；显式打开各平台恶意软件拦截（免费项），其余付费项保持原样
+  api GET "$KB_URL/api/fleet/package_policies/fnos-defend" > "$ED_STATE/defend_policy.json"
+  python3 - "$ED_STATE/defend_policy.json" > "$ED_STATE/defend_policy_put.json" <<'PY'
+import json, sys
+item = json.load(open(sys.argv[1]))["item"]
+pol = item["inputs"][0]["config"]["policy"]["value"]
+for osn in ("linux", "windows", "mac"):
+    seg = pol.get(osn) or {}
+    if isinstance(seg.get("malware"), dict):
+        seg["malware"]["mode"] = "prevent"
+    if osn == "linux" and isinstance(seg.get("malware"), dict):
+        seg["malware"]["on_write_scan"] = False   # NAS 写入频繁，写时扫描拖慢文件服务
+body = {k: item[k] for k in ("name", "description", "namespace", "policy_id", "enabled", "inputs") if k in item}
+body["package"] = {k: v for k, v in item["package"].items() if k in ("name", "version", "title")}
+for inp in body["inputs"]:
+    inp.pop("compiled_input", None)
+    for st in inp.get("streams") or []:
+        st.pop("compiled_stream", None)
+print(json.dumps(body))
+PY
+  fleet_call defend_enable_malware PUT "$KB_URL/api/fleet/package_policies/fnos-defend" "$(cat "$ED_STATE/defend_policy_put.json")"
+  rm -f "$ED_STATE/defend_policy.json" "$ED_STATE/defend_policy_put.json"
+  MW="$(api GET "$KB_URL/api/fleet/package_policies/fnos-defend" | jget - "((((d.get('item') or {}).get('inputs') or [{}])[0].get('config') or {}).get('policy') or {}).get('value',{}).get('linux',{}).get('malware',{}).get('mode','')")"
+  log "[fleet] defend linux malware mode=$MW"
+fi
+[ "$MW" = "prevent" ] || fail "防护策略未生效（malware mode=$MW）"
 mark_done fleet_setup
+fi
 
 # ======================= 8. 安装 Agent =======================
 if ! step_done agent; then
@@ -256,12 +345,15 @@ if ! step_done agent; then
     systemctl disable --now elastic-defend-agent.service >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/elastic-defend-agent.service; systemctl daemon-reload || true
     log "[agent_install] taking over legacy standalone agent at $AGENT_HOME"
-    "$AGENT_HOME/elastic-agent" uninstall --force >>"$ED_LOG/agent-install.log" 2>&1 || true
+    timeout 180 "$AGENT_HOME/elastic-agent" uninstall --force >>"$ED_LOG/agent-install.log" 2>&1 || true
   fi
   # Fleet Server 引导需要 ES 服务账号令牌 elastic/fleet-server（不是注册令牌）
   api DELETE "$ES_URL/_security/service/elastic/fleet-server/credential/token/fnos-local" >/dev/null
   SVC_TOKEN="$(api POST "$ES_URL/_security/service/elastic/fleet-server/credential/token/fnos-local" | jget - "d.get('token',{}).get('value','')")"
   [ -n "$SVC_TOKEN" ] || fail "创建 Fleet Server 服务令牌失败"
+  # 先确认集成包与策略已被 Fleet 接受（否则 Agent 注册后拿不到 Defend 配置，health 永远不过）
+  N_POL="$(api GET "$KB_URL/api/fleet/package_policies?perPage=50" | jget - "len([x for x in d.get('items',[]) if (x.get('package') or {}).get('name') in ('endpoint','fleet_server')])")"
+  [ "$N_POL" = "2" ] || log "[agent_install] WARN: expected 2 integration policies, got $N_POL"
   # 引导模式：同一个 Agent 内跑 Fleet Server，并自动注册到 POLICY_ID（含 Defend）
   # 必须用 install 装到默认路径 /opt/Elastic/Agent——Defend 的 install.in_default 硬性要求
   "$ED_STACK/elastic-agent/elastic-agent" install \
@@ -280,13 +372,24 @@ fi
 # ======================= 9. 健康检查 =======================
 begin health; phase_detail "正在验证防护是否生效"
 ST=""
-for _ in $(seq 1 60); do
+# Endpoint 首次启动需从 Fleet 拉取模型/规则制品，给足 6 分钟
+for _ in $(seq 1 120); do
   ST="$(api GET "$KB_URL/api/fleet/agents" | jget - "[ (a['status'],[c['type']+':'+c['status'] for c in a.get('components',[])]) for a in d.get('items',[]) if a.get('status')!='offline' ]")"
   echo "$ST" | grep -q "'endpoint:HEALTHY'" && break
   sleep 3
 done
-echo "$ST" | grep -q "'endpoint:HEALTHY'" || { log "[health] agent components: $ST"; fail "防护引擎未进入健康状态（见 $ED_LOG/agent-install.log 与 journalctl -u elastic-agent）"; }
-pgrep -f '/opt/Elastic/Endpoint/elastic-endpoint|endpoint-security' >/dev/null || fail "endpoint-security 进程未运行"
+if ! echo "$ST" | grep -q "'endpoint:HEALTHY'"; then
+  # 把真实原因写进初始化日志（UI 可见）：组件/unit 消息 + Endpoint 自身日志错误行
+  api GET "$KB_URL/api/fleet/agents" | jget - "'\n'.join('%s %s | %s' % (c.get('type'), c.get('status'), (c.get('message') or '')[:200]) + ''.join('\n    unit %s %s | %s' % (u.get('id','')[-40:], u.get('status'), (u.get('message') or '')[:300]) for u in c.get('units') or []) for a in d.get('items',[]) for c in a.get('components',[]))" \
+    | while IFS= read -r l; do log "[health-comp] $l"; done
+  for f in $(ls -t /opt/Elastic/Endpoint/state/log/endpoint-*.log 2>/dev/null | head -1); do
+    grep -E '"log.level":"(error|critical)"|\b(ERROR|CRITICAL)\b' "$f" | tail -n 12 | cut -c1-400 | while IFS= read -r l; do log "[endpoint-log] $l"; done
+  done
+  log "[health] agent components: $ST"
+  fail "防护引擎未进入健康状态（原因见初始化日志 [health-comp]/[endpoint-log] 行）"
+fi
+# pgrep -f 会匹配到自身命令行（模式串就在 argv 里）→ 用 [e] 技巧避免自匹配
+pgrep -f '[e]lastic-endpoint|[e]ndpoint-security' >/dev/null || fail "endpoint-security 进程未运行"
 mark_done health
 phase done; phase_detail "防护已就绪"
 log "[bootstrap] ALL DONE"
