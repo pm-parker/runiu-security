@@ -39,6 +39,9 @@ start_app() {
     nohup /usr/bin/python3 "$SERVER_PY" >> "$LOG_FILE" 2>&1 &
   echo "$!" > "$PID_FILE"
 
+  # 面板起来后，联动拉起 ES+Kibana（未初始化/低配未确认时为 no-op）
+  [ -x "${TRIM_APPDEST}/elastic/ctl.sh" ] && bash "${TRIM_APPDEST}/elastic/ctl.sh" start >/dev/null 2>&1 &
+
   local count=0
   while [ "$count" -lt 20 ]; do
     if socket_ready; then

@@ -1,2 +1,23 @@
 #!/bin/bash
+# 升级到 V1.1：接管旧版（≤1.0.x）的 standalone Elastic Agent。
+#
+# 旧版用 standalone 模式装在 /opt/Elastic/Agent，只有 metricbeat/filebeat，没有防护能力；
+# 新版用 Fleet 托管模式，Defend 硬性要求装在同一路径 /opt/Elastic/Agent，二者无法并存。
+# 因此升级时先停掉并卸载旧 standalone agent，再由 bootstrap 装 Fleet 托管的新 Agent。
+# 只在「旧版 standalone 单元存在」时动手，不影响机器上其他 Elastic 组件（如 docker 里的栈）。
+OLD_UNIT="/etc/systemd/system/elastic-defend-agent.service"
+AGENT_HOME="/opt/Elastic/Agent"
+OLD_DATA="/var/lib/elastic-defend"
+
+if [ -f "$OLD_UNIT" ]; then
+  systemctl disable --now elastic-defend-agent.service >/dev/null 2>&1
+  rm -f "$OLD_UNIT"
+  systemctl daemon-reload
+  # 仅当该 Agent 不受 Fleet 管理（无 fleet.yml）时才卸载，避免误伤 Fleet 托管的 Agent
+  if [ -x "$AGENT_HOME/elastic-agent" ] && [ ! -f "$AGENT_HOME/data/fleet.yml" ]; then
+    "$AGENT_HOME/elastic-agent" uninstall --force >/dev/null 2>&1
+  fi
+  rm -f "$OLD_DATA/agent.tar.gz" "$OLD_DATA/elastic-agent.yml" "$OLD_DATA/install.log" "$OLD_DATA/.installed-version"
+  rm -rf "$OLD_DATA/policy"
+fi
 exit 0

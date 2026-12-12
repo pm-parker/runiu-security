@@ -1,13 +1,8 @@
 #!/bin/bash
-# 飞牛安全中心 — 安装时自动初始化底层（开箱即用）
-# 后台执行 install.sh：预置二进制离线解压 → 生成配置 → systemd 服务 → 健康检查
-# 不阻塞安装流程；面板打开后可见安装进度（phase 文件 + /api/agent/install/status）
-APPDEST="${TRIM_APPDEST:-/vol1/@appcenter/elastic-defend}"
-ED_DIR="${DEFEND_ED_DIR:-/var/lib/elastic-defend}"
-INSTALL_SH="$APPDEST/elastic/install.sh"
-
-[ -f "$INSTALL_SH" ] || exit 0
-
-mkdir -p "$ED_DIR" 2>/dev/null
-nohup bash "$INSTALL_SH" >/dev/null 2>&1 &
+# 安装完成 → 后台开始初始化（体检→解压→ES→Kibana→Fleet→Agent）。不阻塞安装流程。
+ED_DIR="${DEFEND_ROOT:-/var/lib/elastic-defend}"
+APP="${TRIM_APPDEST:-/vol1/@appcenter/elastic-defend}"
+mkdir -p "$ED_DIR" "$APP/elastic"
+chmod +x "$APP/elastic/"*.sh 2>/dev/null
+nohup bash "$APP/elastic/ctl.sh" bootstrap >/dev/null 2>&1 &
 exit 0

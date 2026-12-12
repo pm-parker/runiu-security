@@ -1,0 +1,6 @@
+vendor/
+dist/
+*.fpk
+fpk/app/elastic/prebuilt/
+fpk/app/__pycache__/
+scripts/__pycache__/

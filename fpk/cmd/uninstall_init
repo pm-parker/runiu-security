@@ -1,2 +1,9 @@
 #!/bin/bash
+# 卸载：移除 Agent、自建 systemd 单元、运行账户与数据
+APP="${TRIM_APPDEST:-/vol1/@appcenter/elastic-defend}"
+bash "$APP/elastic/ctl.sh" uninstall >/dev/null 2>&1
+# 兼容清理旧版遗留
+systemctl disable --now elastic-defend-agent.service >/dev/null 2>&1
+rm -f /etc/systemd/system/elastic-defend-agent.service
+systemctl daemon-reload
 exit 0

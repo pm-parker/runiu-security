@@ -1,13 +1,13 @@
 appname               = elastic-defend
-version               = 1.0.4
+version               = 1.1.0
 display_name          = 飞牛安全中心
-desc                  = 基于 Elastic Defend 的 NAS 安全软件：防护总览、威胁处置、隔离找回、一键扫描，火绒式极简体验
+desc                  = 飞牛安全中心：本机恶意软件实时防护、威胁处置、隔离找回、一键扫描。内置完整防护引擎，安装即用，无需任何配置
 maintainer            = pm-parker
 maintainer_url        = https://github.com/pm-parker/elastic-defend
 source                = thirdparty
-platform              = all
+platform              = x86
 os_min_version        = 1.1.0
 desktop_uidir         = ui
 desktop_applaunchname = elastic-defend.main
 ctl_stop              = true
-changelog             = V1.0.4: 修复底层引擎安装——API基址改用网关子路径(根因: 请求打到fnOS根路径404)；安装失败显示真实错误与日志；修复服务状态误报unknown；修复重复点击/并发安装；安装前置重置phase文件防误判
+changelog             = V1.1.0: 全新自包含架构——内置 Elasticsearch+Kibana+Fleet+Elastic Defend，安装即自动初始化，真正实现恶意软件实时拦截；安装后自动性能体检，低配机器默认不开启保护待用户确认；全部组件仅监听本机回环地址

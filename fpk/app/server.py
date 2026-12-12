@@ -31,7 +31,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.1.0"
 
 SOCKET_PATH = os.environ.get("DEFEND_SOCKET", "/tmp/elastic-defend.sock")
 GATEWAY_PREFIX = os.environ.get("DEFEND_PREFIX", "/app/elastic-defend").rstrip("/")
@@ -596,6 +596,23 @@ class Handler(BaseHTTPRequestHandler):
         p = u.path
         q = parse_qs(u.query)
         settings = get_settings()
+        # ---- V1.1 内置栈路由（优先于 V1.0 demo 路由）
+        if p.endswith("/api/status"):
+            self._json(_v11_status())
+        elif p.endswith("/api/bootstrap"):
+            self._json(_v11_bootstrap())
+        elif p.endswith("/api/scan/status"):
+            self._json(_v11_scan_status())
+        elif p.endswith("/api/threats"):
+            self._json(_v11_threats(int(q.get("limit", ["50"])[0])))
+        elif p.endswith("/api/health"):
+            self._json({"status": "ok", "version": APP_VERSION, "builtin": True})
+        elif p.startswith(GATEWAY_PREFIX) or p == "/" or p.startswith("/index") or p.startswith("/assets") or "." in os.path.basename(p):
+            self._serve_static(p)
+        else:
+            self._json({"error": "not found"}, 404)
+        return
+        # ---- 以下为 V1.0 demo 路由（已被上面 return 截断，保留备查）
         if p.endswith("/api/health"):
             self._json({"status": "ok", "version": APP_VERSION})
         elif p.endswith("/api/status"):
@@ -639,7 +656,24 @@ class Handler(BaseHTTPRequestHandler):
         p = urlparse(self.path).path
         body = self._read_json()
         settings = get_settings()
+        # ---- V1.1 内置栈路由
         if p.endswith("/api/scan/start"):
+            ok, info = _v11_scan_start(body.get("type", "full"))
+            self._json({"started": ok, "message": info}, 200 if ok else 409)
+            return
+        if p.endswith("/api/modules/toggle"):
+            ok, msg = _v11_modules_toggle(body.get("id", ""), body.get("state", ""))
+            self._json({"ok": ok, "message": msg[-300:]}, 200 if ok else 400)
+            return
+        if p.endswith("/api/protection/confirm"):
+            ok, msg = _v11_confirm_enable()
+            self._json({"ok": ok, "message": msg[-300:]}, 200 if ok else 400)
+            return
+        if p.endswith("/api/bootstrap/retry"):
+            rc, msg = stack.ctl("bootstrap", timeout=30)
+            self._json({"ok": rc == 0, "message": msg[-300:]}, 200 if rc == 0 else 500)
+            return
+        if p.endswith("/api/scan/start_legacy"):
             threading.Thread(target=scan_worker, daemon=True).start()
             self._json({"started": True, "type": body.get("type", "full")})
         elif p.endswith("/api/setup/test"):
@@ -716,6 +750,203 @@ def main():
     os.chmod(SOCKET_PATH, 0o777)
     print("elastic-defend server listening on %s (ui=%s)" % (SOCKET_PATH, UI_DIR))
     srv.serve_forever()
+
+
+
+# ================================================================
+# V1.1 内置栈适配层（追加在文件末尾；覆盖上面的 V1.0 demo 路由）
+# ================================================================
+import stack  # noqa: E402
+
+_V11 = {"version": "1.1.0"}
+PHASE_PCT = {p: int(i * 100 / (len(stack.PHASES) - 1)) for i, p in enumerate(stack.PHASES)}
+
+
+def _v11_bootstrap():
+    phase = stack._read(os.path.join(stack.ED_STATE, "phase"), "none")
+    try:
+        with open(os.path.join(stack.ED_LOG, "bootstrap.log"), encoding="utf-8", errors="replace") as f:
+            tail = f.readlines()[-6:]
+    except OSError:
+        tail = []
+    pct = PHASE_PCT.get(phase, 0)
+    return {
+        "phase": phase, "label": stack.PHASE_LABEL.get(phase, phase),
+        "detail": stack._read(os.path.join(stack.ED_STATE, "phase_detail"), ""),
+        "progress": 100 if phase == "done" else pct,
+        "log": [l.rstrip() for l in tail], "ready": phase == "done",
+        "low_spec": phase == "lowspec",
+        "fail_reason": stack._read(os.path.join(stack.ED_STATE, "fail_reason"), "") if phase == "failed" else "",
+        "failed_step": _v11_failed_step() if phase == "failed" else "",
+    }
+
+
+def _v11_failed_step():
+    """从 bootstrap.log 最后一条 'FAILED step=<x>' 取失败步骤。"""
+    try:
+        with open(os.path.join(stack.ED_LOG, "bootstrap.log"), encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()[-200:]
+    except OSError:
+        return ""
+    for line in reversed(lines):
+        if "FAILED step=" in line:
+            return line.split("FAILED step=", 1)[1].split(":", 1)[0].strip()
+    return ""
+
+
+def _v11_checkup():
+    p = os.path.join(stack.ED_STATE, "checkup")
+    if not os.path.exists(p):
+        return None
+    d = stack._kv(p)
+    level = d.get("grade", "unknown")
+    return {"total_gb": d.get("mem_gb", "?"), "avail_gb": d.get("avail_gb", "?"),
+            "cpu": d.get("cpu", "?"), "disk_gb": d.get("disk_gb", "?"),
+            "arch": d.get("arch", ""), "level": level,
+            "verdict": {"recommended": "配置充足，已自动开启完整防护",
+                        "capable": "配置可用，已开启防护",
+                        "lowspec": "可用内存偏低，防护默认未开启"}.get(level, "")}
+
+
+ALERT_INDEX = "logs-endpoint.alerts-*"
+
+
+def _v11_malware_state():
+    code, d, _ = stack.api("GET", stack.KB_URL + "/api/fleet/package_policies?perPage=50", timeout=8)
+    for x in (d or {}).get("items") or []:
+        if (x.get("package") or {}).get("name") == "endpoint":
+            inputs = x.get("inputs") or []
+            pol = (((inputs[0] if inputs else {}).get("config") or {}).get("policy") or {}).get("value") or {}
+            mode = ((pol.get("linux") or {}).get("malware") or {}).get("mode", "off")
+            return "off" if mode == "off" else "on"
+    return "off"
+
+
+def _v11_status():
+    b = _v11_bootstrap()
+    out = {"version": APP_VERSION, "bootstrap": b, "checkup": _v11_checkup(),
+           "mode": "builtin", "agent": None, "modules": [], "threats": {"total": 0},
+           "protection_on": os.path.exists(os.path.join(stack.ED_STATE, "enabled"))}
+    if not b["ready"]:
+        return out
+    code, d, err = stack.api("GET", stack.KB_URL + "/api/fleet/agents?per_page=5")
+    if code == 200 and d and d.get("items"):
+        a = d["items"][0]
+        comps = {c.get("type"): c.get("status") for c in a.get("components") or []}
+        out["agent"] = {"id": a.get("id", ""), "status": a.get("status", ""),
+                        "host": (a.get("local_metadata") or {}).get("host", {}).get("name", ""),
+                        "version": (a.get("local_metadata") or {}).get("elastic", {}).get("agent", {}).get("version", ""),
+                        "last_checkin": a.get("last_checkin", ""), "components": comps}
+        # bootstrap 健康检查的判定口径：组件 type=endpoint 且 status=HEALTHY
+        out["protection_on"] = comps.get("endpoint") == "HEALTHY"
+    code, d, err = stack.api("GET", stack.ES_URL + "/" + ALERT_INDEX + "/_count", timeout=6)
+    if code == 200 and d:
+        out["threats"]["total"] = d.get("count", 0)
+    out["modules"] = [
+        {"id": "malware", "name": "恶意软件防护", "desc": "实时拦截病毒、木马等威胁", "state": _v11_malware_state(), "free": True},
+        {"id": "ransomware", "name": "勒索软件防护", "desc": "监控批量加密行为", "state": "premium", "free": False},
+        {"id": "behavior", "name": "恶意行为防护", "desc": "拦截异常进程行为", "state": "premium", "free": False},
+        {"id": "memory", "name": "内存威胁防护", "desc": "检测无文件攻击", "state": "premium", "free": False},
+    ]
+    return out
+
+
+def _v11_set_malware(mode):
+    """改 Defend 集成的 malware.mode（prevent|off），经 Fleet 下发到本机引擎。"""
+    code, d, err = stack.api("GET", stack.KB_URL + "/api/fleet/package_policies?perPage=50")
+    if code != 200 or not d:
+        return False, err or "读取策略失败"
+    item = next((x for x in d.get("items") or [] if (x.get("package") or {}).get("name") == "endpoint"), None)
+    if not item:
+        return False, "未找到防护策略"
+    inputs = item.get("inputs") or []
+    pol = (((inputs[0] if inputs else {}).get("config") or {}).get("policy") or {}).get("value") or {}
+    if not pol:
+        return False, "策略内容为空"
+    for os_name in ("linux", "windows", "mac"):
+        seg = pol.get(os_name)
+        if isinstance(seg, dict) and isinstance(seg.get("malware"), dict):
+            seg["malware"]["mode"] = mode
+    body = {k: item[k] for k in ("name", "description", "namespace", "policy_id", "enabled", "package", "inputs")
+            if k in item}
+    body["package"] = {k: v for k, v in (item.get("package") or {}).items() if k in ("name", "version", "title")}
+    for inp in body["inputs"]:
+        inp.pop("compiled_input", None)
+        for st in inp.get("streams") or []:
+            st.pop("compiled_stream", None)
+    code, _, err = stack.api("PUT", stack.KB_URL + "/api/fleet/package_policies/" + item["id"], body, timeout=30)
+    return code == 200, ("已更新" if code == 200 else err or ("HTTP %s" % code))
+
+
+def _v11_modules_toggle(mid, state):
+    if mid != "malware":
+        return False, "该模块需要 Elastic 高级授权，免费版不可用"
+    return _v11_set_malware("prevent" if state == "on" else "off")
+
+
+def _v11_threats(limit=50):
+    body = {"size": limit, "sort": [{"@timestamp": "desc"}], "query": {"match_all": {}}}
+    code, d, err = stack.api("POST", stack.ES_URL + "/" + ALERT_INDEX + "/_search?ignore_unavailable=true", body, timeout=10)
+    hits = ((d or {}).get("hits") or {}).get("hits") or []
+    items = []
+    for h in hits:
+        s = (h.get("_source") or {})
+        f = s.get("file") or {}
+        items.append({
+            "id": h.get("_id", ""), "name": (s.get("rule") or {}).get("name") or (s.get("message") or "检测到威胁"),
+            "path": f.get("path", ""), "action": (s.get("event") or {}).get("action", ""),
+            "severity": (s.get("event") or {}).get("severity", 0), "host": (s.get("host") or {}).get("name", ""),
+            "time": s.get("@timestamp", ""), "category": ((s.get("rule") or {}).get("category") or [""])[0],
+        })
+    return items
+
+
+def _v11_scan_start(scan_type="full"):
+    a = (_v11_status().get("agent") or {})
+    if a.get("status") not in ("online", "degraded"):
+        return False, "防护引擎不在线，请等待初始化完成"
+    data = {"action": "scan"}
+    if scan_type == "quick":
+        data["scan_type"] = "quick"
+    body = {"action": {"type": "INPUT_ACTION", "input_type": "endpoint", "data": {"endpoint": data}},
+            "agents": [a["id"]]}
+    code, d, err = stack.api("POST", stack.KB_URL + "/api/fleet/agents/actions", body, timeout=15)
+    if code != 200 or not d:
+        return False, err or "下发扫描失败"
+    with stack._scan_lock:
+        stack._scan.update(running=True, progress=5, phase="已下发，等待引擎响应", type=scan_type,
+                           action_id=d.get("actionId"), started_at=time.time(), finished_at=None)
+    return True, d.get("actionId", "")
+
+
+def _v11_scan_status():
+    with stack._scan_lock:
+        s = dict(stack._scan)
+    aid = s.get("action_id")
+    if s["running"] and aid:
+        code, d, err = stack.api("GET", stack.KB_URL + "/api/fleet/agents/actions/" + str(aid), timeout=8)
+        if code == 200 and d:
+            item = d.get("item") or d
+            agents = item.get("agents") or []
+            done = sum(1 for x in agents if x.get("status") in ("success", "failed"))
+            if done == len(agents) and agents:
+                s.update(running=False, progress=100, phase="扫描完成")
+                with stack._scan_lock:
+                    stack._scan.update(running=False, progress=100, phase="扫描完成", finished_at=time.time())
+            else:
+                s["phase"] = "正在扫描…" if not done else "正在汇总结果…"
+    items = _v11_threats(200)
+    s["threats"] = len(items)
+    s["items"] = items[:50]
+    return s
+
+
+def _v11_confirm_enable():
+    phase = stack._read(os.path.join(stack.ED_STATE, "phase"), "none")
+    if phase != "lowspec":
+        return False, "当前状态不需要确认"
+    ok, msg = stack.ctl("enable", timeout=60)
+    return ok == 0, msg
 
 
 if __name__ == "__main__":

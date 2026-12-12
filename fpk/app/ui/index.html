@@ -267,6 +267,31 @@
   .sk-line { height: 10px; border-radius: 5px; background: var(--surface-subtle);
     animation: skPulse 1.4s ease-in-out infinite; }
   @keyframes skPulse { 0%,100% { opacity: .5; } 50% { opacity: 1; } }
+
+/* V1.1 初始化 / 体检 */
+.init-panel{padding:18px 20px;margin-bottom:18px}
+.init-head{margin-bottom:12px}
+.init-title{font-size:15px;font-weight:600}
+.init-detail{font-size:12.5px;color:var(--muted);margin-top:4px}
+.init-steps{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}
+.init-steps .st{font-size:11.5px;padding:3px 9px;border-radius:99px;background:var(--line,rgba(0,0,0,.06));color:var(--muted)}
+.init-steps .st.done{background:rgba(0,176,86,.12);color:var(--green)}
+.init-steps .st.cur{background:rgba(37,99,235,.14);color:var(--blue,#2563eb);font-weight:600}
+.init-steps .st.fail{background:rgba(239,68,68,.12);color:var(--red)}
+.checkup{margin-top:14px;display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.checkup .kv{padding:10px;border-radius:10px;background:var(--line,rgba(0,0,0,.04));text-align:center}
+.checkup .kv b{display:block;font-size:17px}
+.checkup .kv span{font-size:11.5px;color:var(--muted)}
+.checkup .verdict-line{grid-column:1/-1;font-size:13px;padding:8px 12px;border-radius:8px}
+.checkup .verdict-line.low{background:rgba(245,158,11,.12);color:var(--amber)}
+.checkup .verdict-line.ok{background:rgba(0,176,86,.1);color:var(--green)}
+.init-actions{display:flex;gap:10px;margin-top:14px;flex-wrap:wrap}
+.init-log{margin-top:12px;font-size:12px;color:var(--muted)}
+.init-log pre{max-height:160px;overflow:auto;white-space:pre-wrap;font-size:11px;margin:6px 0 0}
+.card .pro{font-size:10.5px;padding:2px 7px;border-radius:99px;background:rgba(168,85,247,.14);color:#9333ea;margin-left:6px;vertical-align:middle}
+.card.premium{opacity:.72}
+.card .sw{margin-left:auto;cursor:pointer}
+.scan-btn[disabled]{opacity:.5;cursor:not-allowed}
 </style>
 </head>
 <body>
@@ -393,6 +418,18 @@
       <div class="verdict-sub" id="verdictSub">连接防护引擎中</div>
     </div>
 
+    <div class="panel init-panel" id="initPanel" style="display:none">
+      <div class="init-head">
+        <div class="init-title" id="initTitle">正在初始化防护引擎</div>
+        <div class="init-detail" id="initDetail">首次启动约需 3–5 分钟，请勿关闭 NAS</div>
+      </div>
+      <div class="progress-track"><div class="progress-fill" id="initFill"></div></div>
+      <div class="init-steps" id="initSteps"></div>
+      <div class="checkup" id="checkupBox" style="display:none"></div>
+      <div class="init-actions" id="initActions"></div>
+      <details class="init-log"><summary>查看初始化日志</summary><pre id="initLog"></pre></details>
+    </div>
+
     <div class="scan-zone">
       <button class="scan-btn" id="scanBtn"><svg class="ico"><use href="#i-scan"/></svg>一键扫描</button>
     </div>
@@ -419,57 +456,21 @@
 
   <!-- ============ 设置 ============ -->
   <div class="page" id="page-setup">
-    <div class="section-title"><svg class="ico"><use href="#i-gear"/></svg>连接向导</div>
-    <div class="panel setup-box">
-      <div class="setup-step"><div class="num">1</div><div class="body"><b>安装 Elastic Agent</b>：在 NAS 上安装并注册 Elastic Agent（endpoint_security 集成）。</div></div>
-      <div class="setup-step"><div class="num">2</div><div class="body"><b>填写连接信息</b>：Elasticsearch 地址与凭据，或 API Key。</div></div>
-      <div class="setup-step"><div class="num">3</div><div class="body"><b>测试并保存</b>：连接成功后自动进入实时模式。</div></div>
-      <div class="form-row"><label>Elasticsearch 地址</label><input id="esUrl" placeholder="http://192.168.1.10:9200"></div>
-      <div class="form-row"><label>用户名</label><input id="esUser" placeholder="elastic"></div>
-      <div class="form-row"><label>密码</label><input id="esPass" type="password" placeholder="••••••••"></div>
-      <div class="form-row"><label>API Key（可选）</label><input id="esKey" placeholder="与用户名密码二选一"></div>
-      <div class="form-row"><label>演示模式</label>
-        <span style="font-size:12px;color:var(--muted)">未配置时自动使用模拟数据预览全部功能</span></div>
-      <div style="display:flex;gap:10px;margin-top:14px">
-        <button class="mini-btn primary" id="testBtn"><svg class="ico"><use href="#i-pulse"/></svg>测试连接</button>
-        <button class="mini-btn" id="saveBtn"><svg class="ico"><use href="#i-check"/></svg>保存配置</button>
-        <button class="mini-btn" id="demoToggle"><svg class="ico"><use href="#i-refresh"/></svg>切换演示模式</button>
-      </div>
-      <div id="testResult" style="margin-top:10px;font-size:12.5px"></div>
-    </div>
+    <div class="section-title"><svg class="ico"><use href="#i-shield"/></svg>防护引擎 <span class="count">内置 · 免配置</span></div>
+    <div class="panel" id="engineList"><div class="empty">检测中…</div></div>
 
-    <div class="section-title"><svg class="ico"><use href="#i-shield"/></svg>底层管理 <span class="count">Elastic Agent</span></div>
-    <div class="panel">
-      <div class="list-item">
-        <div class="sev medium"></div>
-        <div class="main">
-          <div class="t1">底层引擎状态</div>
-          <div class="t2" id="agentSub">检测中…</div>
-        </div>
-        <span class="badge" id="agentBadge">检测中</span>
+    <div class="section-title"><svg class="ico"><use href="#i-pulse"/></svg>硬件体检</div>
+    <div class="panel" id="checkupPanel"><div class="empty">暂无体检结果</div></div>
+
+    <div class="section-title"><svg class="ico"><use href="#i-gear"/></svg>维护</div>
+    <div class="panel setup-box">
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <button class="mini-btn" id="retryBtn"><svg class="ico"><use href="#i-refresh"/></svg>重新初始化</button>
       </div>
-      <div style="padding:12px 16px;display:flex;gap:10px;flex-wrap:wrap">
-        <button class="mini-btn primary" id="agentInstallBtn"><svg class="ico"><use href="#i-download"/></svg>安装底层引擎</button>
-        <button class="mini-btn" id="agentRestartBtn"><svg class="ico"><use href="#i-refresh"/></svg>重启底层服务</button>
-        <button class="mini-btn" id="dbUpdateBtn"><svg class="ico"><use href="#i-db"/></svg>更新规则库</button>
+      <div style="margin-top:10px;font-size:12px;color:var(--muted);line-height:1.7">
+        全部组件随应用内置，仅监听本机 127.0.0.1，不对外暴露端口；卸载应用将一并清除防护引擎与数据。<br>
+        勒索软件 / 恶意行为 / 内存威胁防护需要 Elastic 高级授权，免费版提供恶意软件实时拦截与事件采集。
       </div>
-      <div id="agentInstallProg" style="display:none;padding:0 16px 12px">
-        <div class="progress-track"><div class="progress-fill" id="agentProgFill"></div></div>
-        <div class="progress-label" id="agentProgLabel">安装中…</div>
-        <div id="agentSteps" style="display:flex;gap:6px;justify-content:center;margin-top:10px;flex-wrap:wrap">
-          <span class="step" data-step="downloading">下载引擎</span>
-          <span class="step" data-step="extracting">解压安装</span>
-          <span class="step" data-step="configuring">生成配置</span>
-          <span class="step" data-step="starting">启动服务</span>
-          <span class="step" data-step="healthcheck">健康检查</span>
-          <span class="step" data-step="done">完成</span>
-        </div>
-      </div>
-      <div id="agentErr" style="display:none;margin:0 16px 12px;padding:10px 12px;border-radius:8px;background:rgba(239,68,68,.08);border:1px solid rgba(239,68,68,.3)">
-        <div style="font-size:13px;color:var(--red,#ef4444);font-weight:600" id="agentErrMsg">安装失败</div>
-        <pre id="agentErrLog" style="margin:8px 0 0;max-height:160px;overflow:auto;font-size:11px;white-space:pre-wrap;color:var(--muted)"></pre>
-      </div>
-      <div id="dbStatus" style="padding:0 16px 12px;font-size:12px;color:var(--muted)">数据库状态检测中…</div>
     </div>
   </div>
 </div>
@@ -492,7 +493,6 @@ const API = (() => {
   return p.replace(/\/$/, '');
 })();
 const $ = (id) => document.getElementById(id);
-let scanTimer = null;
 
 /* DOM helpers — no innerHTML for dynamic content */
 function el(tag, cls, text) {
@@ -548,7 +548,7 @@ document.querySelectorAll('.tab').forEach(tab => {
     document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
     const page = $(tab.dataset.page);
     page.classList.add('active');
-    if (tab.dataset.page === 'page-threats') { loadThreats(); loadQuarantine(); }
+    if (tab.dataset.page === 'page-threats') loadThreats();
   });
 });
 
@@ -561,393 +561,7 @@ $('themeBtn').addEventListener('click', () => {
   btn.appendChild(document.createTextNode(dark ? '浅色模式' : '深色模式'));
 });
 
-/* ---------- status ---------- */
-async function loadStatus() {
-  const st = await api('/api/status');
-  if (!st) return;
-  const chip = $('modeChip');
-  if (st.demo) { chip.textContent = '演示模式'; chip.className = 'mode-chip'; }
-  else { chip.textContent = '实时模式 · ES 已连接'; chip.className = 'mode-chip live'; }
-
-  const v = $('verdict'), sub = $('verdictSub'), halo = $('halo'), ring = $('ringArc');
-  const map = {
-    safe:   { text: '整体安全', icon: 'i-check',  cls: 'safe',   color: 'var(--green)',  halo: 'rgba(0,176,86,.25)',  dash: 0 },
-    warn:   { text: (st.overall_text || '部分需注意'), icon: 'i-alert', cls: 'warn', color: 'var(--amber)', halo: 'rgba(245,158,11,.25)', dash: 96 },
-    danger: { text: '需要注意', icon: 'i-x', cls: 'danger', color: 'var(--red)', halo: 'rgba(239,68,68,.25)', dash: 190 },
-  };
-  const m = map[st.overall] || map.safe;
-  clear(v);
-  v.appendChild(icon(m.icon));
-  v.appendChild(document.createTextNode(m.text));
-  v.className = 'verdict ' + m.cls;
-  sub.textContent = st.agent ? ('Agent: ' + st.agent.host + ' · v' + st.agent.version + ' · ' + (st.agent.status === 'online' ? '在线' : st.agent.status)) : '';
-  halo.style.setProperty('--halo-color', m.halo);
-  halo.style.background = 'radial-gradient(circle, ' + m.halo + ' 0%, transparent 65%)';
-  ring.setAttribute('stroke', m.color);
-  ring.setAttribute('stroke-dashoffset', m.dash);
-
-  const grid = $('modGrid');
-  clear(grid);
-  const stateMap = { on: ['已保护', 'on', 'i-check'], warn: ['部分保护', 'warn', 'i-alert'], off: ['未保护', 'off', 'i-x'] };
-  const moduleIcons = { malware: 'i-bug', ransom: 'i-shield-alert', behavior: 'i-pulse',
-                        memory: 'i-db', device: 'i-gear', tamper: 'i-shield', policy: 'i-check' };
-  let warnCount = 0;
-  (st.modules || []).forEach(mo => {
-    const s = stateMap[mo.state] || stateMap.off;
-    if (mo.state !== 'on') warnCount++;
-    const card = el('div', 'card ' + s[1]);
-    const icoWrap = el('div', 'ico-wrap');
-    icoWrap.appendChild(icon(moduleIcons[mo.id] || s[2]));
-    card.appendChild(icoWrap);
-    const info = el('div', 'info');
-    info.appendChild(el('div', 'name', mo.name));
-    info.appendChild(el('div', 'desc', mo.desc));
-    card.appendChild(info);
-    card.appendChild(el('div', 'state', s[0]));
-    grid.appendChild(card);
-  });
-  $('modCount').textContent = (st.modules || []).length + ' 项 · ' + warnCount + ' 项需注意';
-
-  const lsp = $('lastScanPanel');
-  clear(lsp);
-  if (st.last_scan) {
-    const row = el('div', 'list-item');
-    const icoWrap = el('div', 'ico-wrap');
-    icoWrap.appendChild(icon('i-check'));
-    row.appendChild(icoWrap);
-    const main = el('div', 'main');
-    main.appendChild(el('div', 't1', st.last_scan.type + ' · ' + fmtTime(st.last_scan.time)));
-    main.appendChild(el('div', 't2', '扫描 ' + st.last_scan.files.toLocaleString() + ' 个文件 · ' + st.last_scan.result));
-    row.appendChild(main);
-    const badge = el('span', 'badge ok', '完成');
-    row.appendChild(badge);
-    lsp.appendChild(row);
-  } else {
-    const empty = el('div', 'empty');
-    empty.appendChild(icon('i-check'));
-    empty.appendChild(document.createTextNode('暂无扫描记录'));
-    lsp.appendChild(empty);
-  }
-}
-
-/* ---------- threats ---------- */
-async function loadThreats() {
-  const list = $('threatList');
-  // skeleton loading
-  clear(list);
-  for (let i = 0; i < 3; i++) {
-    const sk = el('div', 'skeleton');
-    const l1 = el('div', 'sk-line'); l1.style.width = '30%';
-    const l2 = el('div', 'sk-line'); l2.style.width = '50%'; l2.style.marginLeft = 'auto';
-    sk.appendChild(l1); sk.appendChild(l2);
-    list.appendChild(sk);
-  }
-  const data = await api('/api/threats');
-  const items = (data && data.threats) || [];
-  $('threatCount').textContent = items.length + ' 条';
-  clear(list);
-  if (!items.length) {
-    const empty = el('div', 'empty');
-    empty.appendChild(icon('i-check'));
-    empty.appendChild(document.createTextNode('暂无威胁记录，一切安全'));
-    list.appendChild(empty);
-    return;
-  }
-  items.forEach(t => {
-    const sevCls = t.severity === 'high' ? 'high' : t.severity === 'medium' ? 'medium' : 'low';
-    const row = el('div', 'list-item');
-    row.appendChild(el('div', 'sev ' + sevCls));
-    const main = el('div', 'main');
-    main.appendChild(el('div', 't1', t.rule));
-    main.appendChild(el('div', 't2', t.path + ' · ' + fmtTime(t.time)));
-    row.appendChild(main);
-    row.appendChild(el('span', 'badge ' + (t.action === 'quarantined' ? 'danger' : 'ok'), t.status));
-    list.appendChild(row);
-  });
-}
-
-async function loadQuarantine() {
-  const list = $('quarList');
-  const data = await api('/api/quarantine');
-  const items = (data && data.items) || [];
-  $('quarCount').textContent = items.length + ' 项';
-  clear(list);
-  if (!items.length) {
-    const empty = el('div', 'empty');
-    empty.appendChild(icon('i-box'));
-    empty.appendChild(document.createTextNode('隔离区为空'));
-    list.appendChild(empty);
-    return;
-  }
-  items.forEach(q => {
-    const row = el('div', 'list-item');
-    const main = el('div', 'main');
-    main.appendChild(el('div', 't1', q.path));
-    main.appendChild(el('div', 't2', 'SHA256: ' + q.sha256.slice(0, 16) + '… · 隔离于 ' + fmtTime(q.time)));
-    row.appendChild(main);
-    row.appendChild(el('span', 'badge ' + (q.exists ? 'warn' : ''), q.exists ? '文件存在' : '已删除'));
-    const restoreBtn = el('button', 'mini-btn');
-    restoreBtn.appendChild(icon('i-undo'));
-    restoreBtn.appendChild(document.createTextNode('找回'));
-    restoreBtn.addEventListener('click', () => restoreOne(q.id));
-    row.appendChild(restoreBtn);
-    const trustBtn = el('button', 'mini-btn primary');
-    trustBtn.appendChild(icon('i-trust'));
-    trustBtn.appendChild(document.createTextNode('加白'));
-    trustBtn.addEventListener('click', () => trustOne(q.id));
-    row.appendChild(trustBtn);
-    list.appendChild(row);
-  });
-}
-
-async function restoreOne(id) {
-  const r = await api('/api/quarantine/restore', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ids: [id] })
-  });
-  if (r && r.results && r.results[0]) toast('找回结果: ' + r.results[0].msg, 'ok');
-  loadQuarantine();
-}
-
-async function trustOne(id) {
-  const r = await api('/api/quarantine/trust', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ids: [id] })
-  });
-  if (r && r.results && r.results[0]) toast('加白结果: ' + r.results[0].msg, 'ok');
-  loadQuarantine();
-}
-
-/* ---------- scan ---------- */
-$('scanBtn').addEventListener('click', async () => {
-  const btn = $('scanBtn');
-  btn.disabled = true;
-  clear(btn); btn.appendChild(icon('i-refresh')); btn.appendChild(document.createTextNode('扫描中…'));
-  $('scanProg').classList.add('show');
-  await api('/api/scan/start', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ type: 'full' })
-  });
-  scanTimer = setInterval(async () => {
-    const s = await api('/api/scan/status');
-    if (!s) return;
-    $('progFill').style.width = (s.progress || 0) + '%';
-    $('progLabel').textContent = (s.phase || '扫描中…') + ' · 已扫描 ' + (s.files_scanned || 0).toLocaleString() + ' 个文件';
-    if (!s.running) {
-      clearInterval(scanTimer);
-      btn.disabled = false;
-      clear(btn); btn.appendChild(icon('i-scan')); btn.appendChild(document.createTextNode('一键扫描'));
-      $('scanProg').classList.remove('show');
-      toast('扫描完成: ' + (s.phase || ''), 'ok');
-      loadStatus(); loadThreats();
-    }
-  }, 400);
-});
-
-/* ---------- setup ---------- */
-$('testBtn').addEventListener('click', async () => {
-  const body = {
-    es_url: $('esUrl').value.trim(),
-    es_user: $('esUser').value.trim(),
-    es_password: $('esPass').value,
-    es_api_key: $('esKey').value.trim(),
-  };
-  const box = $('testResult');
-  clear(box);
-  const r = await api('/api/setup/test', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
-  });
-  if (r && r.ok) {
-    const ok = el('span', '');
-    ok.style.color = 'var(--green)'; ok.style.display = 'inline-flex'; ok.style.alignItems = 'center'; ok.style.gap = '5px';
-    ok.appendChild(icon('i-check'));
-    ok.appendChild(document.createTextNode('连接成功 · ES v' + r.version + ' · ' + (r.cluster || '')));
-    box.appendChild(ok);
-  } else {
-    const bad = el('span', '');
-    bad.style.color = 'var(--red)'; bad.style.display = 'inline-flex'; bad.style.alignItems = 'center'; bad.style.gap = '5px';
-    bad.appendChild(icon('i-x'));
-    bad.appendChild(document.createTextNode('连接失败: ' + ((r && r.error) || '未知错误')));
-    box.appendChild(bad);
-  }
-});
-
-$('saveBtn').addEventListener('click', async () => {
-  const body = {
-    es_url: $('esUrl').value.trim(),
-    es_user: $('esUser').value.trim(),
-    es_password: $('esPass').value,
-    es_api_key: $('esKey').value.trim(),
-  };
-  const r = await api('/api/setup/save', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
-  });
-  if (r && r.ok) { toast('配置已保存', 'ok'); loadStatus(); }
-});
-
-$('demoToggle').addEventListener('click', async () => {
-  const r = await api('/api/demo/toggle', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: '{}'
-  });
-  if (r) { toast('演示模式: ' + (r.demo_mode ? '开' : '关'), 'ok'); loadStatus(); }
-});
-
-/* ---------- 底层管理 ---------- */
-const SERVICE_TEXT = { active: '运行中', inactive: '已停止', failed: '启动失败',
-  activating: '启动中', deactivating: '停止中', unknown: '未知' };
-
-async function loadAgentStatus() {
-  const badge = $('agentBadge'), sub = $('agentSub');
-  const st = await api('/api/agent/status');
-  if (!st || st._httpError) {
-    badge.textContent = '连接失败'; badge.className = 'badge danger';
-    sub.textContent = '无法连接安全中心后台服务，请刷新页面或在应用中心重启本应用';
-    return;
-  }
-  if (agentInstalling) return; // 安装中由进度轮询接管显示
-  setInstallBtn(st.installed ? '重新安装底层引擎' : '安装底层引擎', false);
-  if (st.installed && st.healthy) {
-    badge.textContent = '运行正常'; badge.className = 'badge ok';
-    sub.textContent = 'Elastic Agent ' + (st.version || '?') + ' · 服务' + SERVICE_TEXT.active;
-  } else if (st.installed) {
-    badge.textContent = '服务异常'; badge.className = 'badge warn';
-    sub.textContent = 'Elastic Agent ' + (st.version || '?') + ' · 服务' +
-      (SERVICE_TEXT[st.service] || st.service) + '，可点击「重启底层服务」';
-  } else {
-    badge.textContent = '未安装'; badge.className = 'badge danger';
-    sub.textContent = '底层引擎随应用内置（离线安装，无需联网），正在自动安装…';
-    if (!autoInstallTried) { autoInstallTried = true; startAgentInstall(); }
-  }
-}
-
-let agentInstalling = false;
-let autoInstallTried = false;
-
-function setInstallBtn(text, busy) {
-  const btn = $('agentInstallBtn');
-  btn.disabled = !!busy;
-  clear(btn);
-  btn.appendChild(icon(busy ? 'i-refresh' : 'i-download'));
-  btn.appendChild(document.createTextNode(text));
-}
-
-function setAgentStep(step) {
-  const order = ['downloading', 'extracting', 'configuring', 'starting', 'healthcheck', 'done'];
-  const idx = order.indexOf(step);
-  document.querySelectorAll('#agentSteps .step').forEach((el, i) => {
-    el.classList.remove('active', 'done');
-    if (i < idx) el.classList.add('done');
-    else if (i === idx) el.classList.add('active');
-  });
-}
-
-function finishAgentInstall(ok, st) {
-  agentInstalling = false;
-  $('agentInstallProg').style.display = 'none';
-  const box = $('agentErr');
-  if (ok) {
-    box.style.display = 'none';
-    toast('底层引擎安装完成，防护已开启', 'ok');
-  } else {
-    box.style.display = 'block';
-    $('agentErrMsg').textContent = (st && (st.error || st.phase)) || '安装失败（无法连接后台服务）';
-    $('agentErrLog').textContent = (st && st.log) || '';
-    toast('底层引擎安装失败，详情见下方日志', 'err');
-  }
-  loadAgentStatus();
-}
-
-let pollFails = 0;
-async function pollAgentInstall() {
-  const st = await api('/api/agent/install/status');
-  if (!st || st._httpError) {
-    if (++pollFails >= 8) { finishAgentInstall(false, null); return; }
-    setTimeout(pollAgentInstall, 1500); return;
-  }
-  pollFails = 0;
-  $('agentInstallProg').style.display = 'block';
-  $('agentProgFill').style.width = (st.progress || 0) + '%';
-  $('agentProgLabel').textContent = st.phase || '安装中…';
-  setAgentStep(st.step || 'downloading');
-  if (st.running) { setTimeout(pollAgentInstall, 800); return; }
-  // 非运行态即终态（完成/失败/未开始），绝不无限轮询
-  finishAgentInstall(st.ok === true || st.phase === '安装完成', st);
-}
-
-async function startAgentInstall() {
-  if (agentInstalling) return;
-  agentInstalling = true; pollFails = 0;
-  $('agentErr').style.display = 'none';
-  setInstallBtn('安装中…', true);
-  $('agentBadge').textContent = '安装中'; $('agentBadge').className = 'badge warn';
-  $('agentSub').textContent = '正在从内置安装包部署 Elastic Agent…';
-  $('agentInstallProg').style.display = 'block';
-  $('agentProgFill').style.width = '5%';
-  $('agentProgLabel').textContent = '准备安装…';
-  setAgentStep('downloading');
-  const r = await api('/api/agent/install', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
-  });
-  if (!r || r._httpError) { finishAgentInstall(false, { error: '无法提交安装任务：后台服务不可达' }); return; }
-  // started=false 表示已有安装在进行，直接跟随其进度
-  setTimeout(pollAgentInstall, 600);
-}
-
-$('agentInstallBtn').addEventListener('click', () => startAgentInstall());
-
-$('agentRestartBtn').addEventListener('click', async () => {
-  const r = await api('/api/agent/restart', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
-  });
-  if (r) toast(r.ok ? '底层服务已重启' : '重启失败: ' + (r.msg || ''), r.ok ? 'ok' : 'err');
-  loadAgentStatus();
-});
-
-async function loadDbStatus() {
-  const st = await api('/api/db/status');
-  if (!st) return;
-  const box = $('dbStatus');
-  clear(box);
-  const rules = st.rules || {};
-  const line = el('span', '');
-  line.style.display = 'inline-flex'; line.style.alignItems = 'center'; line.style.gap = '5px';
-  line.appendChild(icon('i-db'));
-  line.appendChild(document.createTextNode('规则库: ' + (rules.rules_version || '无') +
-    ' · ' + (rules.count || 0) + ' 条规则'));
-  if (st.es_connected) {
-    line.appendChild(document.createTextNode(' · ES 已连接（' + (st.index_count || 0) + ' 个索引）'));
-  } else {
-    line.appendChild(document.createTextNode(' · ES 未连接'));
-  }
-  box.appendChild(line);
-}
-
-$('dbUpdateBtn').addEventListener('click', async () => {
-  const btn = $('dbUpdateBtn');
-  btn.disabled = true;
-  clear(btn); btn.appendChild(icon('i-refresh')); btn.appendChild(document.createTextNode('更新中…'));
-  const r = await api('/api/db/update', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
-  });
-  if (r && r.results) {
-    const ok = r.results.filter(x => x.ok).length;
-    toast('规则库更新完成: ' + ok + '/' + r.results.length + ' 项成功', 'ok');
-    loadDbStatus();
-  }
-  clear(btn); btn.appendChild(icon('i-db')); btn.appendChild(document.createTextNode('更新规则库'));
-  btn.disabled = false;
-});
-
-/* ---------- init ---------- */
-loadStatus();
-loadAgentStatus();
-loadDbStatus();
-setInterval(loadStatus, 30000);
-setInterval(loadAgentStatus, 30000);
-setInterval(loadDbStatus, 60000);
 </script>
+<script src="app.js"></script>
 </body>
 </html>
