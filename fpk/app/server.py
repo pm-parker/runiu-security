@@ -31,7 +31,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
-APP_VERSION = "1.1.17"
+APP_VERSION = "1.1.18"
 
 SOCKET_PATH = os.environ.get("DEFEND_SOCKET", "/tmp/elastic-defend.sock")
 GATEWAY_PREFIX = os.environ.get("DEFEND_PREFIX", "/app/elastic-defend").rstrip("/")
@@ -624,18 +624,17 @@ class Handler(BaseHTTPRequestHandler):
             code, d, err = stack.api("GET", stack.KB_URL + "/api/fleet/agents?perPage=20", timeout=10)
             items = []
             for a in (d or {}).get("items") or []:
-                items.append({"id": a.get("id"), "status": a.get("status"),
-                              "last_checkin": a.get("last_checkin"),
-                              "last_checkin_message": a.get("last_checkin_message"),
-                              "policy_id": a.get("policy_id"),
-                              "active": a.get("active"),
-                              "local_metadata_host": (a.get("local_metadata") or {}).get("host", {}).get("name"),
-                              "components": [{"type": c.get("type"), "status": c.get("status"),
-                                              "message": c.get("message"),
-                                              "units": [{"id": u.get("id"), "status": u.get("status"),
-                                                         "message": u.get("message")}
-                                                        for u in c.get("units") or []]}
-                                             for c in a.get("components") or []]})
+                # 全量顶层标量字段：不再挑选，避免因漏看某个时间字段而误判（12-13 踩过：只看了 last_checkin）
+                top: dict = {k: v for k, v in a.items() if isinstance(v, (str, int, float, bool)) or v is None}
+                top["components"] = [{"type": c.get("type"), "status": c.get("status"),
+                                      "message": (c.get("message") or "")[:200],
+                                      "units": [{"id": (u.get("id") or "")[-44:], "status": u.get("status"),
+                                                 "message": (u.get("message") or "")[:200]}
+                                                for u in c.get("units") or []]}
+                                     for c in a.get("components") or []]
+                top["_host"] = (a.get("local_metadata") or {}).get("host", {}).get("name")
+                top["_policy_rev"] = a.get("policy_revision")
+                items.append(top)
             self._json({"code": code, "err": err, "agents": items})
         elif p.endswith("/api/diag/es"):
             # 受限 ES 查询：只允许白名单内的固定查询（不接受任意 DSL）。仅 root unix-socket 可达。
