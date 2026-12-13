@@ -26,18 +26,22 @@ start_stack() {
 stop_stack() { systemctl stop "$KB_UNIT" "$ES_UNIT" 2>>"$ED_LOG/bootstrap.log"; }
 
 remove_agent() {
+  # 每一步都限时：带 Endpoint 的 uninstall 会对 FUSE 网盘挂载做 stat()，
+  # 若网盘守护进程不响应会无限卡在内核态（D 状态，kill -9 无效，只能重启）。
   if [ -x "$AGENT_HOME/elastic-agent" ]; then
-    # 带 Endpoint 时 uninstall 可能无限等待（实测卡 10+ 分钟），必须限时
-    timeout 180 "$AGENT_HOME/elastic-agent" uninstall --force >>"$ED_LOG/bootstrap.log" 2>&1
+    timeout -k 10 120 "$AGENT_HOME/elastic-agent" uninstall --force >>"$ED_LOG/bootstrap.log" 2>&1 \
+      || log "[ctl] agent uninstall 超时/失败(rc=$?)，转强制清理"
   fi
-  # 兜底：超时或失败后强制清理（服务、进程、安装目录）
-  if [ -d /opt/Elastic/Endpoint ] && [ -x /opt/Elastic/Endpoint/elastic-endpoint ]; then
-    timeout 120 /opt/Elastic/Endpoint/elastic-endpoint uninstall >>"$ED_LOG/bootstrap.log" 2>&1
-  fi
-  systemctl disable --now elastic-agent ElasticEndpoint >/dev/null 2>&1
+  systemctl stop elastic-agent ElasticEndpoint elastic-defend-agent >/dev/null 2>&1 \
+    || log "[ctl] systemctl stop 超时，继续强制清理"
   pkill -9 -f '[/]opt/Elastic/' >/dev/null 2>&1
-  rm -f /etc/systemd/system/elastic-agent.service /etc/systemd/system/ElasticEndpoint.service
-  rm -rf /opt/Elastic/Agent /opt/Elastic/Endpoint /usr/bin/elastic-agent
+  sleep 2
+  rm -f /etc/systemd/system/elastic-agent.service /etc/systemd/system/ElasticEndpoint.service \
+        /etc/systemd/system/elastic-defend-agent.service /usr/bin/elastic-agent
+  # 残留进程若处于 D 状态（等网盘响应），目录删不掉是预期内的：记录但不卡死卸载流程
+  if ! timeout -k 5 30 rm -rf /opt/Elastic/Agent /opt/Elastic/Endpoint 2>/dev/null; then
+    log "[ctl] 警告：引擎目录未能清除（有进程卡在网盘 I/O），重启 NAS 后自动释放；不影响卸载"
+  fi
   rmdir /opt/Elastic 2>/dev/null
   systemctl daemon-reload
 }

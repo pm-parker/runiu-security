@@ -144,9 +144,12 @@ xpack.security.http.ssl.enabled: false
 xpack.security.authc.api_key.enabled: true
 xpack.ml.enabled: false
 YML
+  # keystore 必须以服务账户身份写：重跑时文件已归服务账户，root 改写会被拒（exit 78 will not overwrite keystore）
+  chown -R "$SVC_USER:$SVC_USER" "$ED_STACK/elasticsearch-$STACK_VERSION"
   KSTORE="$ED_STACK/elasticsearch/bin/elasticsearch-keystore"
-  [ -f "$ED_STACK/elasticsearch/config/elasticsearch.keystore" ] || "$KSTORE" create -f >/dev/null 2>&1
-  printf '%s' "$ES_PASS" | "$KSTORE" add -x -f "bootstrap.$PWK" >>"$ED_LOG/bootstrap.log" 2>&1 \
+  ks() { runuser -u "$SVC_USER" -- env ES_PATH_CONF="$ED_STACK/elasticsearch/config" "$KSTORE" "$@"; }
+  [ -f "$ED_STACK/elasticsearch/config/elasticsearch.keystore" ] || ks create >/dev/null 2>&1
+  printf '%s' "$ES_PASS" | ks add -x -f "bootstrap.$PWK" >>"$ED_LOG/bootstrap.log" 2>&1 \
     || fail "写入 ES keystore 失败"
   mkdir -p "$ED_STACK/elasticsearch/config/jvm.options.d"
   printf -- '-Xms%sg\n-Xmx%sg\n' "$ES_HEAP" "$ES_HEAP" > "$ED_STACK/elasticsearch/config/jvm.options.d/heap.options"
@@ -154,6 +157,9 @@ YML
   chown -R "$SVC_USER:$SVC_USER" "$ED_STACK/elasticsearch-$STACK_VERSION" "$ED_ROOT/es-data" "$ED_LOG"
 
   # --- Kibana ---
+  # 死端口不能靠假设：被占了就失去「立即拒绝」的效果，安装时实测确认，占用则递增到空闲为止
+  REGISTRY_DEAD_PORT="$(_pick_dead_port "$REGISTRY_DEAD_PORT")"
+  log "[kibana] registry dead port = $REGISTRY_DEAD_PORT"
   cat > "$ED_STACK/kibana/config/kibana.yml" <<YML
 server.name: fnos-security-kb
 server.host: 127.0.0.1
@@ -165,6 +171,14 @@ xpack.encryptedSavedObjects.encryptionKey: $E_KEY1
 xpack.reporting.encryptionKey: $E_KEY2
 xpack.security.encryptionKey: $E_KEY3
 xpack.fleet.agentIdVerificationEnabled: false
+# 纯离线：国内访问 epr.elastic.co 不通；透明代理下 DNS 解析到 fake-ip，TCP 连上后永不返回，
+# 导致请求挂死 2 分钟以上（实测：修改防护策略的 PUT 会卡 60s+ 超时）。
+# isAirGapped 只跳过「安装包」请求，Fleet 每次改策略仍会去 registry 查最新版本。
+# 解法：把 registryUrl 指向本机一个无人监听的端口 —— ECONNREFUSED 是系统错误，
+# Fleet 立即失败并回退到自带的 bundled_packages（实测 PUT 从 60s 超时降到 15s 内成功）。
+# 注意：8.19 的 getResponse() 根本不检查 isAirGapped，所以必须配合 registryUrl 一起用。
+xpack.fleet.isAirGapped: true
+xpack.fleet.registryUrl: http://127.0.0.1:$REGISTRY_DEAD_PORT
 xpack.fleet.outputs: [{id: fnos-default, name: default, type: elasticsearch, is_default: true, hosts: ["$ES_URL"], config: {protocol: http}}]
 telemetry.optIn: false
 i18n.locale: "zh-CN"
@@ -278,6 +292,23 @@ fleet_call() {
   case "$code" in
     2*) log "[fleet] $name ok ($code)" ;;
     409) log "[fleet] $name already exists" ;;
+    000)
+      # 超时不等于失败：Kibana 首次建 Agent 策略会同步做预置初始化，可能超过 2 分钟。
+      # 额外等最多 6 分钟，用 GET 确认目标资源是否已出现（幂等）。
+      rm -f "$out"
+      log "[fleet] $name 无响应（Kibana 首次初始化较慢），改为等待并确认…"
+      local i ok=0
+      for i in $(seq 1 72); do
+        sleep 5
+        case "$u" in
+          */agent_policies)        api GET "$KB_URL/api/fleet/agent_policies/$POLICY_ID" | grep -q '"id":"'$POLICY_ID'"' && ok=1 ;;
+          *)                       api GET "$u" | grep -q '"success":true' && ok=1 ;;
+        esac
+        [ "$ok" = 1 ] && break
+      done
+      if [ "$ok" = 1 ]; then log "[fleet] $name ok（${i}×5s 后确认已创建）"; return 0; fi
+      log "[fleet] $name FAILED http=000: 无响应且资源未出现"
+      fail "配置防护策略失败（$name）：Kibana 无响应" ;;
     *) log "[fleet] $name FAILED http=$code: $(head -c 400 "$out")"; rm -f "$out"; fail "配置防护策略失败（$name）" ;;
   esac
   rm -f "$out"
@@ -305,20 +336,40 @@ fleet_call fleet_server_policy POST "$KB_URL/api/fleet/package_policies" "{\"id\
 fleet_call defend_policy POST "$KB_URL/api/fleet/package_policies" "{\"id\":\"fnos-defend\",\"name\":\"elastic-defend\",\"policy_id\":\"$POLICY_ID\",\"namespace\":\"default\",\"enabled\":true,\"package\":{\"name\":\"endpoint\",\"version\":\"$EP_VER\"},\"inputs\":[{\"type\":\"endpoint\",\"enabled\":true,\"streams\":[],\"config\":{\"_config\":{\"value\":{\"type\":\"endpoint\",\"endpointConfig\":{\"preset\":\"EDRComplete\"}}}}}]}"
 # 校验：策略已生成，且 Linux 恶意软件防护为 prevent（server.py 读写口径 inputs[0].config.policy.value）
 MW="$(api GET "$KB_URL/api/fleet/package_policies/fnos-defend" | jget - "((((d.get('item') or {}).get('inputs') or [{}])[0].get('config') or {}).get('policy') or {}).get('value',{}).get('linux',{}).get('malware',{}).get('mode','')")"
-log "[fleet] defend linux malware mode(default)=$MW"
-if [ "$MW" != "prevent" ]; then
-  # 预设在 Basic 授权下生成 off；显式打开各平台恶意软件拦截（免费项），其余付费项保持原样
-  api GET "$KB_URL/api/fleet/package_policies/fnos-defend" > "$ED_STATE/defend_policy.json"
-  python3 - "$ED_STATE/defend_policy.json" > "$ED_STATE/defend_policy_put.json" <<'PY'
+# 7e. 加固策略（幂等，每次重跑都应用）：
+#     ① 恶意软件防护设为 prevent（预设在 Basic 授权下生成 off）
+#     ② 排除网络盘/可移动盘挂载：FUSE/CIFS 挂载在守护进程无响应时 stat() 会在内核态无限等待，
+#        实测导致 endpoint uninstall 卡死（只能重启）——NAS 上网盘挂载绝不能扫
+#     ③ 关闭写时扫描：NAS 写入频繁，写时扫描拖慢文件服务
+#     付费项（勒索/行为/内存）不碰，由授权自动降级
+api GET "$KB_URL/api/fleet/package_policies/fnos-defend" > "$ED_STATE/defend_policy.json"
+# 排除列表 = 固定系统目录 + 安装时动态枚举的本机网络/FUSE 挂载点。
+# 不写死路径：别的 NAS 网盘挂载点各不相同（如 /vol02/1000-xxx）。带 Endpoint 的 agent
+# 遍历 fuse.rclone/cifs 挂载会卡死（实测卸载卡 11 分钟），所以必须排除。
+EXCL_FILE="$ED_STATE/defend_exclusions.txt"
+{ for d in /proc /sys /dev /run /var/lib/elastic-defend /@appcenter /@docker; do printf '%s/**\n' "$d"; done
+  findmnt -rno TARGET -t fuse.sshfs,fuse.rclone,fuse.gvfsd-fuse,fuse,fuse.glusterfs,cifs,nfs,nfs4,smb3,9p,ceph,glusterfs 2>/dev/null | while IFS= read -r m; do printf '%s/**\n' "$m"; done
+  # 挂载点本身往往在某个目录下（/vol02/1000-0-xxx），把上级也排掉避免遍历
+  findmnt -rno TARGET -t fuse.rclone,cifs,nfs,nfs4 2>/dev/null | sed -E 's#(/[^/]+)/[^/]+.*#\1#' | sort -u \
+    | grep -vE '^/(proc|sys|dev|run|tmp|var|etc|usr|bin|sbin|lib|boot|root|home|opt)$' | while IFS= read -r p; do printf '%s/**\n' "$p"; done
+} | awk '!seen[$0]++' > "$EXCL_FILE"
+python3 - "$ED_STATE/defend_policy.json" "$EXCL_FILE" > "$ED_STATE/defend_policy_put.json" <<'PY'
 import json, sys
 item = json.load(open(sys.argv[1]))["item"]
 pol = item["inputs"][0]["config"]["policy"]["value"]
+excl = [l.strip() for l in open(sys.argv[2]) if l.strip()]
 for osn in ("linux", "windows", "mac"):
     seg = pol.get(osn) or {}
-    if isinstance(seg.get("malware"), dict):
-        seg["malware"]["mode"] = "prevent"
-    if osn == "linux" and isinstance(seg.get("malware"), dict):
-        seg["malware"]["on_write_scan"] = False   # NAS 写入频繁，写时扫描拖慢文件服务
+    if not isinstance(seg, dict):
+        continue
+    mal = seg.get("malware")
+    if isinstance(mal, dict):
+        mal["mode"] = "prevent"
+        if osn == "linux":
+            mal["on_write_scan"] = False   # NAS 写入频繁，写时扫描拖慢文件服务
+            # 字段结构已在实机验证：list[{value: glob}]，服务端原样保留
+            seen = {x.get("value") for x in mal.get("exclusions") or [] if isinstance(x, dict)}
+            mal["exclusions"] = [{"value": v} for v in excl if v not in seen] + (mal.get("exclusions") or [])
 body = {k: item[k] for k in ("name", "description", "namespace", "policy_id", "enabled", "inputs") if k in item}
 body["package"] = {k: v for k, v in item["package"].items() if k in ("name", "version", "title")}
 for inp in body["inputs"]:
@@ -327,12 +378,13 @@ for inp in body["inputs"]:
         st.pop("compiled_stream", None)
 print(json.dumps(body))
 PY
-  fleet_call defend_enable_malware PUT "$KB_URL/api/fleet/package_policies/fnos-defend" "$(cat "$ED_STATE/defend_policy_put.json")"
-  rm -f "$ED_STATE/defend_policy.json" "$ED_STATE/defend_policy_put.json"
-  MW="$(api GET "$KB_URL/api/fleet/package_policies/fnos-defend" | jget - "((((d.get('item') or {}).get('inputs') or [{}])[0].get('config') or {}).get('policy') or {}).get('value',{}).get('linux',{}).get('malware',{}).get('mode','')")"
-  log "[fleet] defend linux malware mode=$MW"
-fi
-[ "$MW" = "prevent" ] || fail "防护策略未生效（malware mode=$MW）"
+fleet_call defend_policy_hardening PUT "$KB_URL/api/fleet/package_policies/fnos-defend" "$(cat "$ED_STATE/defend_policy_put.json")"
+rm -f "$ED_STATE/defend_policy.json" "$ED_STATE/defend_policy_put.json"
+log "[policy] 排除 $(wc -l < "$EXCL_FILE") 项: $(tr '\n' ' ' < "$EXCL_FILE" | cut -c1-400)"
+rm -f "$EXCL_FILE"
+MW="$(api GET "$KB_URL/api/fleet/package_policies/fnos-defend" | jget - "((((d.get('item') or {}).get('inputs') or [{}])[0].get('config') or {}).get('policy') or {}).get('value',{}).get('linux',{}).get('malware',{}).get('mode','')")"
+log "[fleet] defend linux malware mode=$MW"
+[ "$MW" = "prevent" ] || fail "防护策略未生效（malware.mode=$MW）" "防护策略未生效（malware mode=$MW）"
 mark_done fleet_setup
 fi
 
@@ -345,7 +397,10 @@ if ! step_done agent; then
     systemctl disable --now elastic-defend-agent.service >/dev/null 2>&1 || true
     rm -f /etc/systemd/system/elastic-defend-agent.service; systemctl daemon-reload || true
     log "[agent_install] taking over legacy standalone agent at $AGENT_HOME"
-    timeout 180 "$AGENT_HOME/elastic-agent" uninstall --force >>"$ED_LOG/agent-install.log" 2>&1 || true
+    timeout -k 10 120 "$AGENT_HOME/elastic-agent" uninstall --force >>"$ED_LOG/agent-install.log" 2>&1 \
+      || log "[agent_install] 旧 agent uninstall 超时/失败，转强制清理"
+    pkill -9 -f '[/]opt/Elastic/' 2>/dev/null; sleep 2
+    rm -rf /opt/Elastic/Agent /opt/Elastic/Endpoint; rmdir /opt/Elastic 2>/dev/null
   fi
   # Fleet Server 引导需要 ES 服务账号令牌 elastic/fleet-server（不是注册令牌）
   api DELETE "$ES_URL/_security/service/elastic/fleet-server/credential/token/fnos-local" >/dev/null
@@ -374,18 +429,19 @@ begin health; phase_detail "正在验证防护是否生效"
 ST=""
 # Endpoint 首次启动需从 Fleet 拉取模型/规则制品，给足 6 分钟
 for _ in $(seq 1 120); do
-  ST="$(api GET "$KB_URL/api/fleet/agents" | jget - "[ (a['status'],[c['type']+':'+c['status'] for c in a.get('components',[])]) for a in d.get('items',[]) if a.get('status')!='offline' ]")"
-  echo "$ST" | grep -q "'endpoint:HEALTHY'" && break
+  # 每行一个 type:status 的纯文本（不走 repr，避免引号形式导致匹配失败）
+  ST="$(api GET "$KB_URL/api/fleet/agents" | jget - "'\n'.join(c['type']+':'+c['status'] for a in d.get('items',[]) if a.get('status')!='offline' for c in a.get('components',[]))")"
+  grep -qx 'endpoint:HEALTHY' <<<"$ST" && break
   sleep 3
 done
-if ! echo "$ST" | grep -q "'endpoint:HEALTHY'"; then
+if ! grep -qx 'endpoint:HEALTHY' <<<"$ST"; then
   # 把真实原因写进初始化日志（UI 可见）：组件/unit 消息 + Endpoint 自身日志错误行
   api GET "$KB_URL/api/fleet/agents" | jget - "'\n'.join('%s %s | %s' % (c.get('type'), c.get('status'), (c.get('message') or '')[:200]) + ''.join('\n    unit %s %s | %s' % (u.get('id','')[-40:], u.get('status'), (u.get('message') or '')[:300]) for u in c.get('units') or []) for a in d.get('items',[]) for c in a.get('components',[]))" \
     | while IFS= read -r l; do log "[health-comp] $l"; done
   for f in $(ls -t /opt/Elastic/Endpoint/state/log/endpoint-*.log 2>/dev/null | head -1); do
     grep -E '"log.level":"(error|critical)"|\b(ERROR|CRITICAL)\b' "$f" | tail -n 12 | cut -c1-400 | while IFS= read -r l; do log "[endpoint-log] $l"; done
   done
-  log "[health] agent components: $ST"
+  log "[health] agent components: $(tr '\n' ' ' <<<"$ST")"
   fail "防护引擎未进入健康状态（原因见初始化日志 [health-comp]/[endpoint-log] 行）"
 fi
 # pgrep -f 会匹配到自身命令行（模式串就在 argv 里）→ 用 [e] 技巧避免自匹配

@@ -20,6 +20,9 @@ ES_PORT=39200
 ES_TRANSPORT_PORT=39300
 KB_PORT=35601
 FLEET_PORT=38220
+# 无人监听的「死端口」：xpack.fleet.registryUrl 指向它，让 Fleet 查 registry 时立即 ECONNREFUSED
+# （国内/透明代理下 epr.elastic.co 会挂死 2 分钟，这个死端口是解药，不要删）
+REGISTRY_DEAD_PORT=39909
 ES_URL="http://127.0.0.1:$ES_PORT"
 KB_URL="http://127.0.0.1:$KB_PORT"
 FLEET_URL="http://127.0.0.1:$FLEET_PORT"
@@ -65,3 +68,15 @@ except Exception:
 }
 
 http_code() { curl -s -o /dev/null -w '%{http_code}' --max-time 5 -u "$(es_auth)" "$1" 2>/dev/null; }
+
+# _pick_dead_port START — 从 START 起找一个本机确实无人监听的 TCP 端口（上限 +200）
+_pick_dead_port() {
+  local p="$1"
+  while [ "$p" -lt "$(( $1 + 200 ))" ]; do
+    if ! ss -Hltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]$p$"; then
+      echo "$p"; return 0
+    fi
+    p=$((p + 1))
+  done
+  echo "$1"   # 兜底：仍返回起始值（最差情况退回挂死，不会更糟）
+}

@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# 飞牛安全中心：打包 → 传到 NAS → 走应用中心 update 链路升级 → 轮询到升级结束。
+# 用法：scripts/deploy.sh            # 全流程
+#       scripts/deploy.sh --build    # 只打包
+#       scripts/deploy.sh --watch    # 只看初始化日志（不升级）
+# 前提：本机能 fnos-ssh 到 NAS；NAS 上已装过 elastic-defend（首次安装走应用中心手动装 fpk）。
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+FPK="$ROOT/fpk"
+NAME=elastic-defend
+VER="$(grep -oP 'APP_VERSION\s*=\s*"\K[^"]+' "$FPK/app/server.py")"
+OUT="$FPK/$NAME-$VER.fpk"
+
+build() {
+  cd "$FPK"
+  bash -n app/elastic/bootstrap.sh app/elastic/ctl.sh app/elastic/lib.sh cmd/main cmd/*_init cmd/*_callback
+  python3 -m py_compile app/server.py app/stack.py
+  node --check app/ui/app.js 2>/dev/null || true
+  rm -f "$OUT"
+  fnpack build --nosign --directory . 2>&1 | tail -1
+  local built
+  built="$(ls -t "$FPK"/*.fpk | head -1)"
+  [ "$built" = "$OUT" ] || mv -f "$built" "$OUT"
+  ls -la "$OUT"
+}
+
+case "${1:-}" in
+  --build) build; exit 0 ;;
+  --watch)
+    fnos-ssh "curl -s --unix-socket /vol1/@appcenter/$NAME/app.sock 'http://localhost/api/bootstrap/log?name=bootstrap.log&lines=400'" \
+      | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("error","")); [print(l[:260]) for l in (d.get("lines") or [])]' \
+      | tail -n "${2:-40}"
+    exit 0 ;;
+  --status)
+    fnos-ssh "curl -s --unix-socket /vol1/@appcenter/$NAME/app.sock http://localhost/api/status" \
+      | python3 -c 'import json,sys; d=json.load(sys.stdin); b=d.get("bootstrap",{}); print("phase=",b.get("phase"),"ready=",b.get("ready"),"low_spec=",b.get("low_spec"),"fail=",b.get("fail_reason")); print("detail=",b.get("detail")); print("agent=",d.get("agent")); print("protection_on=",d.get("protection_on"))'
+    exit 0 ;;
+esac
+
+: "${FNOS_PWD:?需要环境变量 FNOS_PWD（飞牛登录密码）}"
+build
+TGT="$(sed -n '7p' "$(which fnos-ssh)" | awk '{print $1}')"
+PC="ssh -o ConnectTimeout=5 -o BatchMode=yes pod-left -W %h:%p"
+scp -o BatchMode=yes -o ProxyCommand="$PC" "$OUT" "$TGT:/tmp/$NAME-$VER.fpk"
+scp -o BatchMode=yes -o ProxyCommand="$PC" "$ROOT/scripts/upgrade-fpk.py" "$ROOT/scripts/fnos_rpc.py" "$TGT:~/rpc111/"
+printf '%s' "$FNOS_PWD" | fnos-ssh "cd ~/rpc111 && PYTHONPATH=~/.nasdeps FNOS_HOST=127.0.0.1 FNOS_PWD=\$(cat) python3 upgrade-fpk.py /tmp/$NAME-$VER.fpk 2>&1 | tail -25"

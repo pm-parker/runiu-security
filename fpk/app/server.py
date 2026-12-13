@@ -621,7 +621,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(_v11_bootstrap())
         elif p.endswith("/api/diag/agents"):
             # 诊断：Fleet 视角的 Agent 组件与 unit 消息（不含凭据）
-            code, d, err = stack.api("GET", stack.KB_URL + "/api/fleet/agents?per_page=5", timeout=10)
+            code, d, err = stack.api("GET", stack.KB_URL + "/api/fleet/agents?perPage=5", timeout=10)
             items = []
             for a in (d or {}).get("items") or []:
                 items.append({"status": a.get("status"), "last_checkin_message": a.get("last_checkin_message"),
@@ -857,6 +857,12 @@ def _v11_malware_state():
     return "off"
 
 
+def _agent_status():
+    """本机防护进程是否在跑（不依赖 Fleet 的 checkin 状态）。"""
+    rc_e, _, _ = _run(["systemctl", "is-active", "ElasticEndpoint"], timeout=5)
+    return rc_e == 0
+
+
 def _v11_status():
     b = _v11_bootstrap()
     out = {"version": APP_VERSION, "bootstrap": b, "checkup": _v11_checkup(),
@@ -864,16 +870,29 @@ def _v11_status():
            "protection_on": os.path.exists(os.path.join(stack.ED_STATE, "enabled"))}
     if not b["ready"]:
         return out
-    code, d, err = stack.api("GET", stack.KB_URL + "/api/fleet/agents?per_page=5")
+    code, d, err = stack.api("GET", stack.KB_URL + "/api/fleet/agents?perPage=5")
     if code == 200 and d and d.get("items"):
         a = d["items"][0]
         comps = {c.get("type"): c.get("status") for c in a.get("components") or []}
-        out["agent"] = {"id": a.get("id", ""), "status": a.get("status", ""),
+        # 「在不在线」以本机真实进程为准；Fleet 的 status 要等下一次 checkin 才刷新，
+        # agent 重启后会有几分钟仍显示 offline，直接采信会让用户误以为防护掉了。
+        rc_a, _, _ = _run(["systemctl", "is-active", "elastic-agent"], timeout=5)
+        rc_e, _, _ = _run(["systemctl", "is-active", "ElasticEndpoint"], timeout=5)
+        proc_a, proc_e = rc_a == 0, rc_e == 0
+        if proc_a and proc_e:
+            live = "online"
+        elif proc_a or proc_e:
+            live = "degraded"
+        else:
+            live = "offline"
+        out["agent"] = {"id": a.get("id", ""), "status": live,
+                        "fleet_status": a.get("status", ""),
                         "host": (a.get("local_metadata") or {}).get("host", {}).get("name", ""),
                         "version": (a.get("local_metadata") or {}).get("elastic", {}).get("agent", {}).get("version", ""),
-                        "last_checkin": a.get("last_checkin", ""), "components": comps}
-        # bootstrap 健康检查的判定口径：组件 type=endpoint 且 status=HEALTHY
-        out["protection_on"] = comps.get("endpoint") == "HEALTHY"
+                        "last_checkin": a.get("last_checkin", ""), "components": comps,
+                        "processes": {"agent": proc_a, "endpoint": proc_e}}
+        # bootstrap 健康检查的判定口径：组件 type=endpoint 且 status=HEALTHY，且本机防护进程在跑
+        out["protection_on"] = proc_e and comps.get("endpoint") == "HEALTHY"
     code, d, err = stack.api("GET", stack.ES_URL + "/" + ALERT_INDEX + "/_count", timeout=6)
     if code == 200 and d:
         out["threats"]["total"] = d.get("count", 0)
