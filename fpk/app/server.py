@@ -31,7 +31,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
-APP_VERSION = "1.1.16"
+APP_VERSION = "1.1.17"
 
 SOCKET_PATH = os.environ.get("DEFEND_SOCKET", "/tmp/elastic-defend.sock")
 GATEWAY_PREFIX = os.environ.get("DEFEND_PREFIX", "/app/elastic-defend").rstrip("/")
@@ -645,6 +645,14 @@ class Handler(BaseHTTPRequestHandler):
                 # 先确认索引名再查别的：ignore_unavailable 会把「索引名写错」伪装成 0 结果（踩过）
                 "indices": ("GET", stack.ES_URL + "/_cat/indices/.internal*,metrics*,logs*,events*?h=index,docs.count,store.size&s=index", None),
                 "aliases": ("GET", stack.ES_URL + "/_cat/aliases?h=alias,index&s=alias", None),
+                # 真实索引名来自 _cat/indices 实测（12-13）：Fleet 状态指标在 metrics-fleet_server.agent_status-*
+                "last-checkin": ("POST", stack.ES_URL + "/metrics-fleet_server.agent_status-default/_search", {"size": 1, "query": {"match_all": {}}, "_source": ["@timestamp", "agent.id", "agent.status", "host.name", "policy_id"], "sort": [{"@timestamp": "desc"}]}),
+                "checkin-today": ("POST", stack.ES_URL + "/metrics-fleet_server.agent_status-default/_search", {"size": 0, "query": {"range": {"@timestamp": {"gte": "now-24h"}}}, "aggs": {"by_status": {"terms": {"field": "agent.status"}}, "h": {"date_histogram": {"field": "@timestamp", "fixed_interval": "2h", "time_zone": "+08:00"}}}}),
+                "alerts-36h": ("POST", stack.ES_URL + "/logs-endpoint.alerts-default/_search", {"size": 6, "query": {"range": {"@timestamp": {"gte": "now-36h"}}}, "_source": ["@timestamp", "event.action", "file.path", "message", "agent.id"], "sort": [{"@timestamp": "desc"}]}),
+                # Endpoint 今天是否还在写事件（按小时计数，证明事件通道活着）
+                "file-events-24h": ("POST", stack.ES_URL + "/logs-endpoint.events.file-default/_search", {"size": 0, "query": {"range": {"@timestamp": {"gte": "now-24h"}}}, "aggs": {"h": {"date_histogram": {"field": "@timestamp", "fixed_interval": "3h", "time_zone": "+08:00"}}}}),
+                # metadata_current：Fleet 用来渲染 agent 列表的那份（单文档）
+                "agent-meta": ("POST", stack.ES_URL + "/metrics-endpoint.metadata_current_default/_search", {"size": 3, "query": {"match_all": {}}, "_source": ["@timestamp", "agent.id", "agent.status", "host.name", "Endpoint.policy.applied.name", "Endpoint.policy.applied.version", "event.dataset"]}),
                 # Fleet 在每次 checkin 时写 metadata 文档：按天计数即可看出今天有没有 checkin
                 "checkin-per-day": ("GET", stack.ES_URL + "/.internal.alerts-*.fleet.agents.metadata-default/_search?ignore_unavailable=true", {"size": 0, "query": {"range": {"last_checkin": {"gte": "now-3d"}}}, "aggs": {"day": {"date_histogram": {"field": "last_checkin", "calendar_interval": "day", "time_zone": "+08:00"}}}}),
                 # 每条 agent metadata：id、last_checkin、组件状态（不看聚合，看原始文档）
