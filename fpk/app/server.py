@@ -31,7 +31,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
-APP_VERSION = "1.1.13"
+APP_VERSION = "1.1.14"
 
 SOCKET_PATH = os.environ.get("DEFEND_SOCKET", "/tmp/elastic-defend.sock")
 GATEWAY_PREFIX = os.environ.get("DEFEND_PREFIX", "/app/elastic-defend").rstrip("/")
@@ -637,6 +637,46 @@ class Handler(BaseHTTPRequestHandler):
                                                         for u in c.get("units") or []]}
                                              for c in a.get("components") or []]})
             self._json({"code": code, "err": err, "agents": items})
+        elif p.endswith("/api/diag/file"):
+            # 受限诊断读取：只允许白名单内的固定文件（含通配），绝不接受用户提供的路径。
+            # 仅 root unix-socket 可达。凭据类文件（*.lock、api_keys 等）不在白名单内。
+            key = q.get("name", [""])[0]
+            try:
+                tail = max(1, min(int(q.get("lines", ["120"])[0]), 2000))
+            except ValueError:
+                tail = 120
+            allow = {
+                "agent-fleet-yml": "/opt/Elastic/Agent/fleet.yml",
+                "agent-state": "/opt/Elastic/Agent/data/*/state.json",
+                "agent-registry": "/opt/Elastic/Agent/data/*/agent_registry.json",
+                "agent-log": "/opt/Elastic/Agent/data/elastic-agent-*/logs/elastic-agent-*.ndjson",
+                "endpoint-log": "/opt/Elastic/Endpoint/state/log/endpoint-*.log",
+                "fleet-state": "/var/lib/elastic-defend/state/*",
+                "bootstrap-state": "/var/lib/elastic-defend/*",
+            }
+            import glob
+            if key not in allow:
+                self._json({"error": "unknown diag key", "keys": sorted(allow)}, 404)
+                return
+            paths = sorted(glob.glob(allow[key]), key=os.path.getmtime)
+            if not paths:
+                self._json({"key": key, "files": []})
+                return
+            # 目录类 key（state）列出文件；文件类 key 读尾部
+            if os.path.isdir(paths[-1]):
+                try:
+                    names = sorted(os.listdir(paths[-1]))
+                except OSError as e:
+                    names = ["listdir error: %s" % e]
+                self._json({"key": key, "dir": paths[-1], "files": names})
+                return
+            path = paths[-1]
+            try:
+                with open(path, errors="replace") as fh:
+                    lines = [l.rstrip()[:1000] for l in fh.readlines()[-tail:]]
+            except OSError as e:
+                lines = ["read error: %s" % e]
+            self._json({"key": key, "file": path, "mtime": os.path.getmtime(path), "lines": lines})
         elif p.endswith("/api/diag/agent-log"):
             # 我们自己的 agent（/opt/Elastic/Agent）的日志尾部：看它连的是哪个 Fleet、注册是否成功。
             # 路径写死，不接受用户输入；仅 root unix-socket 可达。
