@@ -31,7 +31,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
-APP_VERSION = "1.1.15"
+APP_VERSION = "1.1.16"
 
 SOCKET_PATH = os.environ.get("DEFEND_SOCKET", "/tmp/elastic-defend.sock")
 GATEWAY_PREFIX = os.environ.get("DEFEND_PREFIX", "/app/elastic-defend").rstrip("/")
@@ -642,6 +642,9 @@ class Handler(BaseHTTPRequestHandler):
             # 目的：用 ES 里的数据直接回答「agent 通道是否活着」——这是最不会骗人的证据。
             qname = q.get("q", [""])[0]
             queries = {
+                # 先确认索引名再查别的：ignore_unavailable 会把「索引名写错」伪装成 0 结果（踩过）
+                "indices": ("GET", stack.ES_URL + "/_cat/indices/.internal*,metrics*,logs*,events*?h=index,docs.count,store.size&s=index", None),
+                "aliases": ("GET", stack.ES_URL + "/_cat/aliases?h=alias,index&s=alias", None),
                 # Fleet 在每次 checkin 时写 metadata 文档：按天计数即可看出今天有没有 checkin
                 "checkin-per-day": ("GET", stack.ES_URL + "/.internal.alerts-*.fleet.agents.metadata-default/_search?ignore_unavailable=true", {"size": 0, "query": {"range": {"last_checkin": {"gte": "now-3d"}}}, "aggs": {"day": {"date_histogram": {"field": "last_checkin", "calendar_interval": "day", "time_zone": "+08:00"}}}}),
                 # 每条 agent metadata：id、last_checkin、组件状态（不看聚合，看原始文档）
@@ -653,6 +656,18 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": "unknown query", "keys": sorted(queries)}, 404)
                 return
             m, url, body = queries[qname]
+            if url.find("/_cat/") >= 0:
+                # _cat 返回纯文本（stack.api 只处理 JSON）
+                auth = stack._read(os.path.join(stack.ED_STATE, "es_auth"), "elastic:")
+                req = urllib.request.Request(
+                    url, headers={"Authorization": "Basic " + base64.b64encode(auth.encode()).decode()})
+                try:
+                    with urllib.request.urlopen(req, timeout=15) as resp:
+                        self._json({"q": qname, "code": resp.status,
+                                    "text": resp.read().decode("utf-8", "replace")[:6000]})
+                except Exception as e:  # noqa: BLE001
+                    self._json({"q": qname, "code": 0, "err": str(e)[:200]})
+                return
             code, d, err = stack.api(m, url, body=body, timeout=15)
             self._json({"q": qname, "code": code, "err": err, "data": d})
         elif p.endswith("/api/diag/file"):
