@@ -31,7 +31,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
-APP_VERSION = "1.1.19"
+APP_VERSION = "1.1.20"
 
 SOCKET_PATH = os.environ.get("DEFEND_SOCKET", "/tmp/elastic-defend.sock")
 GATEWAY_PREFIX = os.environ.get("DEFEND_PREFIX", "/app/elastic-defend").rstrip("/")
@@ -648,6 +648,12 @@ class Handler(BaseHTTPRequestHandler):
                 "last-checkin": ("POST", stack.ES_URL + "/metrics-fleet_server.agent_status-default/_search", {"size": 1, "query": {"match_all": {}}, "_source": ["@timestamp", "agent.id", "agent.status", "host.name", "policy_id"], "sort": [{"@timestamp": "desc"}]}),
                 "checkin-today": ("POST", stack.ES_URL + "/metrics-fleet_server.agent_status-default/_search", {"size": 0, "query": {"range": {"@timestamp": {"gte": "now-24h"}}}, "aggs": {"by_status": {"terms": {"field": "agent.status"}}, "h": {"date_histogram": {"field": "@timestamp", "fixed_interval": "2h", "time_zone": "+08:00"}}}}),
                 "alerts-36h": ("POST", stack.ES_URL + "/logs-endpoint.alerts-default/_search", {"size": 6, "query": {"range": {"@timestamp": {"gte": "now-36h"}}}, "_source": ["@timestamp", "event.action", "event.type", "event.kind", "event.outcome", "file.path", "message", "agent.id", "Endpoint.policy.applied.version", "Endpoint.policy.applied.name"], "sort": [{"@timestamp": "desc"}]}),
+                # 精确查某个文件名（term，无时间过滤）：区分「ES 里没有」与「我的时间/索引条件把它滤掉了」
+                "alerts-by-path": ("POST", stack.ES_URL + "/logs-endpoint.alerts-default/_search?expand_wildcards=all", {"size": 10, "query": {"wildcard": {"file.path.keyword": "*eicar*"}}, "_source": ["@timestamp", "file.path", "event.type", "_index"], "sort": [{"@timestamp": "desc"}]}),
+                # Endpoint 在某时刻是否生成了 alert（即使没发到 ES）：按分钟计数，用于区分「没生成」与「没发出」
+                "alerts-by-minute": ("POST", stack.ES_URL + "/logs-endpoint.alerts-default/_search", {"size": 0, "query": {"range": {"@timestamp": {"gte": "now-90m"}}}, "aggs": {"m": {"date_histogram": {"field": "@timestamp", "fixed_interval": "5m", "time_zone": "+08:00"}}}}),
+                # 近 90 分钟 file 事件按 5 分钟：Agent 重启后事件管道是否断流一目了然
+                "file-events-90m": ("POST", stack.ES_URL + "/logs-endpoint.events.file-default/_search", {"size": 0, "query": {"range": {"@timestamp": {"gte": "now-90m"}}}, "aggs": {"m": {"date_histogram": {"field": "@timestamp", "fixed_interval": "5m", "time_zone": "+08:00"}}}}),
                 # Endpoint 今天是否还在写事件（按小时计数，证明事件通道活着）
                 "file-events-24h": ("POST", stack.ES_URL + "/logs-endpoint.events.file-default/_search", {"size": 0, "query": {"range": {"@timestamp": {"gte": "now-24h"}}}, "aggs": {"h": {"date_histogram": {"field": "@timestamp", "fixed_interval": "3h", "time_zone": "+08:00"}}}}),
                 # metadata_current：Fleet 用来渲染 agent 列表的那份（单文档）
