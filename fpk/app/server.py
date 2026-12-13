@@ -708,6 +708,10 @@ class Handler(BaseHTTPRequestHandler):
             rc, msg = stack.ctl("bootstrap", timeout=30)
             self._json({"ok": rc == 0, "message": msg[-300:]}, 200 if rc == 0 else 500)
             return
+        if p.endswith("/api/trust"):
+            ok, msg = _v11_trust(str(body.get("sha256", "")), str(body.get("name", "")))
+            self._json({"ok": ok, "message": msg}, 200 if ok else 400)
+            return
         if p.endswith("/api/scan/start_legacy"):
             threading.Thread(target=scan_worker, daemon=True).start()
             self._json({"started": True, "type": body.get("type", "full")})
@@ -939,20 +943,63 @@ def _v11_modules_toggle(mid, state):
 
 
 def _v11_threats(limit=50):
-    body = {"size": limit, "sort": [{"@timestamp": "desc"}], "query": {"match_all": {}}}
+    """拦截记录 = Defend 写入 logs-endpoint.alerts-* 的告警（每条 = 一次检测/拦截）。
+    实测结构（8.19.3 Basic）：event.kind=alert, action=modification,
+    type 含 'denied' 表示已拦截; message='Malware Prevention Alert'; file.path/file.hash.sha256 有值。
+    全量 events.* 索引（进程/文件审计，15 小时 2.7GB）不作为列表来源。
+    """
+    body = {"size": limit, "sort": [{"@timestamp": "desc"}], "query": {"match_all": {}},
+            "_source": ["@timestamp", "event.action", "event.type", "event.category", "message",
+                        "file.path", "file.name", "file.hash.sha256", "file.Ext.malware_classification",
+                        "process.name", "process.command_line", "rule.name", "host.hostname"]}
     code, d, err = stack.api("POST", stack.ES_URL + "/" + ALERT_INDEX + "/_search?ignore_unavailable=true", body, timeout=10)
     hits = ((d or {}).get("hits") or {}).get("hits") or []
     items = []
     for h in hits:
-        s = (h.get("_source") or {})
+        s = h.get("_source") or {}
+        e = s.get("event") or {}
         f = s.get("file") or {}
+        types = [str(t).lower() for t in (e.get("type") or [])]
+        denied = "denied" in types
+        cls = f.get("Ext", {}).get("malware_classification", {}) if isinstance(f.get("Ext"), dict) else {}
         items.append({
-            "id": h.get("_id", ""), "name": (s.get("rule") or {}).get("name") or (s.get("message") or "检测到威胁"),
-            "path": f.get("path", ""), "action": (s.get("event") or {}).get("action", ""),
-            "severity": (s.get("event") or {}).get("severity", 0), "host": (s.get("host") or {}).get("name", ""),
-            "time": s.get("@timestamp", ""), "category": ((s.get("rule") or {}).get("category") or [""])[0],
+            "id": h.get("_id", ""),
+            "name": (cls.get("classification") or "恶意软件"),
+            "path": f.get("path") or f.get("name") or "",
+            # 统一成前端认识的动作词；denied → prevented（已拦截）
+            "action": "prevented" if denied else "detected",
+            "severity": 70 if denied else 40,
+            "sha256": (f.get("hash") or {}).get("sha256", ""),
+            "process": (s.get("process") or {}).get("name", ""),
+            "message": s.get("message", ""),
+            "categories": e.get("category") or [],
+            "host": (s.get("host") or {}).get("name", "") or (s.get("host") or {}).get("hostname", ""),
+            "time": s.get("@timestamp", ""),
         })
     return items
+
+
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _v11_trust(sha256, name=""):
+    """信任文件：写入 Defend endpoint 例外列表（Basic 授权实测可用），按 SHA256 放行。"""
+    sha256 = sha256.strip().lower()
+    if not _SHA256_RE.match(sha256):
+        return False, "文件指纹无效"
+    stack.api("POST", stack.KB_URL + "/api/endpoint_list", {}, timeout=20)   # 幂等：已存在返回 {}
+    code, d, err = stack.api("GET", stack.KB_URL + "/api/endpoint_list/items/_find?per_page=1000", timeout=20)
+    for it in (d or {}).get("data") or []:
+        if any(str(e.get("value", "")).lower() == sha256 for e in it.get("entries") or []):
+            return True, "该文件已在信任列表中"
+    body = {"name": ("飞牛安全中心信任: " + (name or sha256[:16]))[:200],
+            "description": "用户在飞牛安全中心中手动信任", "type": "simple",
+            "os_types": ["linux"], "namespace_type": "agnostic", "tags": ["fnos-security"],
+            "entries": [{"field": "file.hash.sha256", "operator": "included", "type": "match", "value": sha256}]}
+    code, d, err = stack.api("POST", stack.KB_URL + "/api/endpoint_list/items", body, timeout=30)
+    if code == 200 and d and d.get("item_id"):
+        return True, "已加入信任列表"
+    return False, (d or {}).get("message") or err or "写入信任列表失败"
 
 
 def _v11_scan_start(scan_type="full"):

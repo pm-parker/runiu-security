@@ -121,7 +121,7 @@ function renderVerdict(st) {
   v.appendChild(document.createTextNode(text));
   v.className = 'verdict ' + key;
   const a = st.agent;
-  $('verdictSub').textContent = a ? ('引擎 v' + a.version + ' · ' + (a.status === 'online' ? '在线' : a.status) +
+  $('verdictSub').textContent = a ? ('引擎 v' + a.version + ' · ' + ({online:'在线',degraded:'部分异常',offline:'离线'}[a.status] || a.status) +
     (a.last_checkin ? ' · 最近通信 ' + fmtTime(a.last_checkin) : '')) : (b.detail || '');
   $('halo').style.background = 'radial-gradient(circle, ' + m[2] + ' 0%, transparent 65%)';
   $('ringArc').setAttribute('stroke', m[1]);
@@ -180,7 +180,7 @@ function renderEngine(st) {
   const a = st.agent;
   const rows = [
     ['初始化状态', b.ready ? '已完成' : (b.label || b.phase), b.ready ? 'ok' : b.phase === 'failed' ? 'danger' : 'warn'],
-    ['防护引擎', a ? ('Elastic Agent v' + a.version + ' · ' + a.status) : '未就绪', a && a.status === 'online' ? 'ok' : 'warn'],
+    ['防护引擎', a ? ('Elastic Agent v' + a.version + ' · ' + ({online:'在线',degraded:'部分组件异常',offline:'离线'}[a.status] || a.status)) : '未就绪', a && a.status === 'online' ? 'ok' : a && a.status === 'degraded' ? 'warn' : 'danger'],
     ['实时防护', st.protection_on ? '运行中（Elastic Defend）' : '未运行', st.protection_on ? 'ok' : 'danger'],
   ];
   if (a && a.components) {
@@ -224,35 +224,45 @@ async function loadThreats() {
   const arr = Array.isArray(items) ? items : (items.threats || []);
   $('threatCount').textContent = arr.length + ' 条';
   clear(list);
-  if (!arr.length) { list.appendChild(emptyRow('i-check', '暂无威胁记录，一切安全')); renderQuarantine([]); return; }
+  if (!arr.length) { list.appendChild(emptyRow('i-check', '暂无拦截记录，一切安全')); renderBlocked([]); return; }
   arr.forEach(t => {
     const row = el('div', 'list-item');
     row.appendChild(el('div', 'sev ' + SEV(Number(t.severity) || 0)));
     const main = el('div', 'main');
-    main.appendChild(el('div', 't1', t.name));
+    main.appendChild(el('div', 't1', t.name + (t.process ? ' · 由 ' + t.process + ' 触发' : '')));
     main.appendChild(el('div', 't2', (t.path || '—') + ' · ' + fmtTime(t.time)));
     row.appendChild(main);
-    const blocked = /prevent|quarantin|deleted/i.test(t.action || '');
+    const blocked = t.action === 'prevented';
     row.appendChild(el('span', 'badge ' + (blocked ? 'ok' : 'warn'), blocked ? '已拦截' : '已发现'));
     list.appendChild(row);
   });
-  renderQuarantine(arr.filter(t => t.path && /prevent|quarantin/i.test(t.action || '')));
+  // 可信任的 = 已拦截且带文件指纹的记录
+  renderBlocked(arr.filter(t => t.sha256 && t.action === 'prevented'));
 }
 
-function renderQuarantine(items) {
+/* 被拦截的文件。说明：Defend 在 Linux 上是「阻止执行 + 清除文件」，没有可供恢复的隔离区，
+   所以这里不提供"恢复"，只提供真实可用的「信任此文件」（按 SHA256 加入例外列表）。 */
+function renderBlocked(items) {
   const list = $('quarList');
   $('quarCount').textContent = items.length + ' 项';
   clear(list);
-  if (!items.length) { list.appendChild(emptyRow('i-box', '隔离区为空')); return; }
+  if (!items.length) { list.appendChild(emptyRow('i-box', '暂无被拦截的文件')); return; }
   items.forEach(q => {
     const row = el('div', 'list-item');
     const main = el('div', 'main');
     main.appendChild(el('div', 't1', q.path));
-    main.appendChild(el('div', 't2', (q.sha256 ? 'SHA256 ' + q.sha256.slice(0, 16) + '… · ' : '') + '隔离于 ' + fmtTime(q.time)));
+    main.appendChild(el('div', 't2', 'SHA256 ' + q.sha256.slice(0, 16) + '… · 拦截于 ' + fmtTime(q.time)));
     row.appendChild(main);
-    row.appendChild(el('span', 'badge ok', '已隔离'));
+    row.appendChild(btn('信任此文件', 'i-trust', 'primary', () => trustFile(q)));
     list.appendChild(row);
   });
+}
+
+async function trustFile(q) {
+  if (!confirm('信任后，这个文件（按 SHA256 识别）将不再被拦截。只在确认它确实安全时使用。')) return;
+  const r = await post('/api/trust', { sha256: q.sha256, name: q.path });
+  if (r && r.ok) { toast((r && r.message) || '已加入信任列表', 'ok'); setTimeout(loadThreats, 800); }
+  else toast((r && r.message) || '操作失败', 'err');
 }
 
 /* ---------- 扫描 ---------- */
