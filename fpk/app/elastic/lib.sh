@@ -54,6 +54,14 @@ api() {
     curl -s --max-time 60 -u "$(es_auth)" -H 'kbn-xsrf: true' -X "$m" "$u"
   fi
 }
+# es_ready — ES 是否可用：带凭据访问 _cluster/health（匿名访问 / 会 401，不能当就绪判据）。
+# 关闭中的 ES 会先关 HTTP 层，此时连接被拒 → curl 返回 000；只有拿到 JSON 且 status 非 red 才算就绪。
+es_ready() {
+  local st
+  st="$(curl -s --max-time 5 -u "$(es_auth)" "$ES_URL/_cluster/health" 2>/dev/null | jget - "d.get('status','')")"
+  case "$st" in green|yellow) return 0 ;; *) return 1 ;; esac
+}
+
 # api_code URL — 只取 HTTP 状态码（诊断用：区分「非 JSON」是 401/503 还是别的）
 api_code() { curl -s -o /dev/null -w '%{http_code}' --max-time 60 -u "$(es_auth)" -H 'kbn-xsrf: true' "$1"; }
 
@@ -65,11 +73,28 @@ try:
     d=json.loads(raw)
     v=eval(sys.argv[2],{"d":d})
     print("" if v is None else (json.dumps(v) if isinstance(v,(dict,list)) else v))
-except Exception:
+except json.JSONDecodeError:
+    print("")            # 非 JSON 响应（服务未就绪）才是「空」，属于正常重试范围
+except SyntaxError as e:
+    # 表达式本身写错：绝不静默。否则代码 bug 会被伪装成「数据没到」，极难排查（实机踩过）。
+    print("JGET_SYNTAX_ERROR: %s | expr=%r" % (e, sys.argv[2]), file=sys.stderr)
     print("")' "$1" "$2"
 }
 
-http_code() { curl -s -o /dev/null -w '%{http_code}' --max-time 5 -u "$(es_auth)" "$1" 2>/dev/null; }
+# jgetlint — 校验脚本里所有 jget 表达式语法（开发期自检；bash -n 查不出 python 表达式错误）
+# 用法：从仓库根执行 bash fpk/app/elastic/lib.sh --lint-jget fpk/app/elastic/bootstrap.sh
+if [ "${1:-}" = "--lint-jget" ]; then
+  rc=0
+  for f in "${@:2}"; do
+    # 提取 jget - "..." / jget - "$(...)" 第二个参数里的表达式并逐条 compile
+    grep -n "jget -" "$f" | while IFS= read -r line; do
+      n="${line%%:*}"; expr="${line#*jget - \"}"; expr="${expr%%\"*}"
+      printf '%s' "$expr" | python3 -c 'import sys; compile(sys.stdin.read(), "jget-expr", "eval")' 2>/dev/null \
+        || { echo "$f:$n: jget 表达式语法错误"; echo "    $expr"; exit 9; }
+    done || rc=$?
+  done
+  exit $rc
+fi
 
 # _pick_dead_port START — 从 START 起找一个本机确实无人监听的 TCP 端口（上限 +200）
 _pick_dead_port() {

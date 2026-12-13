@@ -14,7 +14,7 @@ import websocket  # websocket-client
 HOST = os.environ.get("FNOS_HOST", "<NAS_IP>")
 PORT = int(os.environ.get("FNOS_PORT", "5667"))
 USER = os.environ.get("FNOS_USER", "admin")
-PWD  = os.environ["FNOS_PWD"]  # required; never hard-code
+PWD  = os.environ["FNOS_PASSWORD"]  # required; never hard-code
 BASE = f"https://{HOST}:{PORT}"
 ctx  = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
 

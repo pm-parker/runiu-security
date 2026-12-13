@@ -229,7 +229,7 @@ fi
 # ======================= 5. 起 ES =======================
 begin starting_es
 # 升级/重启后的重跑：ES 本来就在健康运行 → 跳过重启（避免无谓的 1–3 分钟不可用与 pid 竞态）
-if [ "$(http_code "$ES_URL/")" = "200" ]; then
+if es_ready; then
   phase_detail "搜索引擎已在运行"
   log "[es] already up, skip restart"
 else
@@ -240,14 +240,18 @@ else
   # 重试时目录可能由 root 重建（如升级清理），统一校正归属，否则 ES 写 data/log 报 AccessDenied
   chown -R "$SVC_USER:$SVC_USER" "$ED_ROOT/es-data" "$ED_LOG" 2>/dev/null
   systemctl enable "$ES_UNIT" >/dev/null 2>&1 || true
-  systemctl restart "$ES_UNIT"
+  # 若上一次 stop 还在进行（deactivating），restart 会一直卡在停止阶段；先等它停透（systemd 90s 后会 SIGKILL）
+  for _ in $(seq 1 60); do
+    case "$(systemctl show "$ES_UNIT" -p ActiveState --value 2>/dev/null)" in deactivating|activating) sleep 3 ;; *) break ;; esac
+  done
+  systemctl start "$ES_UNIT"
   for _ in $(seq 1 90); do
-    [ "$(http_code "$ES_URL/")" = "200" ] && break
+    es_ready && break
     sleep 2
   done
-  if [ "$(http_code "$ES_URL/")" != "200" ]; then
+  if ! es_ready; then
     # 把真实原因写进初始化日志（UI 可见；日志文件只有 root 能读）
-    log "[es] http_code=$(http_code "$ES_URL/") unit=$(systemctl is-active "$ES_UNIT" 2>&1)"
+    log "[es] health=$(api GET "$ES_URL/_cluster/health" | jget - "d.get('status','')") http_code=$(http_code "$ES_URL/") unit=$(systemctl is-active "$ES_UNIT" 2>&1)"
     systemctl status "$ES_UNIT" --no-pager -l 2>&1 | tail -8 | while IFS= read -r l; do log "[es-unit] $l"; done
     tail -n 25 "$ED_LOG/es-stdout.log" 2>/dev/null | cut -c1-300 | while IFS= read -r l; do log "[es-out] $l"; done
     for f in "$ED_LOG"/es/*.log; do
@@ -445,25 +449,30 @@ fi
 # ======================= 9. 健康检查 =======================
 begin health; phase_detail "正在验证防护是否生效"
 ST=""
-# Endpoint 首次启动需从 Fleet 拉取模型/规则制品，给足 6 分钟。
-# 注意：Kibana 刚重启时 Fleet API 会短暂返回非 JSON（插件未就绪），jget 会得到空串——
-# 空串不是「不健康」而是「未知」，不能用它判定失败；必须拿到过非空结果才允许判失败。
 SEEN=""
-EMPTY=0
-for _ in $(seq 1 120); do
-  # 每行一个 type:status 的纯文本。必须用 c.get()：升级过程中 Fleet 会同时报出无 type 字段的
-  # 组件条目（实测 8.19.26），c['type'] 会 KeyError 并被 jget 吞成空串 → 误判失败。
-  ST="$(api GET "$KB_URL/api/fleet/agents" | jget - "'\n'.join((c.get('type') or '?')+':'+str(c.get('status')) for a in (d.get('items') or []) if a.get('status')!='offline' for c in (a.get('components') or []))")"
-  if [ -z "$ST" ]; then
-    # 空 = jget 吞掉了异常（非 JSON 响应）。这不是「不健康」，是 Fleet API 还没准备好。
-    EMPTY=$((EMPTY + 1)); ST="$SEEN"
-    # 只在前 3 次和之后每 20 次记一行，避免刷屏；带上 HTTP 码供定位
-    if [ "$EMPTY" -le 3 ] || [ $((EMPTY % 20)) -eq 0 ]; then
-      log "[health] fleet api 无有效响应（第 $EMPTY 次，http=$(api_code "$KB_URL/api/fleet/agents")），继续等待"
-    fi
-  else
-    SEEN="$ST"
+# Endpoint 首次启动需从 Fleet 拉取模型/规则制品，给足 10 分钟。
+#
+# 关键事实（实机踩坑）：Kibana 的 Fleet API 在 ES 不可用时会「优雅降级」——返回 HTTP 200 + {"items":[]}，
+# 与「还没有 agent」长得一模一样，jget 得到空串。若把它当「不健康」会误判失败；必须先用 es_ready 把
+# 「后端没好」和「agent 没好」分开，日志才能指向真正的原因。
+N_ES_DOWN=0; N_NO_AGENT=0
+for _ in $(seq 1 200); do
+  if ! es_ready; then
+    N_ES_DOWN=$((N_ES_DOWN + 1))
+    [ $((N_ES_DOWN % 20)) -eq 1 ] && log "[health] ES 未就绪（第 $N_ES_DOWN 次），等待后端"
+    sleep 3; continue
   fi
+  # 每行一个 type:status 的纯文本（用 c.get()：Fleet 会报出无 type 字段的组件条目）。
+  # 不要过滤 offline 的 agent：ES/Fleet 重启后 agent 要等下一轮 checkin 才恢复 online（可能数分钟），
+  # 而防护是否生效取决于 endpoint 组件本身是否 HEALTHY——这与 Fleet 眼里的 online/offline 是两回事。
+  # 把 agent 自身的 status 也放进 ST 第一行，便于日志区分「防护没起来」和「只是失联」。
+  ST="$(api GET "$KB_URL/api/fleet/agents?perPage=5" | jget - "'\n'.join([x for a in (d.get('items') or []) for x in ['agent:'+str(a.get('status'))]+[(c.get('type') or '?')+':'+str(c.get('status')) for c in (a.get('components') or [])]])")"
+  if [ -z "$ST" ]; then
+    N_NO_AGENT=$((N_NO_AGENT + 1))
+    [ $((N_NO_AGENT % 20)) -eq 1 ] && log "[health] ES 就绪但 Fleet 尚无 agent 记录（第 $N_NO_AGENT 次，http=$(api_code "$KB_URL/api/fleet/agents")），等待注册"
+    sleep 3; continue
+  fi
+  SEEN="$ST"
   grep -qx 'endpoint:HEALTHY' <<<"$ST" && break
   sleep 3
 done
@@ -475,6 +484,7 @@ if ! grep -qx 'endpoint:HEALTHY' <<<"$ST"; then
   for f in $(ls -t /opt/Elastic/Endpoint/state/log/endpoint-*.log 2>/dev/null | head -1); do
     grep -E '"log.level":"(error|critical)"|\b(ERROR|CRITICAL)\b' "$f" | tail -n 12 | cut -c1-400 | while IFS= read -r l; do log "[endpoint-log] $l"; done
   done
+  log "[health] es_ready=$(es_ready && echo yes || echo no) es_down_attempts=$N_ES_DOWN no_agent_attempts=$N_NO_AGENT"
   log "[health] agent components: $(tr '\n' ' ' <<<"$ST")"
   fail "防护引擎未进入健康状态（原因见初始化日志 [health-comp]/[endpoint-log] 行）"
 fi
