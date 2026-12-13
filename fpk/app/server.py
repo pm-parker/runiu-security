@@ -31,7 +31,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
-APP_VERSION = "1.1.20"
+APP_VERSION = "1.1.21"
 
 SOCKET_PATH = os.environ.get("DEFEND_SOCKET", "/tmp/elastic-defend.sock")
 GATEWAY_PREFIX = os.environ.get("DEFEND_PREFIX", "/app/elastic-defend").rstrip("/")
@@ -1071,6 +1071,11 @@ def _v11_threats(limit=50):
     """拦截记录 = Defend 写入 logs-endpoint.alerts-* 的告警（每条 = 一次检测/拦截）。
     实测结构（8.19.3 Basic）：event.kind=alert, action=modification,
     type 含 'denied' 表示已拦截; message='Malware Prevention Alert'; file.path/file.hash.sha256 有值。
+
+    入库延迟（12-13 实测，重要）：Endpoint 生告警是即时的（endpoint log 当场记
+    'Sending alert for …'），但经 Agent 批量发往 ES 再到可搜，耗时 50 秒～6 分钟不等
+    （ES refresh + bulk 批次；ES/Agent 刚重启时更久）。这不是丢失。
+    前端必须把这一点告诉用户，否则会以为「拦了但没记录」。
     全量 events.* 索引（进程/文件审计，15 小时 2.7GB）不作为列表来源。
     """
     body = {"size": limit, "sort": [{"@timestamp": "desc"}], "query": {"match_all": {}},

@@ -281,7 +281,8 @@ $('scanBtn').addEventListener('click', async () => {
     if (!s.running) {
       clearInterval(scanTimer);
       $('scanBtn').disabled = false;
-      toast(s.phase === '扫描失败' ? '扫描失败' : '扫描完成', s.phase === '扫描失败' ? 'err' : 'ok');
+      toast(s.phase === '扫描失败' ? '扫描失败' : '扫描完成' + (s.threats ? '，发现 ' + s.threats + ' 项威胁（记录可能稍后才显示）' : '，未发现威胁'), s.phase === '扫描失败' ? 'err' : 'ok');
+      loadThreats();
       setTimeout(() => $('scanProg').classList.remove('show'), 2500);
       loadStatus();
     }
