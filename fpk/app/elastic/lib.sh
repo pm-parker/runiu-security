@@ -54,6 +54,8 @@ api() {
     curl -s --max-time 60 -u "$(es_auth)" -H 'kbn-xsrf: true' -X "$m" "$u"
   fi
 }
+# api_code URL — 只取 HTTP 状态码（诊断用：区分「非 JSON」是 401/503 还是别的）
+api_code() { curl -s -o /dev/null -w '%{http_code}' --max-time 60 -u "$(es_auth)" -H 'kbn-xsrf: true' "$1"; }
 
 # jget JSON|- EXPR — 用 python3 取字段（"-" 表示从 stdin 读）
 jget() {

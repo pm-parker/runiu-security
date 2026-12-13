@@ -227,32 +227,42 @@ UNIT
 fi
 
 # ======================= 5. 起 ES =======================
-begin starting_es; phase_detail "正在启动搜索引擎"
-# run 目录由 root 创建，ES 以 SVC_USER 运行需可写 pid 文件；残留 pid 也要清（否则 AccessDenied）
-chown "$SVC_USER:$SVC_USER" "$ED_RUN" 2>/dev/null
-rm -f "$ED_RUN/es.pid" "$ED_RUN/kb.pid" 2>/dev/null
-# 重试时目录可能由 root 重建（如升级清理），统一校正归属，否则 ES 写 data/log 报 AccessDenied
-chown -R "$SVC_USER:$SVC_USER" "$ED_ROOT/es-data" "$ED_LOG" 2>/dev/null
-systemctl enable "$ES_UNIT" >/dev/null 2>&1 || true
-systemctl restart "$ES_UNIT"
-for _ in $(seq 1 90); do
-  [ "$(http_code "$ES_URL/")" = "200" ] && break
-  sleep 2
-done
-if [ "$(http_code "$ES_URL/")" != "200" ]; then
-  # 把真实原因写进初始化日志（UI 可见；日志文件只有 root 能读）
-  log "[es] http_code=$(http_code "$ES_URL/") unit=$(systemctl is-active "$ES_UNIT" 2>&1)"
-  systemctl status "$ES_UNIT" --no-pager -l 2>&1 | tail -8 | while IFS= read -r l; do log "[es-unit] $l"; done
-  tail -n 25 "$ED_LOG/es-stdout.log" 2>/dev/null | cut -c1-300 | while IFS= read -r l; do log "[es-out] $l"; done
-  for f in "$ED_LOG"/es/*.log; do
-    [ -f "$f" ] || continue
-    grep -E 'ERROR|FATAL|Exception|bootstrap check' "$f" 2>/dev/null | tail -n 10 | cut -c1-300 | while IFS= read -r l; do log "[es-log] $l"; done
+begin starting_es
+# 升级/重启后的重跑：ES 本来就在健康运行 → 跳过重启（避免无谓的 1–3 分钟不可用与 pid 竞态）
+if [ "$(http_code "$ES_URL/")" = "200" ]; then
+  phase_detail "搜索引擎已在运行"
+  log "[es] already up, skip restart"
+else
+  phase_detail "正在启动搜索引擎"
+  # run 目录由 root 创建，ES 以 SVC_USER 运行需可写 pid 文件；残留 pid 也要清（否则 AccessDenied）
+  chown "$SVC_USER:$SVC_USER" "$ED_RUN" 2>/dev/null
+  rm -f "$ED_RUN/es.pid" "$ED_RUN/kb.pid" 2>/dev/null
+  # 重试时目录可能由 root 重建（如升级清理），统一校正归属，否则 ES 写 data/log 报 AccessDenied
+  chown -R "$SVC_USER:$SVC_USER" "$ED_ROOT/es-data" "$ED_LOG" 2>/dev/null
+  systemctl enable "$ES_UNIT" >/dev/null 2>&1 || true
+  systemctl restart "$ES_UNIT"
+  for _ in $(seq 1 90); do
+    [ "$(http_code "$ES_URL/")" = "200" ] && break
+    sleep 2
   done
-  fail "Elasticsearch 未就绪（原因见初始化日志 [es-*] 行）"
+  if [ "$(http_code "$ES_URL/")" != "200" ]; then
+    # 把真实原因写进初始化日志（UI 可见；日志文件只有 root 能读）
+    log "[es] http_code=$(http_code "$ES_URL/") unit=$(systemctl is-active "$ES_UNIT" 2>&1)"
+    systemctl status "$ES_UNIT" --no-pager -l 2>&1 | tail -8 | while IFS= read -r l; do log "[es-unit] $l"; done
+    tail -n 25 "$ED_LOG/es-stdout.log" 2>/dev/null | cut -c1-300 | while IFS= read -r l; do log "[es-out] $l"; done
+    for f in "$ED_LOG"/es/*.log; do
+      [ -f "$f" ] || continue
+      grep -E 'ERROR|FATAL|Exception|bootstrap check' "$f" 2>/dev/null | tail -n 10 | cut -c1-300 | while IFS= read -r l; do log "[es-log] $l"; done
+    done
+    fail "Elasticsearch 未就绪（原因见初始化日志 [es-*] 行）"
+  fi
+  log "[es] up"
 fi
-log "[es] up"
 
 # kibana_system / kibana 等内置账号密码对齐（首次会 401，用 bootstrap 密码兜底）
+# 只在本次真的启动了 Kibana 时才轮换：运行中的 Kibana 用的是 keystore 里的旧密码，
+# 若只改 ES 侧而不重启 Kibana，后续请求会 401。
+rotate_kibana_system_pw() {
 KB_SYS_PASS="$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-24)"
 r="$(api POST "$ES_URL/_security/user/kibana_system/_password" "{\"$PWK\":\"$KB_SYS_PASS\"}")"
 if echo "$r" | grep -q '"error"'; then
@@ -262,20 +272,28 @@ KSTORE_K="$ED_STACK/kibana/bin/kibana-keystore"
 [ -f "$ED_STACK/kibana/config/kibana.keystore" ] || "$KSTORE_K" create >/dev/null 2>&1
 printf '%s' "$KB_SYS_PASS" | "$KSTORE_K" add elasticsearch.$PWK --stdin --force >/dev/null 2>&1
 chown "$SVC_USER:$SVC_USER" "$ED_STACK/kibana/config/kibana.keystore"
+}
 
 # ======================= 6. 起 Kibana =======================
 begin starting_kibana; phase_detail "正在启动管理面板内核（约 1 分钟）"
 systemctl enable "$KB_UNIT" >/dev/null 2>&1 || true
+kb_level() { curl -s --max-time 5 "$KB_URL/api/status" | jget - "(d.get('status',{}).get('overall',{}) or {}).get('level') or d.get('status',{}).get('overall',{}).get('state','')"; }
+# 升级/重启后的重跑：Kibana 已就绪 → 不重启（否则每次升级都要重新等 15–60s）
+if [ "$(kb_level)" = "available" ] || [ "$(kb_level)" = "green" ]; then
+  log "[kibana] already up, skip restart"
+else
+rotate_kibana_system_pw   # 必须在 restart 之前：Kibana 启动时读 keystore 里的新密码
 systemctl restart "$KB_UNIT"
 s=""
 for _ in $(seq 1 150); do
   # Kibana 8.x 用 overall.level=available；旧版为 overall.state=green
-  s="$(curl -s --max-time 5 "$KB_URL/api/status" | jget - "(d.get('status',{}).get('overall',{}) or {}).get('level') or d.get('status',{}).get('overall',{}).get('state','')")"
+  s="$(kb_level)"
   case "$s" in available|green) break ;; esac
   sleep 2
 done
 case "$s" in available|green) : ;; *) false ;; esac || fail "Kibana 未就绪（status=$s，见 $ED_LOG/kibana-stdout.log）"
 log "[kibana] up"
+fi
 
 # ======================= 7. Fleet：策略 + Defend =======================
 if ! step_done fleet_setup; then
@@ -427,13 +445,28 @@ fi
 # ======================= 9. 健康检查 =======================
 begin health; phase_detail "正在验证防护是否生效"
 ST=""
-# Endpoint 首次启动需从 Fleet 拉取模型/规则制品，给足 6 分钟
+# Endpoint 首次启动需从 Fleet 拉取模型/规则制品，给足 6 分钟。
+# 注意：Kibana 刚重启时 Fleet API 会短暂返回非 JSON（插件未就绪），jget 会得到空串——
+# 空串不是「不健康」而是「未知」，不能用它判定失败；必须拿到过非空结果才允许判失败。
+SEEN=""
+EMPTY=0
 for _ in $(seq 1 120); do
   # 每行一个 type:status 的纯文本（不走 repr，避免引号形式导致匹配失败）
   ST="$(api GET "$KB_URL/api/fleet/agents" | jget - "'\n'.join(c['type']+':'+c['status'] for a in d.get('items',[]) if a.get('status')!='offline' for c in a.get('components',[]))")"
+  if [ -z "$ST" ]; then
+    # 空 = jget 吞掉了异常（非 JSON 响应）。这不是「不健康」，是 Fleet API 还没准备好。
+    EMPTY=$((EMPTY + 1)); ST="$SEEN"
+    # 只在前 3 次和之后每 20 次记一行，避免刷屏；带上 HTTP 码供定位
+    if [ "$EMPTY" -le 3 ] || [ $((EMPTY % 20)) -eq 0 ]; then
+      log "[health] fleet api 无有效响应（第 $EMPTY 次，http=$(api_code "$KB_URL/api/fleet/agents")），继续等待"
+    fi
+  else
+    SEEN="$ST"
+  fi
   grep -qx 'endpoint:HEALTHY' <<<"$ST" && break
   sleep 3
 done
+ST="$SEEN"
 if ! grep -qx 'endpoint:HEALTHY' <<<"$ST"; then
   # 把真实原因写进初始化日志（UI 可见）：组件/unit 消息 + Endpoint 自身日志错误行
   api GET "$KB_URL/api/fleet/agents" | jget - "'\n'.join('%s %s | %s' % (c.get('type'), c.get('status'), (c.get('message') or '')[:200]) + ''.join('\n    unit %s %s | %s' % (u.get('id','')[-40:], u.get('status'), (u.get('message') or '')[:300]) for u in c.get('units') or []) for a in d.get('items',[]) for c in a.get('components',[]))" \
