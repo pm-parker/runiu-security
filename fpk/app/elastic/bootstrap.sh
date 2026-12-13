@@ -451,8 +451,9 @@ ST=""
 SEEN=""
 EMPTY=0
 for _ in $(seq 1 120); do
-  # 每行一个 type:status 的纯文本（不走 repr，避免引号形式导致匹配失败）
-  ST="$(api GET "$KB_URL/api/fleet/agents" | jget - "'\n'.join(c['type']+':'+c['status'] for a in d.get('items',[]) if a.get('status')!='offline' for c in a.get('components',[]))")"
+  # 每行一个 type:status 的纯文本。必须用 c.get()：升级过程中 Fleet 会同时报出无 type 字段的
+  # 组件条目（实测 8.19.26），c['type'] 会 KeyError 并被 jget 吞成空串 → 误判失败。
+  ST="$(api GET "$KB_URL/api/fleet/agents" | jget - "'\n'.join((c.get('type') or '?')+':'+str(c.get('status')) for a in (d.get('items') or []) if a.get('status')!='offline' for c in (a.get('components') or []))")"
   if [ -z "$ST" ]; then
     # 空 = jget 吞掉了异常（非 JSON 响应）。这不是「不健康」，是 Fleet API 还没准备好。
     EMPTY=$((EMPTY + 1)); ST="$SEEN"
