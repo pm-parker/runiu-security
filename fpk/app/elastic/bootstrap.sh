@@ -22,13 +22,44 @@ begin() { STEP="$1"; phase "$1"; log "[$1] >>> start"; }
 mkdir -p "$ED_ROOT" "$ED_LOG" "$ED_RUN" "$ED_STACK" "$ED_STATE" || { echo "cannot mkdir $ED_ROOT" >&2; exit 1; }
 chmod 700 "$ED_ROOT"
 
+# ---- 残留检测（卸载后重装 / 卸载被中断 后必须能全新初始化）----
+# 场景（12-13 实机）：卸载时外层超时，飞牛删了应用目录但 /var/lib 与完成标记还在。
+# 若直接走幂等逻辑，会跳过初始化、去连一个 unit 已不存在的 ES → 永远失败。
+# 只在「肯定坏了」时才清：有完成标记，但 unit 文件不存在，或 ES 端口不通且 unit 非 active。
+if step_done extract; then
+  STALE=0
+  for u in "$ES_UNIT" "$KB_UNIT"; do
+    [ -f "/etc/systemd/system/$u.service" ] || STALE=1
+  done
+  if [ "$STALE" = 0 ] && [ "$(http_code "$ES_URL/")" != "200" ] \
+     && [ "$(systemctl is-active "$ES_UNIT" 2>/dev/null)" != "activating" ]; then
+    STALE=1
+  fi
+  if [ "$STALE" = 1 ]; then
+    log "[bootstrap] 检测到上次卸载残留（有完成标记但服务不在）→ 清理环境后全新初始化"
+    timeout -k 5 30 systemctl stop "$KB_UNIT" "$ES_UNIT" >/dev/null 2>&1
+    # 注意：不清 es-data（历史拦截记录）。只清标记/凭据/keystore；
+    # 凭据必须清：新初始化会生成新密码，旧 keystore/旧 es_auth 会与新密码不一致。
+    rm -f "$ED_STATE"/done_* "$ED_STATE"/lowspec "$ED_STATE"/lowspec_ack "$ED_STATE"/fail_reason "$ED_STATE"/phase \
+          "$ED_STATE"/es_auth "$ED_STATE"/fleet_* "$ED_STATE"/agent_* 2>/dev/null
+    rm -f "$ED_STACK/elasticsearch-$STACK_VERSION/config/elasticsearch.keystore" \
+          "$ED_STACK/kibana/config/kibana.keystore" 2>/dev/null
+    touch "$ED_STATE/reused_es_data"   # ES 步骤据此在首次启动后强制重置 elastic 密码
+    # 为什么必须重置：bootstrap 密码只对全新集群生效；已有 security 索引里存的是旧密码哈希，
+    # 新 keystore 里的新密码对它是无效的 → 所有 API 调用 401。
+  fi
+fi
+
 # 专用运行账户（ES/Kibana 拒绝 root 运行；Agent 用 root）
+# 卸载后重装：userdel 过的账户 UID 变悬空 → 每次都校正顶层目录归属。
+# 只 chown 顶层（非递归）：ED_ROOT 下有 1.6GB 解压组件 + ES 数据，递归要 1–2 分钟，
+# 会拖慢每次重跑；子目录归属在各自使用处校正。
 if ! id "$SVC_USER" &>/dev/null; then
   useradd -r -s /usr/sbin/nologin -d "$ED_ROOT" "$SVC_USER" 2>>"$ED_LOG/bootstrap.log" || true
 fi
-chown "$SVC_USER:$SVC_USER" "$ED_ROOT"
+chown "$SVC_USER:$SVC_USER" "$ED_ROOT" "$ED_LOG" "$ED_STACK" "$ED_STATE" "$ED_RUN" 2>/dev/null
 # 版本标记：用于确认实际运行的是哪一版脚本（升级竞态排查）
-log "[bootstrap] script rev=r3 (prebuilt gzip-validated wait)"
+log "[bootstrap] script rev=r4 (stale-detect + bounded uninstall)"
 
 # ======================= 1. 体检 =======================
 if ! step_done checkup; then
@@ -245,10 +276,34 @@ else
     case "$(systemctl show "$ES_UNIT" -p ActiveState --value 2>/dev/null)" in deactivating|activating) sleep 3 ;; *) break ;; esac
   done
   systemctl start "$ES_UNIT"
+  # 复用旧数据时，keystore 里的新密码对已有 security 索引无效（旧哈希才是真的），es_ready 会永远 401；
+  # 所以此时只用「无认证 health 有 HTTP 响应」判进程就绪，起来后马上重置密码。
+  REUSE=0; [ -f "$ED_STATE/reused_es_data" ] && REUSE=1
   for _ in $(seq 1 90); do
-    es_ready && break
+    if [ "$REUSE" = 1 ]; then
+      case "$(http_code "$ES_URL/_cluster/health")" in 200|401) break ;; esac
+    else
+      es_ready && break
+    fi
     sleep 2
   done
+  if [ "$REUSE" = 1 ]; then
+    # 已有集群里存的是旧密码哈希，bootstrap 密码不生效 → 用官方工具把 elastic 密码重置成新生成的那个
+    printf '%s' "$ES_PASS" | timeout 120 runuser -u "$SVC_USER" -- env ES_PATH_CONF="$ED_STACK/elasticsearch/config" \
+      "$ED_STACK/elasticsearch/bin/elasticsearch-reset-password" -u elastic -i -b >>"$ED_LOG/bootstrap.log" 2>&1 \
+      || fail "重置 ES 密码失败（复用旧数据）"
+    rm -f "$ED_STATE/reused_es_data"
+    log "[es] 复用旧数据，elastic 密码已重置"
+  fi
+  if ! es_ready && [ "$REUSE" = 1 ]; then
+    # 重置密码后仍不就绪 = 旧数据与当前版本不兼容（ES 拒绝启动）→ 只能丢弃，全新来
+    log "[es] 旧数据无法被当前版本打开，丢弃后重建"
+    systemctl stop "$ES_UNIT" >/dev/null 2>&1
+    rm -rf "$ED_ROOT/es-data"; mkdir -p "$ED_ROOT/es-data"
+    chown -R "$SVC_USER:$SVC_USER" "$ED_ROOT/es-data"
+    systemctl start "$ES_UNIT"
+    for _ in $(seq 1 90); do es_ready && break; sleep 2; done
+  fi
   if ! es_ready; then
     # 把真实原因写进初始化日志（UI 可见；日志文件只有 root 能读）
     log "[es] health=$(api GET "$ES_URL/_cluster/health" | jget - "d.get('status','')") http_code=$(http_code "$ES_URL/") unit=$(systemctl is-active "$ES_UNIT" 2>&1)"

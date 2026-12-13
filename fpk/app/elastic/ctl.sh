@@ -33,8 +33,12 @@ remove_agent() {
     timeout -k 10 120 "$AGENT_HOME/elastic-agent" uninstall --force >>"$ED_LOG/bootstrap.log" 2>&1 \
       || log "[ctl] agent uninstall 超时/失败(rc=$?)，转强制清理"
   fi
-  systemctl stop elastic-agent ElasticEndpoint elastic-defend-agent >/dev/null 2>&1 \
-    || log "[ctl] systemctl stop 超时，继续强制清理"
+  # systemctl stop 对处于 deactivating 的单元会等到 TimeoutStopSec（默认 90s）× N 个单元，
+  # 实测正好耗尽外层 timeout 300 → 后面 rm -rf 永远执行不到（12-13 实机卸载残留 /opt/Elastic）。
+  # 所以 stop 也必须限时，且强制清理不依赖它成功。
+  timeout -k 5 40 systemctl stop elastic-agent ElasticEndpoint elastic-defend-agent >/dev/null 2>&1 \
+    || log "[ctl] systemctl stop 超时（有进程卡在网盘 I/O），继续强制清理"
+  timeout 10 systemctl kill --signal=KILL elastic-agent ElasticEndpoint elastic-defend-agent >/dev/null 2>&1
   pkill -9 -f '[/]opt/Elastic/' >/dev/null 2>&1
   sleep 2
   rm -f /etc/systemd/system/elastic-agent.service /etc/systemd/system/ElasticEndpoint.service \

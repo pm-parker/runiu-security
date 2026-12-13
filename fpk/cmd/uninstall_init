@@ -2,12 +2,21 @@
 # 飞牛在「升级」时也会调用 uninstall_init，只能靠 TRIM_APP_STATUS 区分：
 #   UNINSTALL = 用户真卸载 → 彻底清理引擎与数据
 #   其他（升级/重装/维护）→ 什么都不动，保留防护引擎和数据
+#
+# 注意：外层 timeout 到期后飞牛会直接删应用目录，ctl.sh 后半段就再也不跑了
+# （12-13 实机：timeout 300 被 systemctl stop 耗尽 → /var/lib 与 unit 残留）。
+# 所以超时必须按最坏路径留足余量：agent 120 + stop 40 + kill 10 + rm 30 + ES/Kibana stop ≈ 250s。
 if [ "${TRIM_APP_STATUS:-}" != "UNINSTALL" ]; then
   exit 0
 fi
 APP="${TRIM_APPDEST:-/vol1/@appcenter/elastic-defend}"
-timeout 300 bash "$APP/elastic/ctl.sh" uninstall >/dev/null 2>&1
-systemctl disable --now elastic-defend-agent.service >/dev/null 2>&1
-rm -f /etc/systemd/system/elastic-defend-agent.service
-systemctl daemon-reload
+if [ -f "$APP/elastic/ctl.sh" ]; then
+  timeout -k 30 600 bash "$APP/elastic/ctl.sh" uninstall >/dev/null 2>&1
+fi
+# 兜底：ctl.sh 被超时杀掉时，至少把 unit 文件和 unit 注册清掉（这些操作不会卡）
+for u in elastic-defend-agent fnos-sec-es fnos-sec-kibana; do
+  systemctl disable "$u" >/dev/null 2>&1
+  rm -f "/etc/systemd/system/$u.service"
+done
+systemctl daemon-reload >/dev/null 2>&1
 exit 0
