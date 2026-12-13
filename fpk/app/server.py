@@ -31,7 +31,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
-APP_VERSION = "1.1.14"
+APP_VERSION = "1.1.15"
 
 SOCKET_PATH = os.environ.get("DEFEND_SOCKET", "/tmp/elastic-defend.sock")
 GATEWAY_PREFIX = os.environ.get("DEFEND_PREFIX", "/app/elastic-defend").rstrip("/")
@@ -637,6 +637,24 @@ class Handler(BaseHTTPRequestHandler):
                                                         for u in c.get("units") or []]}
                                              for c in a.get("components") or []]})
             self._json({"code": code, "err": err, "agents": items})
+        elif p.endswith("/api/diag/es"):
+            # 受限 ES 查询：只允许白名单内的固定查询（不接受任意 DSL）。仅 root unix-socket 可达。
+            # 目的：用 ES 里的数据直接回答「agent 通道是否活着」——这是最不会骗人的证据。
+            qname = q.get("q", [""])[0]
+            queries = {
+                # Fleet 在每次 checkin 时写 metadata 文档：按天计数即可看出今天有没有 checkin
+                "checkin-per-day": ("GET", stack.ES_URL + "/.internal.alerts-*.fleet.agents.metadata-default/_search?ignore_unavailable=true", {"size": 0, "query": {"range": {"last_checkin": {"gte": "now-3d"}}}, "aggs": {"day": {"date_histogram": {"field": "last_checkin", "calendar_interval": "day", "time_zone": "+08:00"}}}}),
+                # 每条 agent metadata：id、last_checkin、组件状态（不看聚合，看原始文档）
+                "agents-meta": ("GET", stack.ES_URL + "/.internal.alerts-*.fleet.agents.metadata-default/_search?ignore_unavailable=true", {"size": 10, "_source": ["agent.id", "agent.last_checkin", "agent.status", "local_metadata.host.name", "agent.components", "paused", "policy_coordinates", "last_checkin_status"], "sort": [{"agent.last_checkin": "desc"}]}),
+                # 今天有没有 Defend 事件（证明事件通道活着）
+                "alerts-today": ("GET", stack.ES_URL + "/.internal.alerts-security.alerts-default/_search?ignore_unavailable=true", {"size": 5, "query": {"range": {"@timestamp": {"gte": "now-36h"}}}, "_source": ["@timestamp", "event.action", "file.path", "message"], "sort": [{"@timestamp": "desc"}]}),
+            }
+            if qname not in queries:
+                self._json({"error": "unknown query", "keys": sorted(queries)}, 404)
+                return
+            m, url, body = queries[qname]
+            code, d, err = stack.api(m, url, body=body, timeout=15)
+            self._json({"q": qname, "code": code, "err": err, "data": d})
         elif p.endswith("/api/diag/file"):
             # 受限诊断读取：只允许白名单内的固定文件（含通配），绝不接受用户提供的路径。
             # 仅 root unix-socket 可达。凭据类文件（*.lock、api_keys 等）不在白名单内。
@@ -646,29 +664,38 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 tail = 120
             allow = {
-                "agent-fleet-yml": "/opt/Elastic/Agent/fleet.yml",
-                "agent-state": "/opt/Elastic/Agent/data/*/state.json",
-                "agent-registry": "/opt/Elastic/Agent/data/*/agent_registry.json",
+                "agent-fleet-yml": "/opt/Elastic/Agent/**/fleet.yml",
+                "agent-state": "/opt/Elastic/Agent/data/*.json",
+                "agent-data-dir": "/opt/Elastic/Agent/data/*",
                 "agent-log": "/opt/Elastic/Agent/data/elastic-agent-*/logs/elastic-agent-*.ndjson",
+                "agent-run-log": "/opt/Elastic/Agent/data/elastic-agent-*/logs/*.ndjson",
                 "endpoint-log": "/opt/Elastic/Endpoint/state/log/endpoint-*.log",
+                "endpoint-dir": "/opt/Elastic/Endpoint/*",
                 "fleet-state": "/var/lib/elastic-defend/state/*",
-                "bootstrap-state": "/var/lib/elastic-defend/*",
+                "bootstrap-state": "/var/lib/elastic-defend/*.json",
+                "bootstrap-state-dir": "/var/lib/elastic-defend/*",
             }
             import glob
             if key not in allow:
                 self._json({"error": "unknown diag key", "keys": sorted(allow)}, 404)
                 return
-            paths = sorted(glob.glob(allow[key]), key=os.path.getmtime)
+            # recursive glob（** 需要 recursive=True）
+            paths = [x for x in glob.glob(allow[key], recursive=True)]
+            paths.sort(key=os.path.getmtime)
             if not paths:
-                self._json({"key": key, "files": []})
+                self._json({"key": key, "pattern": allow[key], "files": []})
                 return
-            # 目录类 key（state）列出文件；文件类 key 读尾部
-            if os.path.isdir(paths[-1]):
-                try:
-                    names = sorted(os.listdir(paths[-1]))
-                except OSError as e:
-                    names = ["listdir error: %s" % e]
-                self._json({"key": key, "dir": paths[-1], "files": names})
+            # 目录类 key：列出条目（名称+大小+时间），不读内容
+            if key.endswith("-dir"):
+                ent = []
+                for x in sorted(paths):
+                    try:
+                        st = os.stat(x)
+                        ent.append({"name": os.path.basename(x.rstrip('/')), "dir": os.path.isdir(x),
+                                    "size": st.st_size, "mtime": int(st.st_mtime)})
+                    except OSError:
+                        pass
+                self._json({"key": key, "base": os.path.dirname(allow[key].rstrip("/*")), "entries": ent})
                 return
             path = paths[-1]
             try:
@@ -676,7 +703,9 @@ class Handler(BaseHTTPRequestHandler):
                     lines = [l.rstrip()[:1000] for l in fh.readlines()[-tail:]]
             except OSError as e:
                 lines = ["read error: %s" % e]
-            self._json({"key": key, "file": path, "mtime": os.path.getmtime(path), "lines": lines})
+            # 多个文件命中（如多份日志）：返回最新文件，同时列出其余名称便于定位
+            self._json({"key": key, "file": path, "mtime": os.path.getmtime(path),
+                        "others": [os.path.basename(x) for x in paths[:-1]][-5:], "lines": lines})
         elif p.endswith("/api/diag/agent-log"):
             # 我们自己的 agent（/opt/Elastic/Agent）的日志尾部：看它连的是哪个 Fleet、注册是否成功。
             # 路径写死，不接受用户输入；仅 root unix-socket 可达。
