@@ -31,7 +31,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
-APP_VERSION = "1.1.11"
+APP_VERSION = "1.1.12"
 
 SOCKET_PATH = os.environ.get("DEFEND_SOCKET", "/tmp/elastic-defend.sock")
 GATEWAY_PREFIX = os.environ.get("DEFEND_PREFIX", "/app/elastic-defend").rstrip("/")
@@ -632,6 +632,20 @@ class Handler(BaseHTTPRequestHandler):
                                                         for u in c.get("units") or []]}
                                              for c in a.get("components") or []]})
             self._json({"code": code, "err": err, "agents": items})
+        elif p.endswith("/api/diag/agent-log"):
+            # 我们自己的 agent（/opt/Elastic/Agent）的日志尾部：看它连的是哪个 Fleet、注册是否成功。
+            # 路径写死，不接受用户输入；仅 root unix-socket 可达。
+            lines = int(q.get("lines", ["40"])[0])
+            out, path = [], ""
+            import glob
+            for path in sorted(glob.glob("/opt/Elastic/Agent/data/elastic-agent-*/logs/elastic-agent-*.ndjson"),
+                               key=os.path.getmtime)[-1:]:
+                try:
+                    with open(path, errors="replace") as fh:
+                        out = [l.rstrip()[:300] for l in fh.readlines()[-lines:]]
+                except OSError as e:
+                    out = ["read error: %s" % e]
+            self._json({"file": path, "lines": out})
         elif p.endswith("/api/bootstrap/log"):
             # 诊断接口：仅 root unix-socket 可达；文件名白名单 + 目录固定，防路径穿越
             name = os.path.basename(q.get("name", [""])[0])
