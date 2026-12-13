@@ -31,7 +31,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
-APP_VERSION = "1.1.10"
+APP_VERSION = "1.1.11"
 
 SOCKET_PATH = os.environ.get("DEFEND_SOCKET", "/tmp/elastic-defend.sock")
 GATEWAY_PREFIX = os.environ.get("DEFEND_PREFIX", "/app/elastic-defend").rstrip("/")
@@ -878,15 +878,18 @@ def _v11_status():
     if code == 200 and d and d.get("items"):
         a = d["items"][0]
         comps = {c.get("type"): c.get("status") for c in a.get("components") or []}
-        # 「在不在线」以本机真实进程为准；Fleet 的 status 要等下一次 checkin 才刷新，
-        # agent 重启后会有几分钟仍显示 offline，直接采信会让用户误以为防护掉了。
+        # 判定口径与 bootstrap 健康检查一致：本机进程在跑 且 Fleet 眼里 online 且 endpoint HEALTHY。
+        # 实机教训（12-13）：曾“以本机进程为准、不信 Fleet 的 offline”，结果 agent 实际失联时面板仍显示
+        # 「防护中」——此时 Endpoint 靠内存里的旧策略本地拦截，但事件上报与策略下发全断（EICAR 拦住了却没记录）。
+        # 进程在跑只是必要条件，不是充分条件。
         rc_a, _, _ = _run(["systemctl", "is-active", "elastic-agent"], timeout=5)
         rc_e, _, _ = _run(["systemctl", "is-active", "ElasticEndpoint"], timeout=5)
         proc_a, proc_e = rc_a == 0, rc_e == 0
-        if proc_a and proc_e:
-            live = "online"
-        elif proc_a or proc_e:
-            live = "degraded"
+        fleet_online = a.get("status") == "online"
+        if proc_a and proc_e and fleet_online:
+            live = "online"          # 防护真正生效：本地拦截 + 事件上报 + 策略下发 全通
+        elif proc_e:
+            live = "degraded"        # 进程在跑但与 Fleet 失联：仅本地拦截（旧策略），事件/策略不通
         else:
             live = "offline"
         out["agent"] = {"id": a.get("id", ""), "status": live,
@@ -895,8 +898,8 @@ def _v11_status():
                         "version": (a.get("local_metadata") or {}).get("elastic", {}).get("agent", {}).get("version", ""),
                         "last_checkin": a.get("last_checkin", ""), "components": comps,
                         "processes": {"agent": proc_a, "endpoint": proc_e}}
-        # bootstrap 健康检查的判定口径：组件 type=endpoint 且 status=HEALTHY，且本机防护进程在跑
-        out["protection_on"] = proc_e and comps.get("endpoint") == "HEALTHY"
+        # 防护生效 = 进程在跑 + Fleet online + endpoint 组件 HEALTHY（与 bootstrap 口径一致）
+        out["protection_on"] = proc_e and fleet_online and comps.get("endpoint") == "HEALTHY"
     code, d, err = stack.api("GET", stack.ES_URL + "/" + ALERT_INDEX + "/_count", timeout=6)
     if code == 200 and d:
         out["threats"]["total"] = d.get("count", 0)
