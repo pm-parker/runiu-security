@@ -455,7 +455,7 @@ SEEN=""
 # 关键事实（实机踩坑）：Kibana 的 Fleet API 在 ES 不可用时会「优雅降级」——返回 HTTP 200 + {"items":[]}，
 # 与「还没有 agent」长得一模一样，jget 得到空串。若把它当「不健康」会误判失败；必须先用 es_ready 把
 # 「后端没好」和「agent 没好」分开，日志才能指向真正的原因。
-N_ES_DOWN=0; N_NO_AGENT=0; N_OFFLINE=0
+N_ES_DOWN=0; N_NO_AGENT=0; FLEET_NOTE=""
 for _ in $(seq 1 200); do
   if ! es_ready; then
     N_ES_DOWN=$((N_ES_DOWN + 1))
@@ -463,10 +463,11 @@ for _ in $(seq 1 200); do
     sleep 3; continue
   fi
   # 每行一个 type:status 的纯文本（用 c.get()：Fleet 会报出无 type 字段的组件条目）。
-  # 健康的必要条件：agent 本身 online 且 endpoint 组件 HEALTHY。
-  # 实机教训（12-13）：升级后 agent 变 offline 但组件仍 HEALTHY——此时 Endpoint 按内存里的旧策略
-  # 还能本地拦截，但事件上报和策略下发全断（EICAR 拦住了却没记录）。只看组件会误报健康。
-  # 等待是必要的：ES/Fleet 重启后 agent 要等下一轮 checkin 才恢复 online（可能数分钟）。
+  # 健康判定只看 endpoint 组件 HEALTHY，不看 agent 的 status。
+  # 实机结论（12-13，ES 数据证实）：本产品是单机自包含——Agent 与 Fleet Server 在同一进程里，
+  # agent 自托管 checkin 不经过 Fleet Server 的 HTTP API，所以 Fleet 的 last_checkin 不刷新、
+  # status 常期为 offline，但 metadata 每分钟在写、EICAR 事件正常入 ES、策略正常应用。
+  # 因此 status=offline 是此架构下的常态而非故障；曾把它当硬条件导致 health 永远失败 + 无限重启健康 agent。
   ST="$(api GET "$KB_URL/api/fleet/agents?perPage=5" | jget - "'\n'.join([x for a in (d.get('items') or []) for x in ['agent:'+str(a.get('status'))]+[(c.get('type') or '?')+':'+str(c.get('status')) for c in (a.get('components') or [])]])")"
   if [ -z "$ST" ]; then
     N_NO_AGENT=$((N_NO_AGENT + 1))
@@ -475,14 +476,12 @@ for _ in $(seq 1 200); do
   fi
   SEEN="$ST"
   case "$ST" in JGET_ERROR:*) log "[health] $ST"; fail "健康检查表达式出错（见上一行）" ;; esac
-  if grep -qx 'agent:offline' <<<"$ST" && [ "$((N_OFFLINE + 1))" -eq 40 ]; then
-    # 已离线约 2 分钟（40×3s）：不是「等下一轮 checkin」，是 checkin 通道真断了。
-    # 实测此时 Endpoint 仍按旧策略本地拦截但事件/策略全断。重启 agent 让它重新连 Fleet（自愈）。
-    log "[health] agent 持续 offline，重启 elastic-agent 以恢复与 Fleet 的通信"
-    systemctl restart elastic-agent
+  # 首次拿到 agent 记录时把 Fleet 眼里的状态记一行（信息用，不参与判定）
+  if [ -z "$FLEET_NOTE" ]; then
+    FLEET_NOTE=1
+    log "[health] Fleet 记录: $(tr '\n' ' ' <<<"$ST")"
   fi
-  grep -qx 'agent:offline' <<<"$ST" && N_OFFLINE=$((N_OFFLINE + 1))
-  grep -qx 'agent:online' <<<"$ST" && grep -qx 'endpoint:HEALTHY' <<<"$ST" && break
+  grep -qx 'endpoint:HEALTHY' <<<"$ST" && break
   sleep 3
 done
 ST="$SEEN"

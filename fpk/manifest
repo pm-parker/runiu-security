@@ -1,5 +1,5 @@
 appname               = elastic-defend
-version               = 1.1.18
+version               = 1.1.19
 display_name          = 飞牛安全中心
 desc                  = 飞牛安全中心：本机恶意软件实时防护、威胁处置、隔离找回、一键扫描。内置完整防护引擎，安装即用，无需任何配置
 maintainer            = pm-parker

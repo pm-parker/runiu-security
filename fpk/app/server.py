@@ -31,7 +31,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
-APP_VERSION = "1.1.18"
+APP_VERSION = "1.1.19"
 
 SOCKET_PATH = os.environ.get("DEFEND_SOCKET", "/tmp/elastic-defend.sock")
 GATEWAY_PREFIX = os.environ.get("DEFEND_PREFIX", "/app/elastic-defend").rstrip("/")
@@ -647,7 +647,7 @@ class Handler(BaseHTTPRequestHandler):
                 # 真实索引名来自 _cat/indices 实测（12-13）：Fleet 状态指标在 metrics-fleet_server.agent_status-*
                 "last-checkin": ("POST", stack.ES_URL + "/metrics-fleet_server.agent_status-default/_search", {"size": 1, "query": {"match_all": {}}, "_source": ["@timestamp", "agent.id", "agent.status", "host.name", "policy_id"], "sort": [{"@timestamp": "desc"}]}),
                 "checkin-today": ("POST", stack.ES_URL + "/metrics-fleet_server.agent_status-default/_search", {"size": 0, "query": {"range": {"@timestamp": {"gte": "now-24h"}}}, "aggs": {"by_status": {"terms": {"field": "agent.status"}}, "h": {"date_histogram": {"field": "@timestamp", "fixed_interval": "2h", "time_zone": "+08:00"}}}}),
-                "alerts-36h": ("POST", stack.ES_URL + "/logs-endpoint.alerts-default/_search", {"size": 6, "query": {"range": {"@timestamp": {"gte": "now-36h"}}}, "_source": ["@timestamp", "event.action", "file.path", "message", "agent.id"], "sort": [{"@timestamp": "desc"}]}),
+                "alerts-36h": ("POST", stack.ES_URL + "/logs-endpoint.alerts-default/_search", {"size": 6, "query": {"range": {"@timestamp": {"gte": "now-36h"}}}, "_source": ["@timestamp", "event.action", "event.type", "event.kind", "event.outcome", "file.path", "message", "agent.id", "Endpoint.policy.applied.version", "Endpoint.policy.applied.name"], "sort": [{"@timestamp": "desc"}]}),
                 # Endpoint 今天是否还在写事件（按小时计数，证明事件通道活着）
                 "file-events-24h": ("POST", stack.ES_URL + "/logs-endpoint.events.file-default/_search", {"size": 0, "query": {"range": {"@timestamp": {"gte": "now-24h"}}}, "aggs": {"h": {"date_histogram": {"field": "@timestamp", "fixed_interval": "3h", "time_zone": "+08:00"}}}}),
                 # metadata_current：Fleet 用来渲染 agent 列表的那份（单文档）
@@ -993,18 +993,19 @@ def _v11_status():
     if code == 200 and d and d.get("items"):
         a = d["items"][0]
         comps = {c.get("type"): c.get("status") for c in a.get("components") or []}
-        # 判定口径与 bootstrap 健康检查一致：本机进程在跑 且 Fleet 眼里 online 且 endpoint HEALTHY。
-        # 实机教训（12-13）：曾“以本机进程为准、不信 Fleet 的 offline”，结果 agent 实际失联时面板仍显示
-        # 「防护中」——此时 Endpoint 靠内存里的旧策略本地拦截，但事件上报与策略下发全断（EICAR 拦住了却没记录）。
-        # 进程在跑只是必要条件，不是充分条件。
+        # 判定口径（与 bootstrap 健康检查一致）：本机防护进程在跑 且 endpoint 组件 HEALTHY = 防护中。
+        # 实机结论（12-13，ES 数据证实）：本产品是单机自包含——Agent 与 Fleet Server 同进程，
+        # 自托管 checkin 不经过 Fleet HTTP API，所以 Fleet 的 status 常年期 offline、last_checkin 不刷新，
+        # 但 metadata 每分钟在写、EICAR 事件正常入 ES、策略正常应用。offline 是此架构的常态，不是故障。
+        # 历史：曾“以本机进程为准”（漏判组件），又曾“必须 fleet online”（永远误报未联网）——两者都不对。
         rc_a, _, _ = _run(["systemctl", "is-active", "elastic-agent"], timeout=5)
         rc_e, _, _ = _run(["systemctl", "is-active", "ElasticEndpoint"], timeout=5)
         proc_a, proc_e = rc_a == 0, rc_e == 0
-        fleet_online = a.get("status") == "online"
-        if proc_a and proc_e and fleet_online:
-            live = "online"          # 防护真正生效：本地拦截 + 事件上报 + 策略下发 全通
+        endpoint_healthy = comps.get("endpoint") == "HEALTHY"
+        if proc_e and endpoint_healthy:
+            live = "online"          # 防护真正生效：本地拦截 + 事件上报 + 策略应用 全通（ES 数据验证）
         elif proc_e:
-            live = "degraded"        # 进程在跑但与 Fleet 失联：仅本地拦截（旧策略），事件/策略不通
+            live = "degraded"        # 进程在跑但组件未 HEALTHY（启动中/策略未应用）
         else:
             live = "offline"
         out["agent"] = {"id": a.get("id", ""), "status": live,
@@ -1013,8 +1014,8 @@ def _v11_status():
                         "version": (a.get("local_metadata") or {}).get("elastic", {}).get("agent", {}).get("version", ""),
                         "last_checkin": a.get("last_checkin", ""), "components": comps,
                         "processes": {"agent": proc_a, "endpoint": proc_e}}
-        # 防护生效 = 进程在跑 + Fleet online + endpoint 组件 HEALTHY（与 bootstrap 口径一致）
-        out["protection_on"] = proc_e and fleet_online and comps.get("endpoint") == "HEALTHY"
+        # 防护生效 = 进程在跑 + endpoint 组件 HEALTHY（与 bootstrap 口径一致）
+        out["protection_on"] = proc_e and endpoint_healthy
     code, d, err = stack.api("GET", stack.ES_URL + "/" + ALERT_INDEX + "/_count", timeout=6)
     if code == 200 and d:
         out["threats"]["total"] = d.get("count", 0)
