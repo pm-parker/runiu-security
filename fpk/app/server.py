@@ -31,7 +31,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
-APP_VERSION = "1.1.12"
+APP_VERSION = "1.1.13"
 
 SOCKET_PATH = os.environ.get("DEFEND_SOCKET", "/tmp/elastic-defend.sock")
 GATEWAY_PREFIX = os.environ.get("DEFEND_PREFIX", "/app/elastic-defend").rstrip("/")
@@ -621,10 +621,15 @@ class Handler(BaseHTTPRequestHandler):
             self._json(_v11_bootstrap())
         elif p.endswith("/api/diag/agents"):
             # 诊断：Fleet 视角的 Agent 组件与 unit 消息（不含凭据）
-            code, d, err = stack.api("GET", stack.KB_URL + "/api/fleet/agents?perPage=5", timeout=10)
+            code, d, err = stack.api("GET", stack.KB_URL + "/api/fleet/agents?perPage=20", timeout=10)
             items = []
             for a in (d or {}).get("items") or []:
-                items.append({"status": a.get("status"), "last_checkin_message": a.get("last_checkin_message"),
+                items.append({"id": a.get("id"), "status": a.get("status"),
+                              "last_checkin": a.get("last_checkin"),
+                              "last_checkin_message": a.get("last_checkin_message"),
+                              "policy_id": a.get("policy_id"),
+                              "active": a.get("active"),
+                              "local_metadata_host": (a.get("local_metadata") or {}).get("host", {}).get("name"),
                               "components": [{"type": c.get("type"), "status": c.get("status"),
                                               "message": c.get("message"),
                                               "units": [{"id": u.get("id"), "status": u.get("status"),
@@ -638,11 +643,16 @@ class Handler(BaseHTTPRequestHandler):
             lines = int(q.get("lines", ["40"])[0])
             out, path = [], ""
             import glob
+            # 只看 error/warn 级别（心跳 info 太多会被海没）；保留整行，字段往往在行尾
+            only_err = q.get("level", [""])[0] == "error"
             for path in sorted(glob.glob("/opt/Elastic/Agent/data/elastic-agent-*/logs/elastic-agent-*.ndjson"),
                                key=os.path.getmtime)[-1:]:
                 try:
                     with open(path, errors="replace") as fh:
-                        out = [l.rstrip()[:300] for l in fh.readlines()[-lines:]]
+                        raw = fh.readlines()[-lines * 6:]
+                    if only_err:
+                        raw = [l for l in raw if '"log.level":"error"' in l or '"log.level":"warn"' in l]
+                    out = [l.rstrip()[:900] for l in raw[-lines:]]
                 except OSError as e:
                     out = ["read error: %s" % e]
             self._json({"file": path, "lines": out})
