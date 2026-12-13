@@ -75,10 +75,10 @@ try:
     print("" if v is None else (json.dumps(v) if isinstance(v,(dict,list)) else v))
 except json.JSONDecodeError:
     print("")            # 非 JSON 响应（服务未就绪）才是「空」，属于正常重试范围
-except SyntaxError as e:
-    # 表达式本身写错：绝不静默。否则代码 bug 会被伪装成「数据没到」，极难排查（实机踩过）。
-    print("JGET_SYNTAX_ERROR: %s | expr=%r" % (e, sys.argv[2]), file=sys.stderr)
-    print("")' "$1" "$2"
+except Exception as e:
+    # 表达式错误或数据结构与预期不符：绝不静默。否则代码 bug 会被伪装成「数据没到」，极难排查。
+    # 输出到 stdout 前缀化的一行，这样调用方 $(...) 能拿到它，而不是被 ctl 丢弃的 stderr。
+    print("JGET_ERROR: %s: %s | expr=%r" % (type(e).__name__, e, sys.argv[2][:120]))' "$1" "$2"
 }
 
 # jgetlint — 校验脚本里所有 jget 表达式语法（开发期自检；bash -n 查不出 python 表达式错误）

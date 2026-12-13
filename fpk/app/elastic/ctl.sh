@@ -14,7 +14,8 @@ source "$HERE/lib.sh"
 run_bootstrap() {
   mkdir -p "$ED_LOG" "$ED_STATE"
   # 避免并发：flock 保证同时只有一个 bootstrap
-  nohup flock -n "$ED_STATE/bootstrap.lock" bash "$HERE/bootstrap.sh" >/dev/null 2>&1 &
+  # stderr 不能丢：jget/python 的报错走 stderr，丢了就永远只能看到「空结果」（实机踩过 6 分钟空转）
+  nohup flock -n "$ED_STATE/bootstrap.lock" bash "$HERE/bootstrap.sh" >>"$ED_LOG/bootstrap-stderr.log" 2>&1 &
   log "[ctl] bootstrap launched pid=$!"
 }
 
