@@ -48,11 +48,13 @@ async function loadStatus() {
   $('verdict').textContent = ok ? '本地防护已就绪' : '运行环境异常';
   $('verdict').className = 'verdict ' + (ok ? 'safe' : 'risk');
   $('verdictSub').textContent = ok
-    ? '非 root 运行 · 零端口 · ClamAV ' + (st.av && st.av.running ? Number(st.rules.clamav_sigs || 0).toLocaleString() + ' 条签名已加载' : '按需启动') + ' + ' + st.rules.heuristic + ' 条启发式'
+    ? '非 root 运行 · 零端口 · ' + enginesShort(st) + ' + ' + st.rules.heuristic + ' 条启发式'
     : '检测到 root 运行或异常监听，请重新安装';
   renderBoundary(st);
   renderProtect(st);
   renderVirus();
+  renderYara();
+  renderEngines();
   const jobs = (await api('/api/schedule') || {}).jobs || [];
   const sub = $('schedSub');
   clear(sub);
@@ -330,6 +332,73 @@ function renderVirus() {
   });
 }
 
+let yaraTimer = null;
+
+function enginesShort(st) {
+  // 首页一句话：哪些引擎开着、各自状态
+  const parts = [];
+  const avOn = st.av && st.av.enabled !== false;
+  const yrOn = st.yara && st.yara.enabled !== false;
+  if (avOn) parts.push('ClamAV ' + (st.av && st.av.db_ready ? Number(st.rules.clamav_sigs || 0).toLocaleString() + ' 条签名' : '库未就绪'));
+  if (yrOn) parts.push('YARA-X ' + (st.yara && st.yara.db_ready ? Number((st.yara.db && st.yara.db.rules) || 0).toLocaleString() + ' 条规则' : '规则未就绪'));
+  if (!parts.length) parts.push('两个引擎均已关闭');
+  return parts.join(' + ');
+}
+
+function renderYara() {
+  return api('/api/yara/status').then((y) => {
+    if (!y) return;
+    const ready = !!y.db_ready;
+    const db = y.db || {};
+    $('yaraEngineState').textContent = !y.enabled ? '已关闭' : y.unavailable_reason ? '不可用' : ready ? '就绪' : '规则未下载';
+    setPill($('yaraDbPill'), !y.enabled ? '已关闭' : ready ? '规则已加载' : (y.available ? '待更新' : '未安装'), ready && y.enabled ? 'ok' : (y.available && y.enabled ? 'warn' : 'err'));
+    $('yaraDbVer').textContent = 'yara-forge 规则集 ' + (db.version || '—') + ' · YARA-X ' + (y.version || '');
+    $('yaraDbSub').textContent = ready
+      ? '编译于 ' + fmtTime((db.created || 0) * 1000) + ' · 本地 ' + (db.size_mb || 0) + ' MB · ' + (db.source || '')
+      : (y.available ? '规则尚未下载。首次安装会在服务启动 2 分钟后自动拉取，也可点「立即更新规则」' : '应用包内缺少 YARA-X 引擎（yr）');
+    $('yaraRules').textContent = db.rules ? Number(db.rules).toLocaleString() : '—';
+    const u = y.update || {};
+    $('yaraUpdateBtn').disabled = !!u.running || !y.enabled;
+    const updRunning = !!u.running;
+    $('yaraProg').style.display = updRunning ? '' : 'none';
+    if (updRunning) {
+      const last = (u.log || []).slice(-1)[0];
+      $('yaraProgLabel').textContent = /编译/.test(last || '') ? '正在本地编译规则（yr compile）…' : '正在从 github.com 下载 yara-forge 规则包…';
+      $('yaraProgMeta').textContent = (u.log || []).slice(-3).join(' · ');
+      if (!yaraTimer) yaraTimer = setInterval(() => renderYara(), 2000);
+    } else if (yaraTimer) {
+      clearInterval(yaraTimer); yaraTimer = null;
+      if (u.last_ok === false && u.error) toast('YARA 规则更新失败：' + u.error, 'err');
+      else if (u.finished && Date.now() / 1000 - u.finished < 5) { toast('YARA 规则已更新'); loadStatus(); }
+    }
+    const cfg = y.settings || {};
+    $('yaraAutoToggle').checked = !!cfg.auto;
+    if (cfg.time && $('yaraUpdateTime').value !== cfg.time) $('yaraUpdateTime').value = cfg.time;
+    return y;
+  });
+}
+
+function renderEngines() {
+  return api('/api/engines').then((e) => {
+    if (!e) return;
+    const av = e.clamav || {}, yr = e.yara || {};
+    // 概览行
+    const on = [av.enabled && 'ClamAV', yr.enabled && 'YARA-X'].filter(Boolean);
+    $('enginesSummary').textContent = on.length ? on.join(' + ') + ' 已开启' : '全部关闭';
+    // ClamAV
+    $('engAvToggle').checked = !!av.enabled;
+    setPill($('engAvPill'), !av.enabled ? '已关闭' : !av.available ? '未安装' : av.running ? '运行中' : av.db_ready ? '待命' : '库未就绪', !av.enabled ? '' : av.running || (av.available && av.db_ready) ? 'ok' : av.available ? 'warn' : 'err');
+    $('engAvDb').textContent = av.available ? '库版本 main.' + ((av.db || {}).main || '—') + ' / daily.' + ((av.db || {}).daily || '—') + (av.running ? ' · 内存 ' + (av.memory_mb || 0) + ' MB' : '') : (av.unavailable_reason || '未安装');
+    $('engAvToggle').disabled = !av.available;
+    // YARA
+    $('engYaraToggle').checked = !!yr.enabled;
+    setPill($('engYaraPill'), !yr.enabled ? '已关闭' : !yr.available ? '未安装' : yr.db_ready ? '就绪' : '规则未下载', !yr.enabled ? '' : yr.available && yr.db_ready ? 'ok' : yr.available ? 'warn' : 'err');
+    $('engYaraDb').textContent = yr.available ? '规则版本 ' + ((yr.db || {}).version || '—') + ' · ' + Number((yr.db || {}).rules || 0).toLocaleString() + ' 条' : (yr.unavailable_reason || '未安装');
+    $('engYaraToggle').disabled = !yr.available;
+    return e;
+  });
+}
+
 function renderAvLog() {
   const box = $('avLog');
   if (!box) return;
@@ -339,8 +408,10 @@ function renderAvLog() {
   return api('/api/history?limit=200').then((h) => {
     (h && h.items || []).forEach((it) => {
       if (it.kind === 'av_update') rows.push({ ts: it.ts, text: (it.source === 'schedule' ? '自动更新' : '手动更新') + '成功' + (it.changed ? '，更新了 ' + it.changed + ' 个病毒库文件' : '，病毒库已是最新') });
-      if (it.kind === 'av_update_failed') rows.push({ ts: it.ts, text: '更新失败：' + it.error });
-      if (it.kind === 'av_idle_stop') rows.push({ ts: it.ts, text: '引擎空闲退出，释放内存' });
+      if (it.kind === 'av_update_failed') rows.push({ ts: it.ts, text: 'ClamAV 更新失败：' + it.error });
+      if (it.kind === 'av_idle_stop') rows.push({ ts: it.ts, text: 'ClamAV 引擎空闲退出，释放内存' });
+      if (it.kind === 'yara_update') rows.push({ ts: it.ts, text: 'YARA 规则' + (it.source === 'schedule' ? '自动更新' : it.source === 'bootstrap' ? '首次拉取' : '手动更新') + '成功 → ' + it.version + '（' + Number(it.rules || 0).toLocaleString() + ' 条，' + Number(it.secs || 0) + 's）' });
+      if (it.kind === 'yara_update_failed') rows.push({ ts: it.ts, text: 'YARA 规则更新失败：' + it.error });
     });
     if (!rows.length) { box.appendChild(el('div', 'empty', '暂无更新记录')); return; }
     rows.sort((x, y) => y.ts - x.ts);
@@ -437,17 +508,42 @@ $('avCtlBtn').addEventListener('click', async () => {
 $('avAutoToggle').addEventListener('change', (e) => post('/api/settings', { av_auto_update: e.target.checked }));
 $('avUpdateTime').addEventListener('change', (e) => post('/api/settings', { av_update_time: e.target.value }));
 $('avIdleStop').addEventListener('change', (e) => post('/api/settings', { av_idle_stop_min: Number(e.target.value) }));
-// 更新时间下拉：00:00–23:30 每 30 分钟
-(function fillAvTime() {
-  const sel = $('avUpdateTime');
-  for (let h = 0; h < 24; h++) {
-    for (const m of ['00', '30']) {
-      const v = String(h).padStart(2, '0') + ':' + m;
-      const o = el('option', '', v);
-      o.value = v;
-      sel.appendChild(o);
+$('yaraUpdateBtn').addEventListener('click', async () => {
+  $('yaraUpdateBtn').disabled = true;
+  $('yaraProg').style.display = '';
+  $('yaraProgLabel').textContent = '正在连接 github.com/YARAHQ/yara-forge…';
+  $('yaraProgMeta').textContent = '';
+  const r = await post('/api/yara/update', {});
+  toast(r && r.ok ? 'YARA 规则已更新到 ' + ((r.yara && r.yara.db && r.yara.db.version) || '') : (r && r.message) || '更新失败', r && r.ok ? undefined : 'err');
+  renderYara();
+  renderAvLog();
+  loadStatus();
+});
+$('yaraAutoToggle').addEventListener('change', (e) => post('/api/settings', { yara_auto_update: e.target.checked }));
+$('yaraUpdateTime').addEventListener('change', (e) => post('/api/settings', { yara_update_time: e.target.value }));
+// 引擎独立开关
+$('engAvToggle').addEventListener('change', async (e) => {
+  const r = await post('/api/settings', { engine_av: e.target.checked });
+  toast(e.target.checked ? 'ClamAV 引擎已开启' : 'ClamAV 引擎已关闭并释放内存', r && r.ok ? undefined : 'err');
+  loadStatus();
+});
+$('engYaraToggle').addEventListener('change', async (e) => {
+  const r = await post('/api/settings', { engine_yara: e.target.checked });
+  toast(e.target.checked ? 'YARA-X 引擎已开启' : 'YARA-X 引擎已关闭', r && r.ok ? undefined : 'err');
+  loadStatus();
+});
+// 更新时间下拉：00:00–23:30 每 30 分钟（ClamAV / YARA 各一个）
+(function fillTimeSelects() {
+  [$('avUpdateTime'), $('yaraUpdateTime')].forEach((sel) => {
+    for (let h = 0; h < 24; h++) {
+      for (const m of ['00', '30']) {
+        const v = String(h).padStart(2, '0') + ':' + m;
+        const o = el('option', '', v);
+        o.value = v;
+        sel.appendChild(o);
+      }
     }
-  }
+  });
 })();
 $('ruleImport').addEventListener('click', async () => {
   const r = await post('/api/rules/import', { text: $('ruleText').value });

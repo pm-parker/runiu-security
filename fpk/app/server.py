@@ -26,6 +26,7 @@ import fnos_api  # noqa: E402
 import guard  # noqa: E402
 import scheduler  # noqa: E402
 import clamd  # noqa: E402
+import engine_yara  # noqa: E402
 
 APP_DEST = os.environ.get("TRIM_APPDEST", os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.environ.get("TRIM_PKGVAR") or os.path.join(APP_DEST, "var")
@@ -61,6 +62,11 @@ WATCH_PID = os.path.join(DATA_DIR, "watcher.pid")
 
 SCAN_MODES = ("quick", "full", "custom")
 DEFAULTS = {
+    # 双引擎独立开关（用户要求：能在设置里分别开关）。关掉的引擎不 fork、不下载、不占内存
+    "engine_av": True,                  # ClamAV：签名库（3.6M+ 签名，压缩包内部，成熟稳定）
+    "engine_yara": True,                # YARA-X：行为/家族规则（yara-forge，不依赖样本哈希）
+    "yara_auto_update": True,           # YARA 规则每日自动更新（仅访问 github.com/YARAHQ）
+    "yara_update_time": "03:45",
     "realtime_protect": True,
     "max_read_bps": 50 * 1024 * 1024,     # 50 MiB/s：默认限速，不抢 NAS IO
     "max_file_size": 256 * 1024 * 1024,   # 单文件上限
@@ -106,7 +112,7 @@ def settings():
 def save_settings(patch):
     with _lock:
         cur = settings()
-        for k in ("realtime_protect", "watch_enabled"):
+        for k in ("realtime_protect", "watch_enabled", "engine_av", "engine_yara", "av_auto_update", "yara_auto_update"):
             if k in patch:
                 cur[k] = bool(patch[k])
         for k in ("max_read_bps", "max_file_size", "quick_depth", "av_idle_stop_min"):
@@ -115,6 +121,10 @@ def save_settings(patch):
                     cur[k] = max(0, int(patch[k]))
                 except (TypeError, ValueError):
                     pass
+        for k in ("av_update_time", "yara_update_time"):
+            v = patch.get(k)
+            if v and isinstance(v, str) and len(v) == 5 and v[2] == ":" and v[:2].isdigit() and v[3:].isdigit() and int(v[:2]) < 24 and int(v[3:]) < 60:
+                cur[k] = v
         _save_json(SETTINGS_FILE, cur)
     if "watch_enabled" in patch:
         sync_watcher()
@@ -204,7 +214,8 @@ def path_allowed(path, uid, roots_cache):
 
 
 def _opts_for(mode, s):
-    o = {"max_read_bps": s.get("max_read_bps", 0), "max_file_size": s.get("max_file_size", 0)}
+    o = {"max_read_bps": s.get("max_read_bps", 0), "max_file_size": s.get("max_file_size", 0),
+         "use_av": bool(s.get("engine_av", True)), "use_yara": bool(s.get("engine_yara", True))}
     if mode == "quick":
         o["max_depth"] = int(s.get("quick_depth", 6))
     return o
@@ -242,6 +253,8 @@ def start_scan(mode, paths=None, uid=None, source="manual"):
             roots = _quick_roots()
         if not roots:
             return False, "没有可扫描的目录（未授权或存储卷未挂载）", None
+        if not s.get("engine_av", True) and not s.get("engine_yara", True):
+            return False, "两个引擎都已关闭，请在「设置」里至少开启一个", None
         _findings = []
         _last = {"mode": mode, "source": source, "started": int(time.time()), "state": "running"}
         _ctl = _engine.start(roots, _opts_for(mode, s), on_progress=_on_progress, on_finding=_on_finding)
@@ -354,9 +367,13 @@ def watcher_status():
 
 
 def drain_watch_queue():
-    """消费 watcher 写入的事件行，对新文件做即时扫描（哈希黑名单 + 启发式）。返回处理条数。"""
+    """消费 watcher 写入的事件行，对新文件做即时扫描（ClamAV + 启发式 + 黑名单 + YARA）。返回处理条数。"""
     if not os.path.exists(WATCH_QUEUE):
         return 0
+    s = settings()
+    _NullCtl.opts = _watch_opts(s)
+    if s.get("engine_yara", True):
+        _engine.ensure_yara()   # 刷新 yara_unavailable（规则刚更新完时要重新变成就绪）
     try:
         with open(WATCH_QUEUE, "r", encoding="utf-8") as f:
             lines = f.readlines()
@@ -381,17 +398,45 @@ def drain_watch_queue():
             st = os.lstat(p)
         except OSError:
             continue
-        hit = _engine._inspect(p, st, None, {"max_read_bps": 0}, _NullCtl())
+        hit = _engine._inspect(p, st, None, _watch_opts(s), _NullCtl())
         n += 1
         if hit:
             hit["source"] = "realtime"
             _findings.insert(0, hit)
             _append_history({"kind": "finding", "mode": "realtime", **hit})
+    # 实时场景把攒下的 YARA 批次立刻冲掉（不等 512），否则要等下次事件
+    if _engine._yara_pending:
+        hits, err = engine_yara.scan_batch([q for q, _ in _engine._yara_pending])
+        _engine._yara_pending = []
+        if not err:
+            for path, rules in hits.items():
+                rules.sort(key=lambda r: ({"high": 0, "medium": 1, "low": 2}[r["sev"]], r["rule"]))
+                top = rules[0]
+                try:
+                    st = os.stat(path)
+                except OSError:
+                    continue
+                hit = _engine._finding(path, st, "", "yara:" + top["rule"], "YARA-X 检出：" + top["rule"] + (" — " + top["desc"][:120] if top["desc"] else ""), top["sev"])
+                hit["engine"], hit["source"] = "yara", "realtime"
+                _findings.insert(0, hit)
+                _append_history({"kind": "finding", "mode": "realtime", **hit})
     return n
 
 
+def _watch_opts(s):
+    """落地监控用的扫描 opts：不限速（单文件）、尊重引擎开关。YARA 只开给 ≥ 这个尺寸的文件没意义，
+    所以统一交给引擎层按 MAX_FILE 过滤；ClamAV 关掉时只用启发式 + 黑名单 + YARA。"""
+    return {"max_read_bps": 0, "use_av": bool(s.get("engine_av", True)), "use_yara": bool(s.get("engine_yara", True))}
+
+
 class _NullCtl:
-    """给 _inspect 用的空控制对象：永不暂停/取消。"""
+    """给 _inspect 用的最小控制对象：永不暂停/取消；计数器由 _inspect 累加但不读。"""
+
+    opts = {}
+    av_checked = 0
+    av_errors = 0
+    files_scanned = 0
+    current = ""
 
     def check(self):
         pass
@@ -437,6 +482,47 @@ def av_status():
     return st
 
 
+_yara_update_lock = threading.Lock()
+
+
+def yara_status():
+    st = engine_yara.status()
+    st["unavailable_reason"] = _engine.yara_unavailable
+    s = settings()
+    st["enabled"] = bool(s.get("engine_yara", True))
+    st["settings"] = {"auto": bool(s.get("yara_auto_update", True)), "time": s.get("yara_update_time", "03:45")}
+    return st
+
+
+def yara_update(source="manual"):
+    """同步触发 yara-forge 规则更新（下载 + yr compile）。与 av_update 不同，这里在调用线程里跑完，
+    前端用轮询 yara_status().update.running 看进度。返回 (ok, info)。"""
+    if not engine_yara.available():
+        return False, {"error": "YARA-X 引擎未安装（应用包内缺少 yr）"}
+    if not engine_yara.db_ready() and source == "auto":
+        pass  # 首次自动拉库允许
+    ok, info = engine_yara.update()
+    if ok:
+        _append_history({"kind": "yara_update", "source": source, **info})
+    else:
+        _append_history({"kind": "yara_update_failed", "source": source, "error": info.get("error", "")})
+    return ok, info
+
+
+def engines_status():
+    """设置页/概览用：两个引擎各自的可用性、库版本、开关状态，一眼看清。"""
+    s = settings()
+    av = av_status()
+    yr = yara_status()
+    return {
+        "clamav": {"enabled": bool(s.get("engine_av", True)), "available": av.get("available"), "running": av.get("running"),
+                   "db_ready": av.get("db_ready"), "db": av.get("db"), "memory_mb": av.get("memory_mb", 0),
+                   "unavailable_reason": av.get("unavailable_reason", "")},
+        "yara": {"enabled": bool(s.get("engine_yara", True)), "available": yr.get("available"), "db_ready": yr.get("db_ready"),
+                 "db": yr.get("db"), "memory_mb": 0, "unavailable_reason": yr.get("unavailable_reason", "")},
+    }
+
+
 def av_update(source="manual"):
     """异步触发 freshclam。返回 (ok, msg)。同步去重：已有更新在跑则拒绝。"""
     with _av_lock:
@@ -467,8 +553,12 @@ def av_update(source="manual"):
     return True, "已开始更新"
 
 
+_yara_last_day = [None]      # 与 ClamAV 分开记，避免同一分钟只触发一个
+_yara_bootstrapped = [False]
+
+
 def _av_housekeeping():
-    """后台循环：每日定时更新病毒库；clamd 空闲自动退出释放内存。"""
+    """后台循环：每日定时更新两套库；clamd 空闲自动退出释放内存；YARA 首次启动自动拉库。"""
     last_day = None
     while True:
         time.sleep(30)
@@ -476,16 +566,26 @@ def _av_housekeeping():
             s = settings()
             now = time.localtime()
             hhmm = time.strftime("%H:%M", now)
-            if s.get("av_auto_update", True) and hhmm == s.get("av_update_time", "03:30") and last_day != now.tm_yday:
+            # ClamAV 病毒库
+            if s.get("av_auto_update", True) and s.get("engine_av", True) and hhmm == s.get("av_update_time", "03:30") and last_day != now.tm_yday:
                 last_day = now.tm_yday
                 av_update(source="schedule")
+            # YARA 规则：首次启动（库为空）在服务起来 2 分钟后自动拉一次，之后按点定时
+            if s.get("engine_yara", True) and engine_yara.available():
+                if not _yara_bootstrapped[0]:
+                    _yara_bootstrapped[0] = True
+                    if not engine_yara.db_ready():
+                        threading.Timer(120, yara_update, kwargs={"source": "bootstrap"}).start()
+                if s.get("yara_auto_update", True) and hhmm == s.get("yara_update_time", "03:45") and _yara_last_day[0] != now.tm_yday:
+                    _yara_last_day[0] = now.tm_yday
+                    yara_update(source="schedule")
             idle = int(s.get("av_idle_stop_min", 30))
             if idle > 0 and clamd.ping() and not (_ctl and not _ctl.done) and not _av_update_state["running"]:
                 if time.monotonic() - _av_last_used[0] > idle * 60:
                     clamd.stop()
                     _append_history({"kind": "av_idle_stop"})
         except Exception:
-            pass
+            traceback.print_exc()
 
 
 def touch_av():
@@ -509,13 +609,15 @@ def status(uid=None):
         "realtime_protect": bool(s.get("realtime_protect", True)),
         "watch": watcher_status(),
         "settings": s,
-        "rules": {"heuristic": len(engine.HEURISTICS), "hash_blocklist": _engine.rules.count(), "clamav": True, "clamav_sigs": (clamd.db_version() or {}).get("sigs", 0)},
-        "av": {"engine": "clamav", "available": clamd.available(), "running": clamd.ping(), "db_ready": clamd.db_ready(), "unavailable_reason": _engine.av_unavailable},
+        "rules": {"heuristic": len(engine.HEURISTICS), "hash_blocklist": _engine.rules.count(), "clamav": True, "clamav_sigs": (clamd.db_version() or {}).get("sigs", 0),
+                  "yara": True, "yara_rules": (engine_yara.db_version() or {}).get("rules", 0)},
+        "av": {"engine": "clamav", "enabled": bool(s.get("engine_av", True)), "available": clamd.available(), "running": clamd.ping(), "db_ready": clamd.db_ready(), "unavailable_reason": _engine.av_unavailable},
+        "yara": {"engine": "yara-x", "enabled": bool(s.get("engine_yara", True)), "available": engine_yara.available(), "db_ready": engine_yara.db_ready(), "db": engine_yara.db_version(), "unavailable_reason": _engine.yara_unavailable},
         "capabilities": {
             "local_scan": True, "realtime_file_watch": True, "schedule": True, "signature_db_update": True,
             "behavior_block": False, "ransomware_runtime_block": False, "network_protection": False, "cloud_intel": False,
         },
-        "network": {"listen_tcp": False, "outbound": False, "outbound_except": ["database.clamav.net (仅病毒库更新时)"], "firewall_rules": False, "ebpf": False},
+        "network": {"listen_tcp": False, "outbound": False, "outbound_except": ["database.clamav.net（仅 ClamAV 库更新时）", "github.com / api.github.com（仅 YARA 规则更新时）"], "firewall_rules": False, "ebpf": False},
     }
 
 
@@ -610,6 +712,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"watcher": watcher_status(), "queue_drained": drain_watch_queue()})
             if path == "/api/av/status":
                 return self._json(av_status())
+            if path == "/api/yara/status":
+                return self._json(yara_status())
+            if path == "/api/engines":
+                return self._json(engines_status())
             return self._json({"error": "unknown"}, HTTPStatus.NOT_FOUND)
         except Exception as e:
             traceback.print_exc()
@@ -637,7 +743,11 @@ class Handler(BaseHTTPRequestHandler):
                 ok, msg = scan_control(act)
                 return self._json({"ok": ok, "message": msg}, HTTPStatus.OK if ok else HTTPStatus.CONFLICT)
             if path == "/api/settings":
-                return self._json({"ok": True, "settings": save_settings(body or {})})
+                saved = save_settings(body or {})
+                # 引擎开关变化 → 立即同步（关 ClamAV 就停掉 clamd 释放内存）
+                if "engine_av" in (body or {}) and not saved.get("engine_av", True):
+                    clamd.stop()
+                return self._json({"ok": True, "settings": saved, "engines": engines_status()})
             if path == "/api/rules/import":
                 text = body.get("text") or ""
                 n = _engine.rules.import_list(text)
@@ -654,6 +764,11 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/av/update":
                 ok, msg = av_update(source="manual")
                 return self._json({"ok": ok, "message": msg, "av": av_status()}, HTTPStatus.OK if ok else HTTPStatus.CONFLICT)
+            if path == "/api/yara/update":
+                if not settings().get("engine_yara", True):
+                    return self._json({"ok": False, "message": "YARA-X 引擎已关闭，请先在「设置」里开启", "yara": yara_status()}, HTTPStatus.CONFLICT)
+                ok, info = yara_update(source="manual")
+                return self._json({"ok": ok, "message": info.get("error") or "规则已更新到 %s（%d 条）" % (info.get("version", "?"), info.get("rules", 0)), "yara": yara_status()}, HTTPStatus.OK if ok else HTTPStatus.CONFLICT)
             if path == "/api/av/control":
                 act = body.get("action") or ""
                 if act == "start":

@@ -14,7 +14,7 @@ OUT="$FPK/$NAME-$VER.fpk"
 build() {
   cd "$FPK"
   bash -n cmd/main cmd/*_init cmd/*_callback
-  python3 -m py_compile app/server.py app/engine.py app/clamd.py app/watcher.py app/scheduler.py app/fnos_api.py app/guard.py
+  python3 -m py_compile app/server.py app/engine.py app/engine_yara.py app/clamd.py app/watcher.py app/scheduler.py app/fnos_api.py app/guard.py
   node --check app/ui/app.js
   # 版本号随包：server /api/health 读 app/VERSION（飞牛不把 manifest 装进应用目录）
   printf '%s\n' "$VER" > app/VERSION

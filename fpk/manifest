@@ -1,7 +1,7 @@
 appname               = elastic-defend
-version               = 3.1.1
+version               = 3.2.0
 display_name          = 飞牛安全中心
-desc                  = 飞牛安全中心：本地文件安全扫描与落地监控。支持快速/全盘/指定目录/定时四种扫描，只监控飞牛授权目录，非 root 运行、不开放端口、不联网、不改系统配置
+desc                  = 飞牛安全中心：本地文件安全扫描与落地监控。ClamAV 病毒库 + YARA-X 行为规则双引擎，支持快速/全盘/指定目录/定时四种扫描，只监控飞牛授权目录，非 root 运行、不开放端口、不改系统配置
 maintainer            = pm-parker
 maintainer_url        = https://github.com/pm-parker/elastic-defend
 source                = thirdparty
@@ -10,4 +10,4 @@ os_min_version        = 1.1.0
 desktop_uidir         = ui
 desktop_applaunchname = elastic-defend.main
 ctl_stop              = true
-changelog             = V3.1.1: 修复飞牛开放 API convertPath 返回 list 时的崩溃（/api/folders 500）；验证授权目录链路、EICAR 检出、病毒库更新、空闲内存回收
+changelog             = V3.2.0: 新增 YARA-X 行为规则引擎（VirusTotal 开源，静态链接零依赖），与 ClamAV 病毒库引擎双引擎并行，可在「防护」页独立开关；支持规则集在线更新与定时自动更新；UI 新增引擎卡片/状态胶囊/规则版本显示；修复 post() 未定义导致所有设置按钮失效

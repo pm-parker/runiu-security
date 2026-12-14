@@ -50,7 +50,7 @@
     font-size: 13.5px; line-height: 1.5; -webkit-font-smoothing: antialiased;
     transition: background .3s var(--ease), color .3s var(--ease);
   }
-  .wrap { max-width: 1080px; margin: 0 auto; padding: 18px 20px 60px; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 18px 20px 88px; }
 
   /* ---------- icon system (自绘 stroke SVG) ---------- */
   .ico { width: 1em; height: 1em; vertical-align: -0.14em; fill: none;
@@ -405,6 +405,12 @@
       <path d="M12 2 L20 5.5 V11 C20 16.5 16.9 20.4 12 22 C7.1 20.4 4 16.5 4 11 V5.5 Z"/>
       <path d="M12 7.5 V12.5"/><path d="M12 16 V16.01"/>
     </symbol>
+    <!-- layers 双层叠加（多引擎） -->
+    <symbol id="i-layers" viewBox="0 0 24 24">
+      <path d="M12 3 L21 7.5 L12 12 L3 7.5 Z"/>
+      <path d="M3 12 L12 16.5 L21 12"/>
+      <path d="M3 16.5 L12 21 L21 16.5"/>
+    </symbol>
     <!-- alert-triangle 警告三角 -->
     <symbol id="i-alert" viewBox="0 0 24 24">
       <path d="M12 3 L22 20 H2 Z"/><path d="M12 9.5 V14"/><path d="M12 17 V17.01"/>
@@ -493,7 +499,7 @@
     </svg>
     <div class="brand">
       <h1>飞牛安全中心</h1>
-      <div class="sub">基于 Elastic Defend · 守护每一台飞牛 NAS</div>
+      <div class="sub">ClamAV + YARA-X 双引擎 · 非 root · 不联网 · 不碰防火墙</div>
     </div>
     <div class="spacer"></div>
     <span class="mode-chip" id="modeChip">检测中…</span>
@@ -544,6 +550,21 @@
 
   <!-- ============ 防护 ============ -->
   <div class="page" id="page-protect">
+    <div class="section-title"><svg class="ico"><use href="#i-layers"/></svg>检测引擎 <span class="count" id="enginesSummary">加载中</span></div>
+    <div class="panel" id="enginesPanel">
+      <div class="row"><div>
+        <div class="row-t">ClamAV 病毒库引擎 <span class="pill" id="engAvPill">—</span></div>
+        <div class="row-d" id="engAvDesc">签名库（400 万+ 特征），可查压缩包内部；需常驻进程，空闲 30 分钟自动退出</div>
+        <div class="row-d" id="engAvDb">库版本：—</div>
+      </div><label class="switch"><input type="checkbox" id="engAvToggle"><span></span></label></div>
+      <div class="row"><div>
+        <div class="row-t">YARA-X 行为规则引擎 <span class="pill" id="engYaraPill">—</span></div>
+        <div class="row-d" id="engYaraDesc">按家族/行为特征匹配，不依赖样本哈希，对新变种更敏感；无常驻进程，扫描时才启动</div>
+        <div class="row-d" id="engYaraDb">规则版本：—</div>
+      </div><label class="switch"><input type="checkbox" id="engYaraToggle"><span></span></label></div>
+      <div class="row-d" style="margin-top:6px;padding-top:8px;border-top:1px solid var(--line,#eee)">两个引擎可独立开关，至少开一个。关掉的引擎不运行、不下载、不占内存。</div>
+    </div>
+
     <div class="section-title"><svg class="ico"><use href="#i-shield"/></svg>落地监控 <span class="count" id="watchState">检测中</span></div>
     <div class="panel">
       <div class="row"><div><div class="row-t">文件落地即扫描</div><div class="row-d" id="watchDesc">只监控飞牛授权给本应用的目录；文件写入/移入时用内置规则即时检查</div></div><label class="switch"><input type="checkbox" id="watchToggle"><span></span></label></div>
@@ -587,7 +608,7 @@
 
   <!-- ============ 病毒库 ============ -->
   <div class="page" id="page-virus">
-    <div class="section-title"><svg class="ico"><use href="#i-db"/></svg>病毒库 <span class="count" id="avEngineState">检测中</span></div>
+    <div class="section-title"><svg class="ico"><use href="#i-db"/></svg>ClamAV 病毒库 <span class="count" id="avEngineState">检测中</span></div>
     <div class="panel">
       <div class="row"><div><div class="row-t" id="avDbVer">ClamAV 引擎</div><div class="row-d" id="avDbSub">正在读取本地病毒库版本…</div></div><span class="pill" id="avDbPill">—</span></div>
       <div class="row"><div><div class="row-t">本地签名数</div><div class="row-d" id="avSigsSub">—</div></div><div class="row-t" id="avSigs">—</div></div>
@@ -602,11 +623,27 @@
         <div class="prog-meta" id="avProgMeta"></div>
       </div>
     </div>
+    <div class="section-title"><svg class="ico"><use href="#i-layers"/></svg>YARA-X 规则库 <span class="count" id="yaraEngineState">检测中</span></div>
+    <div class="panel">
+      <div class="row"><div><div class="row-t" id="yaraDbVer">yara-forge 规则集</div><div class="row-d" id="yaraDbSub">正在读取本地规则版本…</div></div><span class="pill" id="yaraDbPill">—</span></div>
+      <div class="row"><div><div class="row-t">本地规则数</div><div class="row-d">聚合 Elastic / Trellix / ESET / FireEye / Sekoia 等 20+ 厂商公开规则，去重并验证</div></div><div class="row-t" id="yaraRules">—</div></div>
+      <div class="row"><div><div class="row-t">运行方式</div><div class="row-d">无常驻进程：扫描时按批启动，扫完即退；内存占用 ≈ 0</div></div><div class="row-t" id="yaraMem">0 MB</div></div>
+      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+        <button class="mini-btn primary" id="yaraUpdateBtn"><svg class="ico"><use href="#i-refresh"/></svg>立即更新规则</button>
+      </div>
+      <div class="scan-progress" id="yaraProg" style="display:none">
+        <div class="prog-head"><span id="yaraProgLabel">正在连接 github.com/YARAHQ/yara-forge…</span></div>
+        <div class="progress-track"><div class="progress-fill indeterminate" id="yaraProgFill"></div></div>
+        <div class="prog-meta" id="yaraProgMeta"></div>
+      </div>
+    </div>
     <div class="section-title"><svg class="ico"><use href="#i-clock"/></svg>自动更新</div>
     <div class="panel">
-      <div class="row"><div><div class="row-t">每日自动更新病毒库</div><div class="row-d">仅访问 ClamAV 官方源 database.clamav.net，不联网上传任何文件</div></div><label class="switch"><input type="checkbox" id="avAutoToggle"><span></span></label></div>
-      <div class="row"><div class="row-t">更新时间</div><select id="avUpdateTime"></select></div>
-      <div class="row"><div><div class="row-t">引擎空闲自动退出</div><div class="row-d">无扫描任务时释放内存</div></div>
+      <div class="row"><div><div class="row-t">每日自动更新 ClamAV 病毒库</div><div class="row-d">仅访问 ClamAV 官方源 database.clamav.net，不联网上传任何文件</div></div><label class="switch"><input type="checkbox" id="avAutoToggle"><span></span></label></div>
+      <div class="row"><div class="row-t">ClamAV 更新时间</div><select id="avUpdateTime"></select></div>
+      <div class="row"><div><div class="row-t">每日自动更新 YARA 规则</div><div class="row-d">仅访问 github.com 下载 yara-forge 发布包并本地编译；约 15 MB/次</div></div><label class="switch"><input type="checkbox" id="yaraAutoToggle"><span></span></label></div>
+      <div class="row"><div class="row-t">YARA 更新时间</div><select id="yaraUpdateTime"></select></div>
+      <div class="row"><div><div class="row-t">ClamAV 引擎空闲自动退出</div><div class="row-d">无扫描任务时释放内存</div></div>
         <select id="avIdleStop"><option value="10">10 分钟</option><option value="30">30 分钟（默认）</option><option value="120">2 小时</option><option value="0">不退出（常驻）</option></select></div>
     </div>
     <div class="section-title"><svg class="ico"><use href="#i-info"/></svg>最近更新记录</div>
@@ -679,6 +716,11 @@ async function api(path, opts) {
     }
     return data;
   } catch (e) { console.warn('[api]', path, e); return null; }
+}
+
+/* JSON POST 便捷封装：post(path, body) → 解析后的 JSON（失败返回 null，与 api() 一致） */
+function post(path, body) {
+  return api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
 }
 
 /* ---------- theme ---------- */
