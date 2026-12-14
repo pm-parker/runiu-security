@@ -714,13 +714,13 @@ class Handler(BaseHTTPRequestHandler):
         if not os.path.isfile(p):
             # SPA 兼底：桌面图标可能直接打开 /app/<name>/<applaunchname>（如 elastic-defend.main，带点但不是文件），
             # 只对真正的静态资源扩展名返回 404，其它无对应文件的路径回 index.html
-            _STATIC_EXT = (".js", ".css", ".svg", ".png", ".jpg", ".ico", ".woff", ".woff2", ".map", ".json")
+            _STATIC_EXT = (".js", ".mjs", ".css", ".svg", ".png", ".jpg", ".ico", ".woff", ".woff2", ".map", ".json", ".ttf")
             if rel.lower().endswith(_STATIC_EXT):
                 return self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
             p = os.path.join(UI_DIR, "index.html")
             if not os.path.isfile(p):
                 return self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
-        ctype = "text/html; charset=utf-8" if p.endswith(".html") else "application/javascript; charset=utf-8" if p.endswith(".js") else \
+        ctype = "text/html; charset=utf-8" if p.endswith(".html") else "application/javascript; charset=utf-8" if p.endswith((".js", ".mjs")) else \
             "image/svg+xml" if p.endswith(".svg") else "image/png" if p.endswith(".png") else "application/octet-stream"
         try:
             with open(p, "rb") as f:

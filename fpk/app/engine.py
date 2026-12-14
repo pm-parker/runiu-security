@@ -574,7 +574,9 @@ class Engine:
 
     def _finding(self, p, st, digest, rule, desc, sev):
         return {
-            "path": p, "name": os.path.basename(p), "size": st.st_size, "mtime": int(st.st_mtime),
+            # name=文件名（人类可读）；signature=检测签名（威胁名，如 Eicar-Test-Signature）
+            "path": p, "name": os.path.basename(p), "signature": rule if rule and not rule.startswith(("clamav", "yara:")) else (desc.split("：")[-1] if "：" in desc else rule),
+            "size": st.st_size, "mtime": int(st.st_mtime),
             "sha256": digest, "rule": rule, "desc": desc, "severity": sev, "ts": int(time.time()),
             "engine": self._engine_of(rule),
         }

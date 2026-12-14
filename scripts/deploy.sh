@@ -15,7 +15,11 @@ build() {
   cd "$FPK"
   bash -n cmd/main cmd/*_init cmd/*_callback
   python3 -m py_compile app/server.py app/engine.py app/engine_yara.py app/clamd.py app/watcher.py app/scheduler.py app/fnos_api.py app/guard.py
-  node --check app/ui/app.js
+  # UI 是 Vue 构建产物：源码在 ui-src/，先构建再检查产物存在
+  if [ -d "$ROOT/ui-src/src" ]; then
+    (cd "$ROOT/ui-src" && npm run build >/dev/null 2>&1) || { echo "ui-src build FAILED" >&2; exit 1; }
+  fi
+  [ -f app/ui/index.html ] && [ -d app/ui/assets ] || { echo "app/ui 缺 Vue 构建产物（先 cd ui-src && npm run build）" >&2; exit 1; }
   # 版本号随包：server /api/health 读 app/VERSION（飞牛不把 manifest 装进应用目录）
   printf '%s\n' "$VER" > app/VERSION
   rm -f "$OUT"
