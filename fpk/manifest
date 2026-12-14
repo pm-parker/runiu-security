@@ -1,5 +1,5 @@
 appname               = elastic-defend
-version               = 3.3.1
+version               = 3.3.2
 display_name          = 飞牛安全中心
 desc                  = 飞牛安全中心：本地文件安全扫描与落地监控。ClamAV 病毒库 + YARA-X 行为规则双引擎，支持快速/全盘/指定目录/定时四种扫描，只监控飞牛授权目录，非 root 运行、不开放端口、不改系统配置
 maintainer            = pm-parker
@@ -10,4 +10,4 @@ os_min_version        = 1.1.0
 desktop_uidir         = ui
 desktop_applaunchname = elastic-defend.main
 ctl_stop              = true
-changelog             = V3.3.1: 修复飞牛桌面图标打开报 {\"error\":\"not found\"}——网关不剥离 /app/elastic-defend 前缀，服务端现在自行剥离（与 UI 的 API 基址对齐），并对无扩展名路径回退到 index.html
+changelog             = V3.3.2: 规则/病毒库更新对 github CDN 的瞬态 TLS EOF 自动重试 3 次（2/4/8s）；V3.3.1: 修复飞牛网关 /app/ 前缀导致图标打开 404；V3.3.0: UI 重构（侧栏+扫描环+双主题）

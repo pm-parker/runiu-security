@@ -12,6 +12,8 @@ Aho-Corasick 预筛极快（11873 条规则扫 4634 文件 63MB 约 0.8s，瞬�
 - 不联网：只有用户点「更新规则」或定时更新时才下载 GitHub Release（可关）
 - 可关闭：settings.engine_yara=False 时本模块完全不参与（不 fork、不下载、不占盘）
 """
+import hashlib
+import http.client
 import json
 import os
 import re
@@ -223,10 +225,28 @@ def _env():
 
 # ---------------- 规则更新 ----------------
 
+def _http_open(req, timeout=30, retries=3):
+    """urlopen 带瞬态错误重试。NAS 出口对 github/CDN 的 TLS 偶发 EOF（_ssl.c:992 = 对端关闭）
+    或 ConnectionReset，属瞬态，重试 3 次（2s/4s/8s）即可；403/404 等 HTTP 错误不重试。"""
+    import http.client
+
+    def _once():
+        return urllib.request.urlopen(req, timeout=timeout)
+
+    for i in range(retries):
+        try:
+            return _once()
+        except urllib.error.HTTPError:
+            raise  # 明确的 HTTP 状态码，重试无意义
+        except (OSError, ValueError, http.client.IncompleteRead, http.client.RemoteDisconnected):
+            time.sleep(2 ** (i + 1))
+    return _once()  # 最后一次：失败就抛，不再吞
+
+
 def _download(url, dest, timeout=180, on_log=None):
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r, open(dest, "wb") as f:
+        with _http_open(req, timeout) as r, open(dest, "wb") as f:
             shutil.copyfileobj(r, f)
     except (OSError, ValueError) as e:
         raise RuntimeError("下载失败 %s：%s" % (url.rsplit("/", 1)[-1], e)) from e
@@ -248,13 +268,19 @@ def _latest_asset_url():
     url = "https://github.com/%s/releases/latest/download/%s" % (FORGE_REPO, FORGE_ASSET)
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     opener = urllib.request.build_opener(_NoRedirect)
-    try:
-        with opener.open(req, timeout=30) as r:
-            loc = r.headers.get("Location") or ""
-    except urllib.error.HTTPError as e:
-        loc = e.headers.get("Location") or "" if e.code in (301, 302, 303, 307, 308) else ""
-    except (OSError, ValueError) as e:
-        raise RuntimeError("查询 yara-forge 最新版本失败：%s" % e) from e
+    loc = ""
+    for i in range(4):  # 瞬态 TLS EOF / reset 重试 3 次（2s/4s/8s）
+        try:
+            with opener.open(req, timeout=30) as r:
+                loc = r.headers.get("Location") or ""
+            break
+        except urllib.error.HTTPError as e:
+            loc = (e.headers.get("Location") or "") if e.code in (301, 302, 303, 307, 308) else ""
+            break
+        except (OSError, ValueError, http.client.RemoteDisconnected) as e:
+            if i == 3:
+                raise RuntimeError("查询 yara-forge 最新版本失败：%s（已重试 %d 次）" % (e, i)) from e
+            time.sleep(2 ** (i + 1))
     m = re.search(r"/releases/download/([^/]+)/([^/?#]+)", loc)
     if not m:
         raise RuntimeError("yara-forge 重定向地址里没有 tag（%s）" % (loc or url)[:120])
