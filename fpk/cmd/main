@@ -82,8 +82,9 @@ stop_app() {
     pid="$(head -n 1 "$PID_FILE" | tr -d '[:space:]')"
     if [ -n "$pid" ] && check_process "$pid"; then
       kill "$pid" 2>/dev/null
+      # server 收 SIGTERM 后会自己停 clamd/watcher（最多等 10s）
       local count=0
-      while [ "$count" -lt 10 ] && check_process "$pid"; do
+      while [ "$count" -lt 33 ] && check_process "$pid"; do
         sleep 0.3
         count=$((count + 1))
       done
@@ -91,6 +92,15 @@ stop_app() {
     fi
     rm -f "$PID_FILE"
   fi
+  # 兜底：server 被 kill -9 或没来得及停，按同用户 + 同二进制路径清掉遗留 clamd（只杀得到自己的进程）
+  local cpid
+  for cpid in $(pgrep -u "$(id -u)" -f "${TRIM_APPDEST}/cav/clamd" 2>/dev/null); do
+    [ "$cpid" != "$$" ] && kill "$cpid" >/dev/null 2>&1
+  done
+  sleep 1
+  for cpid in $(pgrep -u "$(id -u)" -f "${TRIM_APPDEST}/cav/clamd" 2>/dev/null); do
+    [ "$cpid" != "$$" ] && kill -9 "$cpid" >/dev/null 2>&1
+  done
   rm -f "$SOCKET_PATH"
 }
 
