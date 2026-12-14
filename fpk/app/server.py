@@ -641,6 +641,25 @@ def status(uid=None):
 class Handler(BaseHTTPRequestHandler):
     server_version = "fnos-sec/3.0"
 
+    # 飞牛网关不剥离 /app/<name> 前缀（实测：magpie 的 socket 对 /app/magpie/ 命中、对 / 404），
+    # 所以这里自己剥。UI 的 API 基址同样按带前缀的页面目录计算，两边对齐。
+    _PREFIXES = tuple(
+        f"/app/{n}" for n in {
+            os.environ.get("TRIM_APPNAME") or "elastic-defend",
+            "elastic-defend",
+        }
+    )
+
+    @classmethod
+    def _norm_path(cls, raw: str) -> str:
+        p = urlparse(raw).path or "/"
+        for pre in cls._PREFIXES:
+            if p == pre:
+                return "/"
+            if p.startswith(pre + "/"):
+                return p[len(pre):] or "/"
+        return p
+
     def log_message(self, format, *args):  # noqa: A002 - 关闭默认访问日志
         pass
 
@@ -684,7 +703,14 @@ class Handler(BaseHTTPRequestHandler):
         if not p.startswith(UI_DIR + os.sep) and p != os.path.join(UI_DIR, "index.html"):
             return self._json({"error": "forbidden"}, HTTPStatus.FORBIDDEN)
         if not os.path.isfile(p):
-            return self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
+            # SPA 兼底：桌面图标可能直接打开 /app/<name>/<applaunchname>（如 elastic-defend.main，带点但不是文件），
+            # 只对真正的静态资源扩展名返回 404，其它无对应文件的路径回 index.html
+            _STATIC_EXT = (".js", ".css", ".svg", ".png", ".jpg", ".ico", ".woff", ".woff2", ".map", ".json")
+            if rel.lower().endswith(_STATIC_EXT):
+                return self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
+            p = os.path.join(UI_DIR, "index.html")
+            if not os.path.isfile(p):
+                return self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
         ctype = "text/html; charset=utf-8" if p.endswith(".html") else "application/javascript; charset=utf-8" if p.endswith(".js") else \
             "image/svg+xml" if p.endswith(".svg") else "image/png" if p.endswith(".png") else "application/octet-stream"
         try:
@@ -696,7 +722,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         u = urlparse(self.path)
-        path, q = u.path, parse_qs(u.query)
+        path, q = self._norm_path(self.path), parse_qs(u.query)
         try:
             if not path.startswith("/api/"):
                 return self._static(path)
@@ -738,7 +764,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urlparse(self.path)
-        path = u.path
+        path = self._norm_path(self.path)
         body = self._read_json()
         try:
             if not path.startswith("/api/"):
@@ -801,7 +827,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         u = urlparse(self.path)
-        path, q = u.path, parse_qs(u.query)
+        path, q = self._norm_path(self.path), parse_qs(u.query)
         try:
             if path == "/api/schedule":
                 jid = (q.get("id") or [""])[0]
