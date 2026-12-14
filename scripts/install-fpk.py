@@ -37,7 +37,7 @@ def main(path: str) -> int:
         print(f"{APP} 已安装（{existing.get('version')}），请先卸载或用 upgrade-fpk.py")
         return 1
 
-    tid = c.download_task_file(path)
+    tid = c.upload_fpk(path)  # 官方手动安装：/v1/download/upload（download/task?path= 应用中心读不到）
     print(f"download task: {tid}")
     data = {}
     for _ in range(120):
@@ -60,10 +60,33 @@ def main(path: str) -> int:
     fp = ((info.get("packageVerification") or {}).get("fingerprint")) or ""
     print(f"install/info: http={code} code={r.get('code')} fingerprint={'yes' if fp else 'none'}")
 
-    sysp = {"agreedToProtocol": True, "immediateStart": True}
+    # 前端实际发送的 systemParameters（AppStore 逆向）：
+    #   {agreedToProtocol:true, signatureConfirmation:<fp>, installVolumeID:<vol>, dataVolumeId:<vol>,
+    #    immediateStart:true, apiScope:{...}}
+    # 键名是 installVolumeID（不是 volumeID）；root 安装型应用 installVolumeID=0。
+    sysp: dict = {"agreedToProtocol": True, "immediateStart": True}
     wiz = info.get("wizardInfo") or {}
-    if wiz.get("installedVolumeID"):
-        sysp["installVolumeID"] = wiz["installedVolumeID"]
+    if wiz.get("installType") == "root":
+        vol = 0
+    elif wiz.get("installedVolumeID"):
+        vol = wiz["installedVolumeID"]
+    else:
+        # UI 首次选择后持久化在 sysconfig.downloadAndInstallVolumeID（-1 = 尚未选过）
+        _, sc = c.http("GET", "/v1/sysconfig")
+        vol = (sc.get("data") or {}).get("downloadAndInstallVolumeID")
+        if vol in (None, -1, 0):
+            # 尚未选择：从 WS JSON-RPC stor.getUserStorage 取真实卷 id（与 Web 同源），取第一个
+            r = c.call("stor.getUserStorage", spaceInfo=False, storInfo=True, quotaInfo=False) or {}
+            stor = sorted(r.get("stor") or [], key=lambda v: v.get("id", 0))
+            if not stor:
+                print("没有可用存储卷，请先在飞牛 Web 创建存储空间")
+                return 1
+            vol = stor[0]["id"]
+            c.http("POST", "/v1/sysconfig", body={"downloadAndInstallVolumeID": vol})
+    sysp["installVolumeID"] = vol
+    sysp["dataVolumeId"] = vol
+    if wiz.get("apiScope") is not None:
+        sysp["apiScope"] = {}
     if fp:
         sysp["signatureConfirmation"] = fp   # 纯字符串；传对象会 10030
     body = {"appName": APP, "version": version, "packageType": ptype,

@@ -30,6 +30,16 @@ import clamd  # noqa: E402
 APP_DEST = os.environ.get("TRIM_APPDEST", os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.environ.get("TRIM_PKGVAR") or os.path.join(APP_DEST, "var")
 SOCKET_PATH = os.environ.get("DEFEND_SOCKET", os.path.join(APP_DEST, "app.sock"))
+
+
+def _pkg_version() -> str:
+    """从包内 app/VERSION 读版本（deploy.sh build 时写入），供 /api/health 与 UI 展示。"""
+    try:
+        with open(os.path.join(APP_DEST, "VERSION"), encoding="utf-8") as fh:
+            v = fh.read().strip()
+            return v or "unknown"
+    except OSError:
+        return "unknown"
 UI_DIR = os.path.join(APP_DEST, "ui")
 
 # 停止旧版默认值再被任何路径命中（server.py 曾默认 /tmp/elastic-defend*）。开发模式（guard.dev_mode）例外。
@@ -489,7 +499,7 @@ def status(uid=None):
     fnapi = fnos_api.available()
     roots = authorized_roots(uid) if fnapi else None
     return {
-        "version": "3.1.0",
+        "version": "3.1.1",
         "arch": "local",
         "euid": os.geteuid(),
         "root_denied": os.geteuid() == 0,
@@ -575,7 +585,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._static(path)
             uid = self._uid()
             if path == "/api/health":
-                return self._json({"ok": True, "v": "3.1.0", "euid": os.geteuid()})
+                return self._json({"ok": True, "v": _pkg_version(), "euid": os.geteuid()})
             if path == "/api/status":
                 return self._json(status(uid))
             if path == "/api/scan/status":

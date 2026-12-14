@@ -144,7 +144,39 @@ class Client:
     def app_list(self) -> tuple[int, dict]:
         return self.http("GET", "/v1/app/list?language=zh-CN")
 
-    # ---- manual install (mirrors app-center frontend: N.download.task → N.install.info/start → status) ----
+    # ---- manual install (mirrors app-center frontend: upload → install.info/start → status) ----
+    def upload_fpk(self, path: str, volume_id: int | None = None) -> str:
+        """Official manual-install upload: POST /v1/download/upload (multipart taskID+file[+volumeID]).
+        The NAS-side `download/task?packageSourceType=file&path=` route cannot see files under /tmp,
+        so the web UI always uploads through this endpoint. Returns the client-generated taskID.
+        NOTE: this endpoint answers HTTP 200 even on failure; check the JSON `code` (20001 = volume
+        not available, ErrCodeVolumeNotAvailable)."""
+        import mimetypes
+        boundary = "fnosrpc" + uuid.uuid4().hex  # delimiter line = "--" + boundary
+        try:
+            with open(path, "rb") as f:
+                content = f.read()
+        except OSError as e:
+            raise RuntimeError(f"cannot read fpk {path}: {e}") from e
+        fname = path.rsplit("/", 1)[-1]
+        task_id = "app-upload-" + uuid.uuid4().hex
+
+        def field(name: str, value: str) -> bytes:
+            return (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").encode()
+
+        body = field("taskID", task_id)
+        if volume_id is not None:
+            body += field("volumeID", str(volume_id))
+        mime = mimetypes.guess_type(fname)[0] or "application/octet-stream"
+        body += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{fname}\"\r\n"
+                 f"Content-Type: {mime}\r\n\r\n").encode() + content + b"\r\n"
+        body += f"--{boundary}--\r\n".encode()
+        code, r = self.http("POST", "/v1/download/upload", raw=body,
+                            ctype=f"multipart/form-data; boundary={boundary}")
+        if code != 200 or (isinstance(r, dict) and r.get("code") not in (0, None, 200)):
+            raise RuntimeError(f"download/upload failed: {code} {json.dumps(r, ensure_ascii=False)[:300]}")
+        return task_id
+
     def download_task_file(self, path: str, volume_id: int | None = None) -> str:
         """packageSourceType=file: register an FPK already on the NAS. Returns downloadTaskId."""
         body: dict = {"packageSourceType": "file", "path": path}

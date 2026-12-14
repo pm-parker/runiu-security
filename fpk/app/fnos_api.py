@@ -96,8 +96,10 @@ def semantic_paths(paths, language="zh-CN"):
     try:
         d = call("trim.file.convertPath", {"path": list(paths), "language": language})
         out = {}
-        for it in (d or {}).get("result") or []:
-            if it.get("path"):
+        # 实测 fnOS 返回 data 直接是 list[{path, semanticPath}]；兼容 {result:[...]} 包装
+        items = d if isinstance(d, list) else ((d or {}).get("result") or [])
+        for it in items:
+            if isinstance(it, dict) and it.get("path"):
                 out[it["path"]] = it.get("semanticPath") or it["path"]
         return out
     except FnOsError:

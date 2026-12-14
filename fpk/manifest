@@ -1,7 +1,7 @@
 appname               = elastic-defend
-version               = 1.1.25
+version               = 3.1.1
 display_name          = 飞牛安全中心
-desc                  = 飞牛安全中心：本机恶意软件实时防护、威胁处置、隔离找回、一键扫描。内置完整防护引擎，安装即用，无需任何配置
+desc                  = 飞牛安全中心：本地文件安全扫描与落地监控。支持快速/全盘/指定目录/定时四种扫描，只监控飞牛授权目录，非 root 运行、不开放端口、不联网、不改系统配置
 maintainer            = pm-parker
 maintainer_url        = https://github.com/pm-parker/elastic-defend
 source                = thirdparty
@@ -10,4 +10,4 @@ os_min_version        = 1.1.0
 desktop_uidir         = ui
 desktop_applaunchname = elastic-defend.main
 ctl_stop              = true
-changelog             = V1.1.25: 自定义扫描改为飞牛官方「应用访问权限」授权目录——不再手敲路径，弹窗只列用户在文件管理里授权给本应用的目录（支持树形展开），服务端按授权边界校验；应用包声明 api-scope+data-share
+changelog             = V3.1.1: 修复飞牛开放 API convertPath 返回 list 时的崩溃（/api/folders 500）；验证授权目录链路、EICAR 检出、病毒库更新、空闲内存回收

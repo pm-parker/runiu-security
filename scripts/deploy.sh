@@ -8,14 +8,16 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FPK="$ROOT/fpk"
 NAME=elastic-defend
-VER="$(grep -oP 'APP_VERSION\s*=\s*"\K[^"]+' "$FPK/app/server.py")"
+VER="$(grep -oP '^version\s*=\s*\K[0-9.]+' "$FPK/manifest")"
 OUT="$FPK/$NAME-$VER.fpk"
 
 build() {
   cd "$FPK"
-  bash -n app/elastic/bootstrap.sh app/elastic/ctl.sh app/elastic/lib.sh cmd/main cmd/*_init cmd/*_callback
-  python3 -m py_compile app/server.py app/stack.py
-  node --check app/ui/app.js 2>/dev/null || true
+  bash -n cmd/main cmd/*_init cmd/*_callback
+  python3 -m py_compile app/server.py app/engine.py app/clamd.py app/watcher.py app/scheduler.py app/fnos_api.py app/guard.py
+  node --check app/ui/app.js
+  # 版本号随包：server /api/health 读 app/VERSION（飞牛不把 manifest 装进应用目录）
+  printf '%s\n' "$VER" > app/VERSION
   rm -f "$OUT"
   fnpack build --nosign --directory . 2>&1 | tail -1
   local built
@@ -44,8 +46,8 @@ if [ -z "${FNOS_PWD:-}" ] && [ -s "$FNOS_PW_FILE" ]; then
 fi
 : "${FNOS_PASSWORD:?需要环境变量 FNOS_PASSWORD（飞牛登录密码），或提供 $FNOS_PW_FILE}"
 build
-TGT="$(sed -n '7p' "$(which fnos-ssh)" | awk '{print $1}')"
-PC="ssh -o ConnectTimeout=5 -o BatchMode=yes pod-left -W %h:%p"
+TGT="${FNOS_TARGET:-fnos-heiyu}"
+PC="ssh -o ConnectTimeout=5 -o BatchMode=yes pod-left -W $(awk -v h="$TGT" '$1=="Host"{c=($2==h)} c&&$1=="HostName"{print $2}' ~/.ssh/config):22"
 scp -o BatchMode=yes -o ProxyCommand="$PC" "$OUT" "$TGT:/tmp/$NAME-$VER.fpk"
 scp -o BatchMode=yes -o ProxyCommand="$PC" "$ROOT/scripts/upgrade-fpk.py" "$ROOT/scripts/fnos_rpc.py" "$TGT:~/rpc111/"
 printf '%s' "$FNOS_PASSWORD" | fnos-ssh "cd ~/rpc111 && PYTHONPATH=~/.nasdeps FNOS_HOST=127.0.0.1 FNOS_PASSWORD=$(cat) python3 upgrade-fpk.py /tmp/$NAME-$VER.fpk 2>&1 | tail -25"

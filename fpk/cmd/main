@@ -1,15 +1,28 @@
 #!/bin/bash
+# 飞牛安全中心 V3 · 启动/停止脚本（以包用户运行，非 root）
+#
+# 零特权承诺：本脚本不 systemctl、不写 /etc /opt /usr /var/lib、不碰防火墙。
+# 只做三件事：起 server.py（unix socket）、等健康检查、停 server.py + watcher。
 LOG_FILE="${TRIM_PKGVAR}/defend.log"
 PID_FILE="${TRIM_PKGVAR}/defend.pid"
 SOCKET_PATH="${TRIM_APPDEST}/app.sock"
-GATEWAY_PREFIX="/app/elastic-defend"
 SERVER_PY="${TRIM_APPDEST}/server.py"
+PY=/usr/bin/python3
 
-mkdir -p "${TRIM_PKGVAR}" 2>/dev/null
+# 包用户不可写自己的 PKGVAR → 不应发生（飞牛保证），但别用 /tmp 兜底（12-12 教训）
+if ! mkdir -p "${TRIM_PKGVAR}" 2>/dev/null; then
+  echo "启动失败：无法写入应用数据目录 ${TRIM_PKGVAR}。请检查存储空间是否已满或被设为只读。" > "${TRIM_TEMP_LOGFILE:-/dev/null}"
+  exit 1
+fi
 
-check_process() {
-  kill -0 "$1" 2>/dev/null
-}
+# 按飞牛开发者 FAQ：Web/后台进程不得以 root 运行。run-as=package 下这里不会命中；
+# 若有人改了 privilege 或手动以 root 跑，直接拒绝。
+if [ "$(id -u)" = "0" ]; then
+  echo "启动失败：检测到以 root 运行。飞牛安全中心只允许以包用户运行（privilege run-as=package）。" > "${TRIM_TEMP_LOGFILE:-/dev/null}"
+  exit 1
+fi
+
+check_process() { kill -0 "$1" 2>/dev/null; }
 
 socket_ready() {
   [ -S "$SOCKET_PATH" ] || return 1
@@ -33,17 +46,13 @@ start_app() {
   fi
   rm -f "$SOCKET_PATH"
   DEFEND_SOCKET="$SOCKET_PATH" \
-    DEFEND_PREFIX="$GATEWAY_PREFIX" \
-    DEFEND_UI_DIR="${TRIM_APPDEST}/ui" \
-    DEFEND_DATA_DIR="${TRIM_PKGVAR}" \
-    nohup /usr/bin/python3 "$SERVER_PY" >> "$LOG_FILE" 2>&1 &
+    TRIM_PKGVAR="${TRIM_PKGVAR}" \
+    TRIM_APPDEST="${TRIM_APPDEST}" \
+    nohup "$PY" "$SERVER_PY" >> "$LOG_FILE" 2>&1 &
   echo "$!" > "$PID_FILE"
 
-  # 面板起来后，联动拉起 ES+Kibana（未初始化/低配未确认时为 no-op）
-  [ -x "${TRIM_APPDEST}/elastic/ctl.sh" ] && bash "${TRIM_APPDEST}/elastic/ctl.sh" start >/dev/null 2>&1 &
-
   local count=0
-  while [ "$count" -lt 20 ]; do
+  while [ "$count" -lt 30 ]; do
     if socket_ready; then
       return 0
     fi
@@ -51,12 +60,23 @@ start_app() {
     sleep 0.5
     count=$((count + 1))
   done
-  tail -n 20 "$LOG_FILE" >> "${TRIM_TEMP_LOGFILE:-/dev/null}" 2>/dev/null
+  # 失败：把 server 的可读原因透给飞牛应用中心（不含密码/令牌）
+  {
+    echo "启动失败：服务进程未就绪。最近日志："
+    tail -n 15 "$LOG_FILE" 2>/dev/null | grep -v -i "token\|password\|secret"
+  } > "${TRIM_TEMP_LOGFILE:-/dev/null}" 2>/dev/null
   stop_app
   exit 1
 }
 
 stop_app() {
+  # 先停 watcher 子进程（它以包用户跑，pid 记在 PKGVAR）
+  if [ -f "${TRIM_PKGVAR}/watcher.pid" ]; then
+    local wpid
+    wpid="$(head -n 1 "${TRIM_PKGVAR}/watcher.pid" 2>/dev/null | tr -d '[:space:]')"
+    [ -n "$wpid" ] && kill "$wpid" >/dev/null 2>&1
+    rm -f "${TRIM_PKGVAR}/watcher.pid"
+  fi
   if [ -f "$PID_FILE" ]; then
     local pid
     pid="$(head -n 1 "$PID_FILE" | tr -d '[:space:]')"
