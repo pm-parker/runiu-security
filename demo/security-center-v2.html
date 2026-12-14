@@ -118,6 +118,30 @@
   .scan-btn.primary .ico { color: #fff; }
   .scan-btn.primary:hover { box-shadow: 0 9px 24px rgba(37,99,235,.45); }
   .scan-btn[disabled] { opacity: .6; cursor: wait; }
+  /* ---- 自定义扫描：授权目录树弹窗（对齐飞牛「应用访问权限」） ---- */
+  .fld-mask { position: fixed; inset: 0; background: rgba(15,23,42,.42); z-index: 300; display: none; align-items: center; justify-content: center; }
+  .fld-mask.show { display: flex; animation: fadeSlide .2s ease; }
+  .fld-dlg { width: min(560px, 94vw); background: #fff; border-radius: 14px; box-shadow: 0 24px 60px rgba(15,23,42,.35); padding: 20px 22px; }
+  .fld-dlg .t { font-size: 16px; font-weight: 750; color: var(--ink); }
+  .fld-dlg .d { font-size: 12.5px; color: var(--muted); margin: 4px 0 12px; line-height: 1.6; }
+  .fld-dlg .d a { color: var(--blue); text-decoration: none; font-weight: 600; }
+  .fld-tree { max-height: 340px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; padding: 6px; background: #fafbff; }
+  .fld-row { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 8px; cursor: pointer; user-select: none; font-size: 13.5px; }
+  .fld-row:hover { background: rgba(37,99,235,.07); }
+  .fld-row input { accent-color: var(--blue); width: 16px; height: 16px; }
+  .fld-tw { width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; color: #94a3b8; transition: transform .15s; }
+  .fld-tw svg { width: 14px; height: 14px; }
+  .fld-row.open > .fld-tw { transform: rotate(90deg); }
+  .fld-ico { width: 18px; height: 18px; color: var(--blue); }
+  .fld-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fld-sub { font-size: 11.5px; color: #94a3b8; }
+  .fld-tag { font-size: 10.5px; padding: 2px 8px; border-radius: 99px; background: #eef4ff; color: var(--blue); }
+  .fld-tag.purple { background: #f5edff; color: #9333ea; }
+  .fld-hint { font-size: 12px; color: var(--muted); margin: 10px 0 12px; display: flex; justify-content: space-between; }
+  .fld-hint a { color: var(--blue); cursor: pointer; }
+  .fld-actions { display: flex; gap: 10px; justify-content: flex-end; }
+  .fld-empty { padding: 22px; text-align: center; color: var(--muted); font-size: 13px; line-height: 1.8; }
+  .fld-empty svg { width: 28px; height: 28px; color: #cbd5e1; display: block; margin: 0 auto 6px; }
 
   /* ---- 扫描进度 ---- */
   .scan-progress { width: min(460px, 92%); margin: -8px auto 18px; display: none; }
@@ -225,6 +249,7 @@
   <symbol id="i-shield-alert" viewBox="0 0 24 24"><path d="M12 2 L20 5.5 V11 C20 16.5 16.9 20.4 12 22 C7.1 20.4 4 16.5 4 11 V5.5 Z"/><path d="M12 7.5 V12.5"/><path d="M12 16 V16.01"/></symbol>
   <symbol id="i-scan" viewBox="0 0 24 24"><path d="M4 8 V5.5 A1.5 1.5 0 0 1 5.5 4 H8 M16 4 H18.5 A1.5 1.5 0 0 1 20 5.5 V8 M20 16 V18.5 A1.5 1.5 0 0 1 18.5 20 H16 M8 20 H5.5 A1.5 1.5 0 0 1 4 18.5 V16"/><path d="M4 12 H20"/></symbol>
   <symbol id="i-hdd" viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="9" rx="2"/><path d="M3 13 H8 L10 15.5 H14 L16 13 H21"/><circle cx="17.5" cy="10.8" r=".6" fill="currentColor"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 6 L15 12 L9 18" fill="none"/></symbol>
   <symbol id="i-folder-scan" viewBox="0 0 24 24"><path d="M3 7 A2 2 0 0 1 5 5 H9 L11 7 H19 A2 2 0 0 1 21 9 V17 A2 2 0 0 1 19 19 H5 A2 2 0 0 1 3 17 Z"/><path d="M9 13 H15"/></symbol>
   <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 L5 13.5 H11 L10 22 L19 9.5 H13 Z"/></symbol>
   <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7 A2 2 0 0 1 5 5 H9 L11 7 H19 A2 2 0 0 1 21 9 V17 A2 2 0 0 1 19 19 H5 A2 2 0 0 1 3 17 Z"/></symbol>
@@ -402,6 +427,20 @@
 
 <div class="toast" id="toast"></div>
 
+<!-- 自定义扫描：授权目录树弹窗 -->
+<div class="fld-mask" id="fldMask">
+  <div class="fld-dlg">
+    <div class="t">自定义扫描</div>
+    <div class="d">仅可扫描飞牛「应用访问权限」授权给本应用的目录。要扫描其他位置，请在<b>文件管理</b>中右键文件夹 → <b>授权应用访问</b> → 飞牛安全中心，然后 <a id="fldAll">刷新列表</a>。</div>
+    <div class="fld-tree" id="fldTree"></div>
+    <div class="fld-hint"><span id="fldHint">勾选要扫描的目录</span><span>管理员可在「应用访问权限 → 共享授权设置」为所有用户统一授权</span></div>
+    <div class="fld-actions">
+      <button class="mini-btn" id="fldCancel">取消</button>
+      <button class="mini-btn primary" id="fldOk">开始扫描</button>
+    </div>
+  </div>
+</div>
+
 <script>
 const $ = id => document.getElementById(id);
 function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show');
@@ -420,7 +459,7 @@ $('themeBtn').addEventListener('click', () => document.body.classList.toggle('da
 
 /* ---- 模拟扫描动画 ---- */
 const phases = ['正在初始化扫描引擎…','正在扫描系统关键目录…','正在扫描共享文件夹…','正在扫描用户数据…','正在比对病毒特征库…','扫描完成'];
-document.querySelectorAll('.scan-btn').forEach(btn => btn.addEventListener('click', () => {
+const runScan = (btn) => {
   const prog = $('scanProg'), fill = $('progFill'), label = $('progLabel');
   prog.classList.add('show'); fill.style.width = '0%';
   document.querySelectorAll('.scan-btn').forEach(b => b.disabled = true);
@@ -435,8 +474,7 @@ document.querySelectorAll('.scan-btn').forEach(btn => btn.addEventListener('clic
     if (p >= 100) {
       clearInterval(iv);
       label.textContent = '扫描完成 · 未发现威胁';
-      document.querySelectorAll('.scan-btn').forEach(b => b.disabled = false);
-      const line = $('scanStatusLine');
+      document.querySelectorAll('.scan-btn').forEach(b => b.disabled = false);      const line = $('scanStatusLine');
       line.className = 'status-line';
       while (line.firstChild) line.removeChild(line.firstChild);
       const okIco = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -455,7 +493,61 @@ document.querySelectorAll('.scan-btn').forEach(btn => btn.addEventListener('clic
       toast(btn.dataset.scan + '完成，未发现威胁');
     }
   }, 120);
+};
+
+/* ---- 自定义扫描：飞牛「应用访问权限」授权目录树（不提供手敲路径） ---- */
+const AUTH_FOLDERS = [
+  { path: '/vol1/1000/我的文件/照片', label: '我的文件 / 照片', source: 'user', sub: '12.4 万个文件 · 86 GB', open: false, children: [
+    { path: '/vol1/1000/我的文件/照片/2024', label: '2024', open: false, children: [] },
+    { path: '/vol1/1000/我的文件/照片/2025', label: '2025', open: false, children: [] },
+  ] },
+  { path: '/vol1/1000/我的文件/文档', label: '我的文件 / 文档', source: 'user', sub: '3,208 个文件 · 1.2 GB', open: false, children: [] },
+  { path: '/vol1/共享文件夹/团队资料', label: '共享文件夹 / 团队资料', source: 'shared', sub: '共享授权 · 8.9 万个文件', open: false, children: [
+    { path: '/vol1/共享文件夹/团队资料/合同', label: '合同', open: false, children: [] },
+    { path: '/vol1/共享文件夹/团队资料/设计稿', label: '设计稿', open: false, children: [] },
+  ] },
+  { path: '/vol1/@appshare/elastic-defend/data', label: '飞牛安全中心 / 应用数据', source: 'app', sub: '隔离区与日志', open: false, children: [] },
+];
+const fldSel = new Set();
+const svgEl = (tag, attrs) => { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in attrs || {}) e.setAttribute(k, attrs[k]); return e; };
+const useIco = (name, cls) => { const s = svgEl('svg', { class: 'ico ' + (cls || '') }); s.appendChild(svgEl('use', { href: '#' + name })); return s; };
+function fldRow(node, depth, box) {
+  const row = document.createElement('div'); row.className = 'fld-row' + (node.open ? ' open' : ''); row.style.paddingLeft = (10 + depth * 18) + 'px';
+  const tw = document.createElement('span'); tw.className = 'fld-tw'; tw.appendChild(useIco('i-chevron'));
+  tw.addEventListener('click', ev => { ev.stopPropagation(); node.open = !node.open; renderFld(box); });
+  const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = fldSel.has(node.path);
+  cb.addEventListener('change', () => { if (cb.checked) fldSel.add(node.path); else fldSel.delete(node.path); fldHint(); });
+  const fi = useIco('i-folder', 'fld-ico');
+  const lb = document.createElement('span'); lb.className = 'fld-label'; lb.textContent = node.label; lb.title = node.path;
+  row.append(tw, cb, fi, lb);
+  if (node.sub) { const s = document.createElement('span'); s.className = 'fld-sub'; s.textContent = node.sub; row.appendChild(s); }
+  if (node.source === 'shared') row.appendChild(Object.assign(document.createElement('span'), { className: 'fld-tag purple', textContent: '共享授权' }));
+  if (node.source === 'app') row.appendChild(Object.assign(document.createElement('span'), { className: 'fld-tag', textContent: '应用数据' }));
+  row.addEventListener('click', ev => { if (ev.target !== cb) { cb.checked = !cb.checked; cb.dispatchEvent(new Event('change')); } });
+  return row;
+}
+function renderFld(box) {
+  while (box.firstChild) box.removeChild(box.firstChild);
+  const walk = (nodes, d) => nodes.forEach(n => { box.appendChild(fldRow(n, d, box)); if (n.open && n.children.length) walk(n.children, d + 1); });
+  walk(AUTH_FOLDERS, 0);
+}
+function fldHint() {
+  const n = fldSel.size;
+  $('fldHint').textContent = n ? '已选 ' + n + ' 个目录，将扫描其全部子内容' : '勾选要扫描的目录（仅显示飞牛已授权给本应用的目录）';
+  $('fldOk').disabled = !n;
+}
+function openCustomScan() {
+  fldSel.clear(); renderFld($('fldTree')); fldHint(); $('fldMask').classList.add('show');
+}
+function closeCustomScan() { $('fldMask').classList.remove('show'); }
+document.querySelectorAll('.scan-btn').forEach(btn => btn.addEventListener('click', () => {
+  if (btn.dataset.scan === '自定义扫描') { openCustomScan(); return; }
+  runScan(btn);
 }));
+$('fldCancel').addEventListener('click', closeCustomScan);
+$('fldMask').addEventListener('click', e => { if (e.target === $('fldMask')) closeCustomScan(); });
+$('fldOk').addEventListener('click', () => { closeCustomScan(); runScan(document.querySelector('.scan-btn[data-scan="自定义扫描"]')); });
+$('fldAll').addEventListener('click', () => { AUTH_FOLDERS.forEach(n => fldSel.add(n.path)); renderFld($('fldTree')); fldHint(); });
 
 /* ---- 实时保护模块卡片 ---- */
 const modules = [

@@ -1,5 +1,5 @@
 appname               = elastic-defend
-version               = 1.1.22
+version               = 1.1.25
 display_name          = 飞牛安全中心
 desc                  = 飞牛安全中心：本机恶意软件实时防护、威胁处置、隔离找回、一键扫描。内置完整防护引擎，安装即用，无需任何配置
 maintainer            = pm-parker
@@ -10,4 +10,4 @@ os_min_version        = 1.1.0
 desktop_uidir         = ui
 desktop_applaunchname = elastic-defend.main
 ctl_stop              = true
-changelog             = V1.1.0: 全新自包含架构——内置 Elasticsearch+Kibana+Fleet+Elastic Defend，安装即自动初始化，真正实现恶意软件实时拦截；安装后自动性能体检，低配机器默认不开启保护待用户确认；全部组件仅监听本机回环地址
+changelog             = V1.1.25: 自定义扫描改为飞牛官方「应用访问权限」授权目录——不再手敲路径，弹窗只列用户在文件管理里授权给本应用的目录（支持树形展开），服务端按授权边界校验；应用包声明 api-scope+data-share

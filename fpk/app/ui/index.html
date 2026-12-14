@@ -134,6 +134,21 @@
     resize: vertical; margin-bottom: 12px;
   }
   .custom-scan-dlg .row { display: flex; gap: 10px; justify-content: flex-end; }
+  /* 授权目录树（自定义扫描） */
+  .custom-scan-dlg.fld-dlg { width: min(520px, 94vw); }
+  .fld-tree { max-height: 320px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; padding: 6px; margin-bottom: 8px; background: var(--surface); }
+  .fld-row { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 8px; cursor: pointer; user-select: none; }
+  .fld-row:hover { background: var(--ring-track); }
+  .fld-row input[type=checkbox] { accent-color: var(--blue); width: 15px; height: 15px; flex: none; }
+  .fld-tw { width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); flex: none; transition: transform .15s var(--ease); }
+  .fld-tw .ico { width: 14px; height: 14px; stroke-width: 2.2; }
+  .fld-row.open > .fld-tw { transform: rotate(90deg); }
+  .fld-ico { color: var(--blue); flex: none; }
+  .fld-label { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+  .fld-tag { font-size: 10.5px; padding: 2px 7px; border-radius: 99px; background: rgba(168,85,247,.14); color: #9333ea; flex: none; }
+  .fld-hint { font-size: 12px; color: var(--muted); margin-bottom: 10px; }
+  .fld-err { font-size: 11.5px; color: var(--red, #dc2626); padding: 6px 8px; }
+  .mini-btn:disabled { opacity: .5; cursor: not-allowed; }
   .scan-progress { width: min(520px, 90%); margin: 10px auto 0; display: none; }
   .scan-progress.show { display: block; animation: fadeSlide .3s var(--ease); }
   @keyframes fadeSlide { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
@@ -395,6 +410,7 @@
     </symbol>
     <!-- activity 状态 -->
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7 A2 2 0 0 1 5 5 H9 L11 7 H19 A2 2 0 0 1 21 9 V17 A2 2 0 0 1 19 19 H5 A2 2 0 0 1 3 17 Z"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 6 L15 12 L9 18" fill="none"/></symbol>
 <symbol id="i-pulse" viewBox="0 0 24 24">
       <path d="M3 12 H7 L10 5 L14 19 L17 12 H21"/>
     </symbol>

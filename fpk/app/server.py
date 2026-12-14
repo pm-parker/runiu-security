@@ -32,7 +32,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
-APP_VERSION = "1.1.24"
+APP_VERSION = "1.1.25"
 
 SOCKET_PATH = os.environ.get("DEFEND_SOCKET", "/tmp/elastic-defend.sock")
 GATEWAY_PREFIX = os.environ.get("DEFEND_PREFIX", "/app/elastic-defend").rstrip("/")
@@ -586,6 +586,11 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return {}
 
+    def _trim_uid(self):
+        """飞牛网关注入的当前用户 id（X-Trim-Userid）；非网关直连时为 None。"""
+        v = self.headers.get("X-Trim-Userid", "")
+        return int(v) if v.isdigit() and int(v) > 0 else None
+
     # ---------------- static
 
     def _serve_static(self, path):
@@ -766,6 +771,10 @@ class Handler(BaseHTTPRequestHandler):
             # 诊断接口：仅 root unix-socket 可达；文件名白名单 + 目录固定，防路径穿越
             name = os.path.basename(q.get("name", [""])[0])
             self._json(_diag_log_tail(name, int(q.get("lines", ["80"])[0])))
+        elif p.endswith("/api/folders"):
+            self._json(_v11_folders(self._trim_uid()))
+        elif p.endswith("/api/folders/list"):
+            self._json(_v11_folder_children(q.get("path", [""])[0], self._trim_uid()))
         elif p.endswith("/api/scan/history"):
             self._json({"items": get_state().get("scan_history") or []})
         elif p.endswith("/api/scan/status"):
@@ -824,8 +833,9 @@ class Handler(BaseHTTPRequestHandler):
         body = self._read_json()
         settings = get_settings()
         # ---- V1.1 内置栈路由
+        uid = self._trim_uid()
         if p.endswith("/api/scan/start"):
-            ok, info = _v11_scan_start(body.get("type", "full"), body.get("paths") or [])
+            ok, info = _v11_scan_start(body.get("type", "full"), body.get("paths") or [], uid)
             self._json({"started": ok, "message": info}, 200 if ok else 409)
             return
         if p.endswith("/api/modules/toggle"):
@@ -928,6 +938,7 @@ def main():
 # V1.1 内置栈适配层（追加在文件末尾；覆盖上面的 V1.0 demo 路由）
 # ================================================================
 import stack  # noqa: E402
+import fnos_api  # noqa: E402  fnOS 开放 API（用户授权目录）
 
 _V11 = {"version": "1.1.0"}
 PHASE_PCT = {p: int(i * 100 / (len(stack.PHASES) - 1)) for i, p in enumerate(stack.PHASES)}
@@ -1217,11 +1228,60 @@ def _local_scan_worker(paths):
                      "result": "发现 %d 项威胁" % len(threats) if threats else "未发现威胁"})
 
 
-def _v11_scan_start(scan_type="full", paths=None):
+def _v11_folders(uid):
+    """自定义扫描可选的目录 = 飞牛「应用访问权限」授权给本应用的目录（用户授权 + 管理员共享授权）
+    + 应用自己的数据目录。不提供手敲路径：授权边界由飞牛下发，避免越权扫描。"""
+    items, errs = [], []
+    user, shared = [], []
+    try:
+        user = fnos_api.user_folders(uid) if uid else []
+    except fnos_api.FnOsError as e:
+        errs.append(str(e))
+    try:
+        shared = fnos_api.shared_folders()
+    except fnos_api.FnOsError as e:
+        errs.append(str(e))
+    own = [DATA_DIR] if os.path.isdir(DATA_DIR) else []
+    roots = []
+    for src, lst in (("shared", shared), ("user", user), ("app", own)):
+        for p in lst:
+            p = os.path.abspath(str(p))
+            if p and p != "/" and p not in roots and os.path.isdir(p):
+                roots.append(p)
+                items.append({"path": p, "source": src})
+    names = fnos_api.semantic_paths(roots) if roots else {}
+    for it in items:
+        it["label"] = names.get(it["path"]) or it["path"]
+    return {"available": fnos_api.available(), "items": items, "errors": errs[:3]}
+
+
+def _v11_folder_children(path, uid):
+    """展开授权目录树：只允许列出已授权根目录之下的子目录。"""
+    path = os.path.abspath(str(path or ""))
+    roots = [it["path"] for it in _v11_folders(uid)["items"]]
+    for r in roots:
+        if path == r or path.startswith(r.rstrip("/") + "/"):
+            children = fnos_api.list_dir(path)
+            names = fnos_api.semantic_paths(children) if children else {}
+            return {"path": path, "items": [{"path": c, "label": names.get(c) or c} for c in children]}
+    return {"path": path, "items": [], "denied": True}
+
+
+def _v11_path_allowed(path, uid):
+    path = os.path.abspath(str(path))
+    roots = [it["path"] for it in _v11_folders(uid)["items"]]
+    return any(path == r or path.startswith(r.rstrip("/") + "/") for r in roots)
+
+
+def _v11_scan_start(scan_type="full", paths=None, uid=None):
     if scan_type == "custom":
         plist = [str(x) for x in (paths or []) if str(x).strip()]
         if not plist:
-            return False, "请选择要扫描的路径"
+            return False, "请选择要扫描的目录"
+        bad = [p for p in plist if not _v11_path_allowed(p, uid)]
+        if bad:
+            return False, "以下路径不在飞牛授权给本应用的目录内：%s" % "、".join(bad[:3])
+        plist = [os.path.abspath(p) for p in plist]
         threading.Thread(target=_local_scan_worker, args=(plist,), daemon=True).start()
         return True, "本地扫描器已启动"
     a = (_v11_status().get("agent") or {})

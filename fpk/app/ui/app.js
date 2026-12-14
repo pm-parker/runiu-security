@@ -287,28 +287,96 @@ function startScan(type, paths) {
 }
 $('scanBtn').addEventListener('click', () => startScan('full'));
 
-/* 自定义扫描弹窗：路径输入（默认扫数据卷根目录） */
-$('customScanBtn').addEventListener('click', () => {
-  const dlg = el('div', 'custom-scan-dlg');
+/* 自定义扫描弹窗：只列飞牛「应用访问权限」授权给本应用的目录（树形勾选），不提供手敲路径 */
+const folderTree = { selected: new Set() };
+function folderRow(node, depth, dlg) {
+  const row = el('div', 'fld-row' + (node.open ? ' open' : ''));
+  row.style.paddingLeft = (12 + depth * 16) + 'px';
+  const tw = el('span', 'fld-tw');
+  tw.appendChild(icon('i-chevron'));
+  tw.addEventListener('click', async (ev) => {
+    ev.stopPropagation();
+    if (!node.children) {
+      const r = await api('/api/folders/list?path=' + encodeURIComponent(node.path));
+      node.children = (r && r.items) || [];
+      node.loaded = true;
+    }
+    node.open = !node.open;
+    renderFolderTree(dlg);
+  });
+  row.appendChild(tw);
+  const cb = el('input');
+  cb.type = 'checkbox';
+  cb.checked = folderTree.selected.has(node.path);
+  cb.addEventListener('change', () => {
+    if (cb.checked) folderTree.selected.add(node.path); else folderTree.selected.delete(node.path);
+    updateFolderHint(dlg);
+  });
+  row.appendChild(cb);
+  const fi = icon('i-folder');
+  fi.classList.add('fld-ico');
+  row.appendChild(fi);
+  const lb = el('span', 'fld-label');
+  lb.textContent = node.label || node.path;
+  lb.title = node.path;
+  row.appendChild(lb);
+  if (node.source === 'shared') row.appendChild(el('span', 'fld-tag', '共享授权'));
+  if (node.source === 'app') row.appendChild(el('span', 'fld-tag', '应用数据'));
+  row.addEventListener('click', (ev) => { if (ev.target !== cb) { cb.checked = !cb.checked; cb.dispatchEvent(new Event('change')); } });
+  return row;
+}
+function renderFolderTree(dlg) {
+  const box = dlg.querySelector('.fld-tree');
+  clear(box);
+  const walk = (nodes, depth) => nodes.forEach(n => {
+    box.appendChild(folderRow(n, depth, dlg));
+    if (n.open && n.children) walk(n.children, depth + 1);
+  });
+  walk(folderTree.nodes, 0);
+}
+function updateFolderHint(dlg) {
+  const n = folderTree.selected.size;
+  const hint = dlg.querySelector('.fld-hint');
+  const ok = dlg.querySelector('.fld-ok');
+  hint.textContent = n ? '已选 ' + n + ' 个目录，将扫描其全部子内容' : '勾选要扫描的目录';
+  if (ok) ok.disabled = !n;
+}
+async function openCustomScanDialog() {
+  const dlg = el('div', 'custom-scan-dlg fld-dlg');
   clear(dlg);
   dlg.appendChild(el('div', 't', '自定义扫描'));
-  dlg.appendChild(el('div', 'd', '每行一个路径，支持目录与文件。默认扫描数据卷根目录。'));
-  const ta = el('textarea');
-  ta.value = '/vol1/';
-  ta.rows = 4;
-  dlg.appendChild(ta);
+  dlg.appendChild(el('div', 'd', '仅可扫描飞牛「应用访问权限」授权给本应用的目录。要添加新目录，请在文件管理中右键文件夹 → 授权应用访问 → 飞牛安全中心。'));
+  const box = el('div', 'fld-tree');
+  dlg.appendChild(box);
+  const hint = el('div', 'fld-hint', '正在读取授权目录…');
+  dlg.appendChild(hint);
   const row = el('div', 'row');
   row.appendChild(btn('取消', 'i-x', '', () => dlg.remove()));
-  row.appendChild(btn('开始扫描', 'i-scan', 'primary', () => {
-    const paths = ta.value.split('\n').map(s => s.trim()).filter(Boolean);
-    if (!paths.length) { toast('请填写至少一个路径', 'err'); return; }
+  const ok = btn('开始扫描', 'i-scan', 'primary', () => {
+    const paths = [...folderTree.selected];
+    if (!paths.length) { toast('请勾选至少一个目录', 'err'); return; }
     dlg.remove();
     startScan('custom', paths);
-  }));
+  });
+  ok.classList.add('fld-ok');
+  ok.disabled = true;
+  row.appendChild(ok);
   dlg.appendChild(row);
   document.body.appendChild(dlg);
-  ta.focus();
-});
+  const r = await api('/api/folders');
+  folderTree.nodes = ((r && r.items) || []).map(it => ({ path: it.path, label: it.label, source: it.source, open: false }));
+  folderTree.selected.clear();
+  if (!folderTree.nodes.length) {
+    box.appendChild(emptyRow('i-folder', (r && r.available === false)
+      ? '飞牛未向本应用下发开放 API 凭据（需在应用包中声明 api-scope）'
+      : '还没有授权目录。请在文件管理中右键文件夹 → 授权应用访问 → 飞牛安全中心'));
+    if (r && r.errors && r.errors.length) { const e = el('div', 'fld-err'); e.textContent = r.errors[0]; box.appendChild(e); }
+  } else {
+    renderFolderTree(dlg);
+  }
+  updateFolderHint(dlg);
+}
+$('customScanBtn').addEventListener('click', openCustomScanDialog);
 
 /* ---------- 扫描历史 ---------- */
 async function loadScanHistory() {
