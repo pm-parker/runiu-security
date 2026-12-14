@@ -72,23 +72,39 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 errors = []
 with sync_playwright() as p:
     b = p.chromium.launch(executable_path=None, args=["--no-sandbox"])
-    pg = b.new_page(viewport={"width": 1100, "height": 900})
+    pg = b.new_page(viewport={"width": 1280, "height": 860})
     pg.on("pageerror", lambda e: errors.append("pageerror: " + str(e)))
     pg.on("console", lambda m: errors.append("console.error: " + m.text) if m.type == "error" else None)
     pg.goto("http://127.0.0.1:%d/" % port)
     pg.wait_for_timeout(2000)
 
     def go(page_id):
-        pg.evaluate("(id)=>{document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.page===id));document.querySelectorAll('.page').forEach(p=>p.classList.toggle('active',p.id===id));}", page_id)
+        # 优先点真实侧栏导航（同步高亮 + 页标题），窄屏 tab 兼底
+        nav = pg.query_selector('.nav-item[data-page="%s"]' % page_id)
+        if nav and nav.is_visible():
+            nav.click()
+        else:
+            pg.evaluate("(id)=>{document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.page===id));document.querySelectorAll('.page').forEach(p=>p.classList.toggle('active',p.id===id));}", page_id)
         pg.wait_for_timeout(500)
 
     def shot(name):
         pg.screenshot(path=os.path.join(out, name + ".png"), full_page=True)
 
     go("page-home"); shot("01-home")
-    go("page-protect"); shot("02-protect-engines")
+    # 扫描环菜单展开态
+    pg.click("#scanMoreBtn"); pg.wait_for_timeout(400)
+    shot("02-home-scan-menu")
+    pg.click("body"); pg.wait_for_timeout(300)
+    # 深色模式首页
+    pg.click("#themeBtn"); pg.wait_for_timeout(600)
+    shot("03-home-dark")
+    pg.click("#themeBtn"); pg.wait_for_timeout(400)
+    go("page-protect"); shot("04-protect-engines")
     pg.evaluate("()=>{document.getElementById('engAvToggle').click();}"); pg.wait_for_timeout(1800)
-    shot("03-protect-av-off")
+    shot("05-protect-av-off")
+    go("page-virus"); shot("06-virus-yara")
+    go("page-schedule"); shot("07-schedule")
+    go("page-protect")
     go("page-virus"); shot("04-virus-yara")
     go("page-protect")
     pg.evaluate("()=>{document.getElementById('engAvToggle').click();}"); pg.wait_for_timeout(1500)

@@ -1,5 +1,5 @@
 appname               = elastic-defend
-version               = 3.2.4
+version               = 3.3.0
 display_name          = 飞牛安全中心
 desc                  = 飞牛安全中心：本地文件安全扫描与落地监控。ClamAV 病毒库 + YARA-X 行为规则双引擎，支持快速/全盘/指定目录/定时四种扫描，只监控飞牛授权目录，非 root 运行、不开放端口、不改系统配置
 maintainer            = pm-parker
@@ -10,4 +10,4 @@ os_min_version        = 1.1.0
 desktop_uidir         = ui
 desktop_applaunchname = elastic-defend.main
 ctl_stop              = true
-changelog             = V3.2.4: 修复「上次扫描」结果混入实时防护记录（findings_detail 只取本次扫描 ctl.findings，完成后冻结）；V3.2.3: 双引擎结果合并——同一文件 ClamAV+YARA 都命中时合为一条（engine=clamav+yara），不再互相短路；findings 统一带 engine 字段；V3.2.2: 病毒库与 YARA 规则库迁到持久目录 $PKGVAR/appdata（此前放应用目录，升级即丢、每次重下 100MB+）；包内置种子库（ClamAV 3.64M 签名 + yara-forge 11835 条规则），升级/首装/无公网均开箱即用；修复升级/停应用后旧 clamd 变孤儿（SIGTERM 不走 finally）——server 优雅退出 + 启动前清同用户孤儿 clamd + 停止脚本兜底；YARA 状态文案随库状态实时刷新；V3.2.1: 修复 YARA 规则在线更新被 GitHub API 匿名限流（60 次/小时，共享出口 IP 必撞 403）——改走 releases/latest/download 重定向直链；V3.2.0: 新增 YARA-X 行为规则引擎（VirusTotal 开源，静态链接零依赖），与 ClamAV 双引擎并行，可在「防护」页独立开关；支持规则集在线更新与定时自动更新；修复 post() 未定义导致所有设置按钮失效
+changelog             = V3.3.0: 全新交互视觉（参考趋势/ESET/小红伞）——左侧固定导航（总览/防护/病毒库/定时扫描）+ 顶栏模式胶囊与深色切换；首页大号扫描环（点击环体直接快速扫描、下拉选择全盘/指定目录/定时）+ 三张快捷卡；扫描中横幅变蓝实时进度；统一 14px 圆角卡片/8px 表单/200ms 缓动；移动端底部标签栏

@@ -36,30 +36,59 @@ function pill(text, cls) {
 }
 
 /* ---------- 首页：状态 + 扫描 ---------- */
+/* 横幅/胶囊/状态栏联动：state = ok | warn | danger | scan */
+function setBanner(state, title, sub, side) {
+  const b = $('statusBanner');
+  if (!b) return;
+  b.className = 'banner ' + (state === 'ok' ? 'ok' : state === 'danger' ? 'danger' : state === 'scan' ? 'scan' : 'warn');
+  $('verdict').textContent = title;
+  $('verdictSub').textContent = sub || '';
+  const sd = $('bannerSide');
+  clear(sd);
+  if (side) sd.textContent = side;
+  const chip = $('modeChip');
+  chip.className = 'mode-chip' + (state === 'ok' ? ' live' : state === 'danger' ? ' bad' : '');
+  if (state === 'ok') chip.textContent = '防护运行中';
+  else if (state === 'danger') chip.textContent = '需要处理';
+  else if (state === 'scan') chip.textContent = '扫描中';
+  else chip.textContent = '需要注意';
+  const dot = $('sbDot');
+  if (dot) dot.className = 'sb-dot' + (state === 'ok' ? ' ok' : state === 'danger' ? ' bad' : '');
+}
+
 async function loadStatus() {
   st = await api('/api/status');
   if (!st) {
-    $('verdict').textContent = '无法连接本地引擎';
-    $('verdict').className = 'verdict risk';
-    $('verdictSub').textContent = '请确认应用已在飞牛应用中心启动';
+    setBanner('danger', '无法连接本地引擎', '请确认应用已在飞牛应用中心启动');
+    const se = $('sbEngine');
+    if (se) se.textContent = '引擎离线';
     return;
   }
   const ok = st.euid !== 0 && st.network.listen_tcp === false;
-  $('verdict').textContent = ok ? '本地防护已就绪' : '运行环境异常';
-  $('verdict').className = 'verdict ' + (ok ? 'safe' : 'risk');
-  $('verdictSub').textContent = ok
-    ? '非 root 运行 · 零端口 · ' + enginesShort(st) + ' + ' + st.rules.heuristic + ' 条启发式'
-    : '检测到 root 运行或异常监听，请重新安装';
+  const lastScan = (await api('/api/history?limit=20') || {}).items || [];
+  const last = lastScan.filter((x) => x.kind === 'scan_start').slice(-1)[0];
+  setBanner(ok ? 'ok' : 'danger', ok ? '受保护' : '运行环境异常',
+    ok ? '非 root 运行 · 零端口 · ' + enginesShort(st) + ' · ' + st.rules.heuristic + ' 条启发式规则'
+       : '检测到 root 运行或异常监听，请重新安装',
+    ok && last ? '上次扫描 ' + fmtTs(last.ts) : '');
+  const se = $('sbEngine');
+  if (se) se.textContent = '引擎：' + enginesShort(st);
   renderBoundary(st);
   renderProtect(st);
   renderVirus();
   renderYara();
   renderEngines();
-  const jobs = (await api('/api/schedule') || {}).jobs || [];
+  const sch = await api('/api/schedule') || {};
+  const jobs = sch.jobs || [];
+  const enabledJobs = jobs.filter((j) => j.enabled);
   const sub = $('schedSub');
   clear(sub);
-  sub.textContent = jobs.filter((j) => j.enabled).length ? jobs.filter((j) => j.enabled).length + ' 个任务' : '未设置';
-  renderSchedule(jobs, (await api('/api/schedule') || {}).presets || {});
+  sub.textContent = enabledJobs.length ? enabledJobs.length + ' 个任务' : '未设置';
+  const qsub = $('qcardSchedSub');
+  if (qsub) qsub.textContent = enabledJobs.length ? enabledJobs.map((j) => CRON_LABEL[j.cron] || j.cron).join('、') : '未设置定时任务';
+  const usub = $('qcardUpdateSub');
+  if (usub) usub.textContent = 'ClamAV ' + ((st.av && st.av.db_ready) ? '库已就绪' : '库未就绪') + ' · YARA ' + ((st.yara && st.yara.db_ready) ? '规则就绪' : '规则未就绪');
+  renderSchedule(jobs, sch.presets || {});
 }
 
 function renderBoundary(s) {
@@ -121,7 +150,28 @@ function renderScan(s) {
   const fill = $('progFill');
   const pct = s.state === 'done' ? 100 : Math.min(96, Math.round((s.files / 4000) * 100) || (active ? 4 : 0));
   fill.style.width = pct + '%';
-  fill.style.background = s.findings ? 'linear-gradient(90deg,#d97706,#f59e0b)' : '';
+  fill.style.background = s.findings ? 'var(--warn)' : '';
+  // 扫描环联动：跑动时环变进度条，横幅变蓝
+  const ring = $('scanRingMain');
+  if (ring) {
+    ring.classList.toggle('running', active);
+    const C = 339.292;
+    $('ringPct').textContent = pct + '%';
+    $('ringArcMain').style.strokeDashoffset = String(C * (1 - pct / 100));
+    $('ringArcMain').style.stroke = s.findings ? 'var(--warn)' : (active ? 'var(--accent)' : '');
+    const rs = $('ringSub');
+    if (rs) rs.textContent = active ? '正在' + (MODE_LABEL[s.mode] || '扫描') : '点击开始快速扫描';
+  }
+  // 横幅：扫描中变蓝；结束后回到全局状态（环境异常时保持 danger）
+  const envBad = st && (st.euid === 0 || (st.network && st.network.listen_tcp !== false));
+  if (active) {
+    setBanner('scan', '正在扫描', (MODE_LABEL[s.mode] || '扫描') + ' · 已检查 ' + (s.files || 0).toLocaleString() + ' 个文件' + (s.findings ? ' · 发现 ' + s.findings + ' 个可疑' : ''), '用时 ' + fmtDur(s.elapsed));
+  } else if (envBad) {
+    setBanner('danger', '运行环境异常', '检测到 root 运行或异常监听，请重新安装', '');
+  } else {
+    const lastSub = st ? '非 root 运行 · 零端口 · ' + enginesShort(st) : '';
+    setBanner('ok', '受保护', lastSub, '');
+  }
   const meta = $('progMeta');
   clear(meta);
   const a = el('span', null, '已检查 ' + (s.files || 0).toLocaleString() + ' 个文件 · 跳过 ' + (s.skipped || 0) + ' · ' + fmtBytes(s.bytes));
@@ -536,7 +586,7 @@ $('engYaraToggle').addEventListener('change', async (e) => {
 (function fillTimeSelects() {
   [$('avUpdateTime'), $('yaraUpdateTime')].forEach((sel) => {
     for (let h = 0; h < 24; h++) {
-      for (const m of ['00', '30']) {
+      for (const m of ['00', '15', '30', '45']) {
         const v = String(h).padStart(2, '0') + ':' + m;
         const o = el('option', '', v);
         o.value = v;
