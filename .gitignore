@@ -12,3 +12,8 @@ fpk/dist/
 fpk/app/cav/db-seed/
 fpk/app/yara/seed.*
 test/samples/
+
+# 运行期产物（本地沙箱测试残留，不入库）
+fpk/app/appdata/
+fpk/app/var/
+scripts/__pycache__/
