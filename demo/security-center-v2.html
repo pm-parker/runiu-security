@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>飞牛安全中心 V2.0 · 设计 DEMO</title>
+<style>
+  :root {
+    --blue: #2563EB; --blue-deep: #1D4ED8; --blue-soft: rgba(37,99,235,.10);
+    --green: #00B056; --green-soft: rgba(0,176,86,.12);
+    --amber: #F59E0B; --amber-soft: rgba(245,158,11,.13);
+    --red: #EF4444; --red-soft: rgba(239,68,68,.12);
+    --shell-bg: #EEF3FA;
+    --surface: #FFFFFF; --surface-subtle: #F1F5F9;
+    --ink: #0F172A; --ink-2: #334155; --muted: #64748B;
+    --line: rgba(15,23,42,.09);
+    --shadow-sm: 0 1px 2px rgba(15,23,42,.05), 0 1px 3px rgba(15,23,42,.03);
+    --shadow-md: 0 10px 28px rgba(15,23,42,.08);
+    --ring-track: #E2E8F0;
+    --ease: cubic-bezier(.4,0,.2,1);
+  }
+  body.dark {
+    --shell-bg: #0D1321; --surface: #162033; --surface-subtle: rgba(148,163,184,.10);
+    --ink: #F8FAFC; --ink-2: #CBD5E1; --muted: #94A3B8;
+    --line: rgba(148,163,184,.16); --ring-track: rgba(148,163,184,.18);
+    --shadow-md: 0 12px 30px rgba(0,0,0,.4);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+    color: var(--ink); background: var(--shell-bg);
+    font-size: 13.5px; line-height: 1.5; -webkit-font-smoothing: antialiased;
+    transition: background .3s var(--ease), color .3s var(--ease);
+  }
+  .ico { width: 1em; height: 1em; vertical-align: -.14em; fill: none;
+         stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* ================= 窗口外壳（模拟飞牛应用窗口） ================= */
+  .window { max-width: 1120px; margin: 22px auto; background: var(--surface);
+    border: 1px solid var(--line); border-radius: 14px; overflow: hidden;
+    box-shadow: var(--shadow-md); }
+
+  /* ================= 顶部横幅（对应可牛顶部蓝条） ================= */
+  .banner {
+    display: flex; align-items: center; gap: 12px; padding: 14px 20px;
+    background: linear-gradient(120deg, #1E40AF 0%, #2563EB 55%, #3B82F6 100%);
+    color: #fff; position: relative;
+  }
+  body.dark .banner { background: linear-gradient(120deg, #172554 0%, #1E3A8A 60%, #1E40AF 100%); }
+  .banner .logo { width: 40px; height: 40px; flex-shrink: 0; }
+  .banner .brand h1 { font-size: 19px; font-weight: 800; letter-spacing: .5px; display: inline-block; }
+  .banner .ver { font-size: 11px; background: rgba(255,255,255,.22); border: 1px solid rgba(255,255,255,.35);
+    padding: 1px 8px; border-radius: 999px; margin-left: 8px; vertical-align: 3px; font-weight: 600; }
+  .banner .slogan { font-size: 12px; opacity: .85; margin-top: 1px; }
+  .banner .spacer { flex: 1; }
+  .banner .win-btns { display: flex; gap: 8px; align-items: center; }
+  .banner .wbtn { width: 28px; height: 28px; border-radius: 8px; border: 1px solid rgba(255,255,255,.3);
+    background: rgba(255,255,255,.12); color: #fff; display: flex; align-items: center; justify-content: center;
+    cursor: pointer; transition: background .2s var(--ease); }
+  .banner .wbtn:hover { background: rgba(255,255,255,.25); }
+  .banner .wbtn .ico { width: 15px; height: 15px; }
+
+  /* ================= 页签导航（对应可牛五个页签） ================= */
+  .tabbar { display: flex; gap: 4px; padding: 10px 16px 0; background: var(--surface);
+    border-bottom: 1px solid var(--line); overflow-x: auto; }
+  .tab {
+    display: flex; align-items: center; gap: 7px; padding: 10px 20px 11px; cursor: pointer;
+    font-size: 13.5px; font-weight: 650; color: var(--muted); white-space: nowrap;
+    border-radius: 10px 10px 0 0; border: 1px solid transparent; border-bottom: none;
+    position: relative; top: 1px; transition: color .2s var(--ease), background .2s var(--ease);
+  }
+  .tab .ico { width: 17px; height: 17px; }
+  .tab:hover:not(.active) { color: var(--ink-2); background: var(--surface-subtle); }
+  .tab.active {
+    color: var(--blue); background: var(--surface); border-color: var(--line);
+  }
+  .tab.active::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: -1px; height: 2px;
+    background: var(--surface); }
+  .tab .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--red); }
+
+  /* ================= 主体三栏（对应可牛：左侧状态+扫描按钮 / 右侧功能推荐） ================= */
+  .body-grid { display: grid; grid-template-columns: 1fr 300px; min-height: 480px; }
+  .main-col { padding: 20px 24px; border-right: 1px solid var(--line); }
+  .side-col { padding: 18px 18px; background: var(--surface-subtle); }
+  @media (max-width: 900px) { .body-grid { grid-template-columns: 1fr; } .main-col { border-right: none; } }
+
+  .page { display: none; }
+  .page.active { display: block; animation: pageIn .3s var(--ease); }
+  @keyframes pageIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+  /* ---- 扫描状态行（对应可牛"上次扫描时间…未发现病毒"） ---- */
+  .status-line { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-2);
+    padding: 10px 14px; background: var(--green-soft); border-radius: 10px; }
+  .status-line.warn { background: var(--amber-soft); }
+  .status-line .ico { width: 17px; height: 17px; color: var(--green); flex-shrink: 0; }
+  .status-line.warn .ico { color: var(--amber); }
+
+  /* ---- 三个大扫描按钮（对应可牛 快速/全盘/自定义扫描） ---- */
+  .scan-stack { display: flex; flex-direction: column; align-items: center; gap: 16px; margin: 30px 0 22px; }
+  .scan-btn {
+    position: relative; width: min(400px, 92%);
+    display: flex; align-items: center; justify-content: center; gap: 12px;
+    border: 1px solid var(--line); cursor: pointer; font-size: 17px; font-weight: 750;
+    color: var(--ink); background: linear-gradient(180deg, var(--surface) 0%, var(--surface-subtle) 100%);
+    padding: 17px 0; border-radius: 16px; box-shadow: var(--shadow-sm);
+    transition: transform .15s var(--ease), box-shadow .15s var(--ease), border-color .2s;
+  }
+  .scan-btn .ico { width: 24px; height: 24px; color: var(--blue); }
+  .scan-btn:hover { transform: translateY(-2px); box-shadow: var(--shadow-md); border-color: rgba(37,99,235,.4); }
+  .scan-btn:active { transform: translateY(0) scale(.985); }
+  .scan-btn .rec {
+    position: absolute; right: 18px; top: 50%; transform: translateY(-50%);
+    font-size: 11px; font-weight: 700; color: #fff; background: var(--green);
+    padding: 2px 9px; border-radius: 999px;
+  }
+  .scan-btn.primary { background: linear-gradient(135deg, var(--blue), var(--blue-deep)); color: #fff;
+    border-color: var(--blue-deep); box-shadow: 0 6px 18px rgba(37,99,235,.35); }
+  .scan-btn.primary .ico { color: #fff; }
+  .scan-btn.primary:hover { box-shadow: 0 9px 24px rgba(37,99,235,.45); }
+  .scan-btn[disabled] { opacity: .6; cursor: wait; }
+
+  /* ---- 扫描进度 ---- */
+  .scan-progress { width: min(460px, 92%); margin: -8px auto 18px; display: none; }
+  .scan-progress.show { display: block; }
+  .progress-track { height: 8px; border-radius: 999px; background: var(--ring-track); overflow: hidden; }
+  .progress-fill { height: 100%; width: 0%; border-radius: 999px;
+    background: linear-gradient(90deg, var(--blue), #60A5FA); transition: width .3s var(--ease); }
+  .progress-label { text-align: center; color: var(--muted); font-size: 12px; margin-top: 6px; }
+
+  /* ---- 引擎状态行（对应可牛"双引擎状态"） ---- */
+  .engine-row { display: flex; align-items: center; gap: 18px; flex-wrap: wrap;
+    padding: 10px 14px; border: 1px dashed var(--line); border-radius: 10px; font-size: 12.5px; color: var(--ink-2); }
+  .engine-row .st { display: flex; align-items: center; gap: 6px; }
+  .engine-row .st .ico { width: 15px; height: 15px; }
+  .st.ok .ico { color: var(--green); } .st.bad .ico { color: var(--red); }
+  .engine-row a { color: var(--blue); cursor: pointer; text-decoration: none; font-weight: 600; }
+
+  /* ---- 右侧"安全推荐"（对应可牛"功能推荐"） ---- */
+  .side-title { font-size: 13.5px; font-weight: 750; margin-bottom: 12px; display: flex; align-items: center; gap: 6px; }
+  .side-title .ico { color: var(--blue); }
+  .rec-item { display: flex; align-items: center; gap: 8px; padding: 9px 0;
+    border-bottom: 1px dashed var(--line); font-size: 12.5px; }
+  .rec-item:last-of-type { border-bottom: none; }
+  .rec-item .bullet { width: 6px; height: 6px; border-radius: 50%; background: var(--green); flex-shrink: 0; }
+  .rec-item.hot .bullet { background: var(--red); }
+  .rec-item .txt { flex: 1; color: var(--ink-2); }
+  .rec-item .txt b { color: var(--red); }
+  .rec-item .act { color: var(--blue); cursor: pointer; font-weight: 650; white-space: nowrap; }
+  .rec-item .act:hover { text-decoration: underline; }
+
+  .side-score { margin-top: 18px; padding: 14px; border-radius: 12px; text-align: center;
+    background: linear-gradient(135deg, rgba(0,176,86,.10), rgba(37,99,235,.10)); border: 1px solid var(--line); }
+  .side-score .num { font-size: 34px; font-weight: 800; color: var(--green); line-height: 1.1; }
+  .side-score .lbl { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .side-score .bar { height: 6px; border-radius: 999px; background: var(--ring-track); margin-top: 10px; overflow: hidden; }
+  .side-score .bar i { display: block; height: 100%; width: 92%; border-radius: 999px;
+    background: linear-gradient(90deg, var(--green), #34D399); }
+
+  /* ================= 底部状态栏（对应可牛底部版本栏） ================= */
+  .statusbar { display: flex; align-items: center; gap: 22px; flex-wrap: wrap;
+    padding: 9px 20px; border-top: 1px solid var(--line); background: var(--surface-subtle);
+    font-size: 11.5px; color: var(--muted); }
+  .statusbar .st { display: flex; align-items: center; gap: 5px; }
+  .statusbar .st .ico { width: 13px; height: 13px; }
+  .statusbar .st.ok .ico { color: var(--green); }
+  .statusbar .st.bad .ico { color: var(--red); }
+  .statusbar b { color: var(--ink-2); font-weight: 650; }
+  .statusbar .spacer { flex: 1; }
+
+  /* ================= 通用组件 ================= */
+  .sec-title { display: flex; align-items: center; gap: 8px; margin: 20px 0 10px; font-size: 14.5px; font-weight: 750; }
+  .sec-title .ico { color: var(--muted); }
+  .sec-title .count { font-size: 11.5px; color: var(--muted); font-weight: 500;
+    background: var(--surface-subtle); padding: 1px 8px; border-radius: 999px; }
+  .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+    box-shadow: var(--shadow-sm); overflow: hidden; }
+  .list-item { display: flex; align-items: center; gap: 12px; padding: 12px 16px;
+    border-bottom: 1px solid var(--line); }
+  .list-item:last-child { border-bottom: none; }
+  .list-item .main { flex: 1; min-width: 0; }
+  .list-item .t1 { font-weight: 650; font-size: 13px; }
+  .list-item .t2 { color: var(--muted); font-size: 11.5px; margin-top: 1px; }
+  .badge { font-size: 11px; padding: 2px 9px; border-radius: 999px; font-weight: 650;
+    background: var(--surface-subtle); color: var(--ink-2); }
+  .badge.ok { background: var(--green-soft); color: var(--green); }
+  .badge.warn { background: var(--amber-soft); color: var(--amber); }
+  .badge.danger { background: var(--red-soft); color: var(--red); }
+  .mini-btn { display: inline-flex; align-items: center; gap: 5px;
+    border: 1px solid var(--line); background: var(--surface); color: var(--ink-2);
+    border-radius: 8px; padding: 6px 13px; cursor: pointer; font-size: 12px; font-weight: 600;
+    transition: border-color .2s, color .2s, transform .1s; }
+  .mini-btn:hover { border-color: var(--blue); color: var(--blue); }
+  .mini-btn:active { transform: scale(.96); }
+  .mini-btn.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+  .mini-btn.primary:hover { background: var(--blue-deep); }
+
+  /* 防护模块开关卡片 */
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
+  .mod-card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+    padding: 14px 16px; display: flex; align-items: center; gap: 12px; box-shadow: var(--shadow-sm); }
+  .mod-card .ico-wrap { width: 34px; height: 34px; border-radius: 9px; display: flex;
+    align-items: center; justify-content: center; flex-shrink: 0; background: var(--green-soft); color: var(--green); }
+  .mod-card.off .ico-wrap { background: var(--red-soft); color: var(--red); }
+  .mod-card .info { flex: 1; min-width: 0; }
+  .mod-card .name { font-weight: 650; font-size: 13px; }
+  .mod-card .desc { color: var(--muted); font-size: 11.5px; margin-top: 1px; }
+  .switch { width: 38px; height: 21px; border-radius: 999px; background: var(--green);
+    position: relative; cursor: pointer; flex-shrink: 0; transition: background .2s; }
+  .switch::after { content: ""; position: absolute; top: 2px; right: 2px; width: 17px; height: 17px;
+    border-radius: 50%; background: #fff; transition: all .2s var(--ease); box-shadow: 0 1px 3px rgba(0,0,0,.25); }
+  .mod-card.off .switch { background: var(--ring-track); }
+  .mod-card.off .switch::after { right: auto; left: 2px; }
+
+  /* toast */
+  .toast { position: fixed; bottom: 30px; left: 50%; transform: translateX(-50%) translateY(20px);
+    background: var(--ink); color: var(--surface); padding: 10px 18px; border-radius: 10px;
+    font-size: 12.5px; opacity: 0; pointer-events: none; transition: all .25s var(--ease); z-index: 99; }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute"><defs>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 2 L20 5.5 V11 C20 16.5 16.9 20.4 12 22 C7.1 20.4 4 16.5 4 11 V5.5 Z"/><path d="M8.5 11.5 L11 14 L15.5 9"/></symbol>
+  <symbol id="i-shield-alert" viewBox="0 0 24 24"><path d="M12 2 L20 5.5 V11 C20 16.5 16.9 20.4 12 22 C7.1 20.4 4 16.5 4 11 V5.5 Z"/><path d="M12 7.5 V12.5"/><path d="M12 16 V16.01"/></symbol>
+  <symbol id="i-scan" viewBox="0 0 24 24"><path d="M4 8 V5.5 A1.5 1.5 0 0 1 5.5 4 H8 M16 4 H18.5 A1.5 1.5 0 0 1 20 5.5 V8 M20 16 V18.5 A1.5 1.5 0 0 1 18.5 20 H16 M8 20 H5.5 A1.5 1.5 0 0 1 4 18.5 V16"/><path d="M4 12 H20"/></symbol>
+  <symbol id="i-hdd" viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="9" rx="2"/><path d="M3 13 H8 L10 15.5 H14 L16 13 H21"/><circle cx="17.5" cy="10.8" r=".6" fill="currentColor"/></symbol>
+  <symbol id="i-folder-scan" viewBox="0 0 24 24"><path d="M3 7 A2 2 0 0 1 5 5 H9 L11 7 H19 A2 2 0 0 1 21 9 V17 A2 2 0 0 1 19 19 H5 A2 2 0 0 1 3 17 Z"/><path d="M9 13 H15"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 L5 13.5 H11 L10 22 L19 9.5 H13 Z"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7 A2 2 0 0 1 5 5 H9 L11 7 H19 A2 2 0 0 1 21 9 V17 A2 2 0 0 1 19 19 H5 A2 2 0 0 1 3 17 Z"/></symbol>
+  <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.5 6.5 A4.5 4.5 0 0 1 20.8 4.8 L17.5 8 L19 10.5 L22 10.2 A4.5 4.5 0 0 1 15 15.5 L8 22 L4.5 18.5 L11 11.5 A4.5 4.5 0 0 1 14.5 6.5 Z" transform="scale(.95) translate(.5,.5)"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12.5 L11 15.5 L16.5 9"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 L22 20 H2 Z"/><path d="M12 9.5 V14"/><path d="M12 17 V17.01"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5 V5 M12 19 V21.5 M2.5 12 H5 M19 12 H21.5 M5.3 5.3 L7 7 M17 17 L18.7 18.7 M18.7 5.3 L17 7 M7 17 L5.3 18.7"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5 A8.5 8.5 0 1 1 9.5 4 A7 7 0 0 0 20 14.5 Z"/></symbol>
+  <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5 A2.5 2.5 0 1 1 13.5 11.5 C12.5 12.3 12 13 12 14"/><path d="M12 17 V17.01"/></symbol>
+  <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 18 A4.5 4.5 0 0 1 6.5 9 A6 6 0 0 1 18 9.5 A4 4 0 0 1 17.5 18 Z"/></symbol>
+  <symbol id="i-db" viewBox="0 0 24 24"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.8"/><path d="M4.5 5.5 V12 C4.5 13.6 7.9 14.8 12 14.8 C16.1 14.8 19.5 13.6 19.5 12 V5.5"/><path d="M4.5 12 V18.5 C4.5 20.1 7.9 21.3 12 21.3 C16.1 21.3 19.5 20.1 19.5 18.5 V12"/></symbol>
+  <symbol id="i-bug" viewBox="0 0 24 24"><path d="M8 9 A4 4 0 0 1 16 9 V13 A4 4 0 0 1 8 13 Z"/><path d="M12 5 V3.5 M5 9.5 H8 M16 9.5 H19 M5 15 H8 M16 15 H19 M6.5 6.5 L8.5 8.5 M17.5 6.5 L15.5 8.5 M6.5 17.5 L8.5 15.5 M17.5 17.5 L15.5 15.5"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5 V7.5 A4 4 0 0 1 16 7.5 V10.5"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8.5" r="3.5"/><path d="M3 19 A6 6 0 0 1 15 19"/><path d="M16 5.5 A3.5 3.5 0 0 1 16 12"/><path d="M17 13.5 A6 6 0 0 1 21 19"/></symbol>
+  <symbol id="i-firewall" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10 H21 M3 14.5 H21 M9 5 V10 M15 10 V14.5 M9 14.5 V19"/></symbol>
+</defs></svg>
+
+<div class="window">
+  <!-- ============ 顶部横幅 ============ -->
+  <div class="banner">
+    <svg class="logo" viewBox="0 0 64 64"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#34D399"/><stop offset="1" stop-color="#059669"/></linearGradient></defs>
+      <path d="M32 4 L56 13 V32 C56 47 45 56 32 60 C19 56 8 47 8 32 V13 Z" fill="url(#lg)"/>
+      <path d="M22 32 L29 39 L43 24" stroke="#fff" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <div class="brand">
+      <h1>飞牛安全中心</h1><span class="ver">V2.0 DEMO</span>
+      <div class="slogan">本地防护引擎 · 全部能力免费开放，无需任何授权</div>
+    </div>
+    <div class="spacer"></div>
+    <div class="win-btns">
+      <div class="wbtn" id="themeBtn" title="深/浅主题"><svg class="ico"><use href="#i-moon"/></svg></div>
+      <div class="wbtn" title="帮助"><svg class="ico"><use href="#i-help"/></svg></div>
+      <div class="wbtn" title="设置"><svg class="ico"><use href="#i-gear"/></svg></div>
+    </div>
+  </div>
+
+  <!-- ============ 页签导航 ============ -->
+  <div class="tabbar">
+    <div class="tab active" data-page="pg-scan"><svg class="ico"><use href="#i-shield"/></svg>查杀病毒</div>
+    <div class="tab" data-page="pg-realtime"><svg class="ico"><use href="#i-bolt"/></svg>实时保护</div>
+    <div class="tab" data-page="pg-share"><svg class="ico"><use href="#i-users"/></svg>共享安全<span class="dot"></span></div>
+    <div class="tab" data-page="pg-vuln"><svg class="ico"><use href="#i-wrench"/></svg>修复漏洞</div>
+    <div class="tab" data-page="pg-tool"><svg class="ico"><use href="#i-bug"/></svg>专杀工具</div>
+  </div>
+
+  <div class="body-grid">
+    <!-- ================= 左主栏 ================= -->
+    <div class="main-col">
+
+      <!-- ===== 页1：查杀病毒（默认首页，对应可牛主界面） ===== -->
+      <div class="page active" id="pg-scan">
+        <div class="status-line" id="scanStatusLine">
+          <svg class="ico"><use href="#i-check"/></svg>
+          <span>上次扫描时间 <b>2026-12-13 19:22</b>，扫描 128,442 个文件，未发现病毒，建议定期全盘扫描。</span>
+        </div>
+
+        <div class="scan-stack">
+          <button class="scan-btn primary" data-scan="快速扫描"><svg class="ico"><use href="#i-scan"/></svg>快速扫描<span class="rec">推荐</span></button>
+          <button class="scan-btn" data-scan="全盘扫描"><svg class="ico"><use href="#i-hdd"/></svg>全盘扫描</button>
+          <button class="scan-btn" data-scan="自定义扫描"><svg class="ico"><use href="#i-folder-scan"/></svg>自定义扫描</button>
+        </div>
+
+        <div class="scan-progress" id="scanProg">
+          <div class="progress-track"><div class="progress-fill" id="progFill"></div></div>
+          <div class="progress-label" id="progLabel">扫描中…</div>
+        </div>
+
+        <div class="engine-row">
+          <span class="st"><svg class="ico"><use href="#i-db"/></svg>引擎状态：</span>
+          <span class="st ok"><svg class="ico"><use href="#i-check"/></svg>本地防护引擎已开启</span>
+          <span class="st ok"><svg class="ico"><use href="#i-db"/></svg>规则库 2026.12.14 · 8 条生效</span>
+          <span class="spacer" style="flex:1"></span>
+          <a id="engineRetry">重试连接</a>
+        </div>
+
+        <div class="sec-title"><svg class="ico"><use href="#i-scan"/></svg>最近扫描记录</div>
+        <div class="panel">
+          <div class="list-item"><div class="main"><div class="t1">快速扫描</div><div class="t2">2026-12-13 19:22 · 耗时 3 分 12 秒 · 128,442 个文件</div></div><span class="badge ok">安全</span></div>
+          <div class="list-item"><div class="main"><div class="t1">全盘扫描</div><div class="t2">2026-12-10 03:00 · 计划任务 · 耗时 47 分 05 秒 · 2,310,884 个文件</div></div><span class="badge ok">安全</span></div>
+          <div class="list-item"><div class="main"><div class="t1">快速扫描</div><div class="t2">2026-12-08 21:40 · 发现 1 个威胁：Trojan.Encoder.f（已隔离）</div></div><span class="badge danger">1 威胁</span></div>
+        </div>
+      </div>
+
+      <!-- ===== 页2：实时保护 ===== -->
+      <div class="page" id="pg-realtime">
+        <div class="status-line"><svg class="ico"><use href="#i-check"/></svg>
+          <span id="modSummary"><b>2 / 2</b> 防护模块运行中，实时保护已全面开启。</span></div>
+        <div class="sec-title"><svg class="ico"><use href="#i-bolt"/></svg>防护模块 <span class="count">点击开关可启停</span></div>
+        <div class="grid" id="modGrid"></div>
+      </div>
+
+      <!-- ===== 页3：共享安全（NAS 场景专属，替代可牛"浏览器医生"） ===== -->
+      <div class="page" id="pg-share">
+        <div class="status-line warn"><svg class="ico"><use href="#i-alert"/></svg>
+          <span>发现 <b>2 个共享文件夹</b> 权限配置偏宽，建议复查匿名访问与 guest 写入权限。</span></div>
+        <div class="sec-title"><svg class="ico"><use href="#i-folder"/></svg>共享文件夹体检</div>
+        <div class="panel">
+          <div class="list-item"><div class="main"><div class="t1">/影视库</div><div class="t2">成员 12 人 · 只读为主 · 无匿名访问</div></div><span class="badge ok">安全</span><button class="mini-btn">详情</button></div>
+          <div class="list-item"><div class="main"><div class="t1">/备份</div><div class="t2">成员 3 人 · guest 可写入 · 建议收紧</div></div><span class="badge warn">注意</span><button class="mini-btn primary">去收紧</button></div>
+          <div class="list-item"><div class="main"><div class="t1">/公开下载</div><div class="t2">匿名可访问 · 30 天内无访问日志</div></div><span class="badge danger">风险</span><button class="mini-btn primary">去处理</button></div>
+        </div>
+        <div class="sec-title"><svg class="ico"><use href="#i-firewall"/></svg>防火墙与端口</div>
+        <div class="panel">
+          <div class="list-item"><div class="main"><div class="t1">外网暴露端口</div><div class="t2">仅 443（fnOS 网关）· 5900/8080 未暴露</div></div><span class="badge ok">低风险</span></div>
+          <div class="list-item"><div class="main"><div class="t1">SSH 登录审计</div><div class="t2">近 7 天 3 次成功登录，均来自内网 192.168.x.x</div></div><span class="badge ok">正常</span></div>
+        </div>
+      </div>
+
+      <!-- ===== 页4：修复漏洞 ===== -->
+      <div class="page" id="pg-vuln">
+        <div class="status-line warn"><svg class="ico"><use href="#i-alert"/></svg>
+          <span>发现 <b style="color:var(--red)">3 个高危漏洞</b>、5 个中危漏洞，建议立即修复。</span></div>
+        <div style="margin:12px 0 4px;display:flex;gap:10px">
+          <button class="mini-btn primary" onclick="toast('一键修复已启动（演示）')">一键修复全部</button>
+          <button class="mini-btn" onclick="toast('已忽略低危项（演示）')">忽略低危</button>
+        </div>
+        <div class="sec-title"><svg class="ico"><use href="#i-wrench"/></svg>漏洞列表 <span class="count">8 项</span></div>
+        <div class="panel">
+          <div class="list-item"><div class="main"><div class="t1">OpenSSL CVE-2026-31882</div><div class="t2">影响 elastic-agent 9.x · 远程可触发拒绝服务</div></div><span class="badge danger">高危</span><button class="mini-btn primary">修复</button></div>
+          <div class="list-item"><div class="main"><div class="t1">Linux kernel CVE-2026-22441</div><div class="t2">本地提权 · fnOS 6.12 内核热补丁可用</div></div><span class="badge danger">高危</span><button class="mini-btn primary">修复</button></div>
+          <div class="list-item"><div class="main"><div class="t1">Samba CVE-2026-1107</div><div class="t2">共享访问越权读取 · 建议升级至 4.21.3</div></div><span class="badge danger">高危</span><button class="mini-btn primary">修复</button></div>
+          <div class="list-item"><div class="main"><div class="t1">curl CVE-2026-0912</div><div class="t2">中危 · 随系统更新修复</div></div><span class="badge warn">中危</span><button class="mini-btn">修复</button></div>
+        </div>
+      </div>
+
+      <!-- ===== 页5：专杀工具 ===== -->
+      <div class="page" id="pg-tool">
+        <div class="sec-title"><svg class="ico"><use href="#i-bug"/></svg>专杀工具库</div>
+        <div class="grid">
+          <div class="mod-card"><div class="ico-wrap" style="background:var(--red-soft);color:var(--red)"><svg class="ico" style="width:18px;height:18px"><use href="#i-bug"/></svg></div>
+            <div class="info"><div class="name">勒索病毒专杀</div><div class="desc">扫描加密后缀文件与勒索备注 · 定位感染源</div></div>
+            <button class="mini-btn primary" onclick="toast('勒索专杀已启动（演示）')">启动</button></div>
+          <div class="mod-card"><div class="ico-wrap" style="background:var(--amber-soft);color:var(--amber)"><svg class="ico" style="width:18px;height:18px"><use href="#i-folder"/></svg></div>
+            <div class="info"><div class="name">共享目录挖矿专杀</div><div class="desc">扫描共享文件夹内可疑矿池脚本与定时任务</div></div>
+            <button class="mini-btn primary" onclick="toast('挖矿专杀已启动（演示）')">启动</button></div>
+          <div class="mod-card"><div class="ico-wrap"><svg class="ico" style="width:18px;height:18px"><use href="#i-lock"/></svg></div>
+            <div class="info"><div class="name">弱口令检测</div><div class="desc">系统账号 + 共享账号弱密码批量体检</div></div>
+            <button class="mini-btn primary" onclick="toast('弱口令检测已启动（演示）')">启动</button></div>
+          <div class="mod-card"><div class="ico-wrap"><svg class="ico" style="width:18px;height:18px"><use href="#i-users"/></svg></div>
+            <div class="info"><div class="name">异常登录排查</div><div class="desc">近 30 天登录来源、失败尝试与异地登录分析</div></div>
+            <button class="mini-btn primary" onclick="toast('异常登录排查已启动（演示）')">启动</button></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================= 右侧栏（对应可牛"功能推荐"） ================= -->
+    <div class="side-col">
+      <div class="side-title"><svg class="ico"><use href="#i-shield"/></svg>安全推荐：</div>
+      <div class="rec-item"><span class="bullet"></span><span class="txt">实时保护已开启</span><span class="act" data-goto="pg-realtime">更改设置</span></div>
+      <div class="rec-item"><span class="bullet"></span><span class="txt">恶意软件防护运行正常</span><span class="act" data-goto="pg-realtime">查看详情</span></div>
+      <div class="rec-item hot"><span class="bullet"></span><span class="txt">发现 <b>3 个高危漏洞</b></span><span class="act" data-goto="pg-vuln">立即修复</span></div>
+      <div class="rec-item hot"><span class="bullet"></span><span class="txt"><b>2 个共享目录权限偏宽</b></span><span class="act" data-goto="pg-share">去处理</span></div>
+      <div class="rec-item"><span class="bullet"></span><span class="txt">系统异常不能上网？</span><span class="act" onclick="toast('网络诊断已启动（演示）')">立即诊断</span></div>
+      <div class="rec-item"><span class="bullet"></span><span class="txt">发现病毒无法清除？</span><span class="act" data-goto="pg-tool">专杀工具</span></div>
+
+      <div class="side-score">
+        <div class="num">92<span style="font-size:15px;font-weight:600;color:var(--muted)"> / 100</span></div>
+        <div class="lbl">当前安全分 · 状态良好</div>
+        <div class="bar"><i></i></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 底部状态栏 ============ -->
+  <div class="statusbar">
+    <span class="st">主程序版本：<b>V2.0.0-demo</b></span>
+    <span class="st ok"><svg class="ico"><use href="#i-check"/></svg>已是最新</span>
+    <span class="st">病毒库版本：<b>2026.12.14.1144</b></span>
+    <span class="st ok"><svg class="ico"><use href="#i-db"/></svg>病毒库检测正常</span>
+    <span class="spacer"></span>
+    <span class="st">引擎：本地防护引擎 · 监听 127.0.0.1</span>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 2200); }
+
+/* ---- 页签切换 ---- */
+function goto(pageId) {
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.page === pageId));
+  document.querySelectorAll('.page').forEach(p => p.classList.toggle('active', p.id === pageId));
+}
+document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () => goto(t.dataset.page)));
+document.querySelectorAll('[data-goto]').forEach(a => a.addEventListener('click', () => goto(a.dataset.goto)));
+
+/* ---- 主题切换 ---- */
+$('themeBtn').addEventListener('click', () => document.body.classList.toggle('dark'));
+
+/* ---- 模拟扫描动画 ---- */
+const phases = ['正在初始化扫描引擎…','正在扫描系统关键目录…','正在扫描共享文件夹…','正在扫描用户数据…','正在比对病毒特征库…','扫描完成'];
+document.querySelectorAll('.scan-btn').forEach(btn => btn.addEventListener('click', () => {
+  const prog = $('scanProg'), fill = $('progFill'), label = $('progLabel');
+  prog.classList.add('show'); fill.style.width = '0%';
+  document.querySelectorAll('.scan-btn').forEach(b => b.disabled = true);
+  let p = 0, ph = 0;
+  const total = btn.dataset.scan === '全盘扫描' ? 9000 : 4500;
+  const iv = setInterval(() => {
+    p += 100 / (total / 120);
+    fill.style.width = Math.min(p, 100) + '%';
+    const scanned = Math.round(2310884 * Math.min(p, 100) / 100);
+    label.textContent = phases[Math.min(ph, phases.length - 1)] + ' · 已扫描 ' + scanned.toLocaleString() + ' 个文件';
+    if (p > (ph + 1) * 16) ph++;
+    if (p >= 100) {
+      clearInterval(iv);
+      label.textContent = '扫描完成 · 未发现威胁';
+      document.querySelectorAll('.scan-btn').forEach(b => b.disabled = false);
+      const line = $('scanStatusLine');
+      line.className = 'status-line';
+      while (line.firstChild) line.removeChild(line.firstChild);
+      const okIco = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      okIco.setAttribute('class', 'ico');
+      const okUse = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+      okUse.setAttribute('href', '#i-check');
+      okIco.appendChild(okUse);
+      const span = document.createElement('span');
+      span.textContent = btn.dataset.scan + ' 完成 · 扫描 2,310,884 个文件，未发现病毒，NAS 状态良好。';
+      const b = document.createElement('b');
+      b.textContent = '未发现病毒';
+      span.insertBefore(b, span.childNodes[0]);
+      line.appendChild(okIco);
+      line.appendChild(span);
+      setTimeout(() => prog.classList.remove('show'), 1800);
+      toast(btn.dataset.scan + '完成，未发现威胁');
+    }
+  }, 120);
+}));
+
+/* ---- 实时保护模块卡片 ---- */
+const modules = [
+  ['恶意软件防护','本地引擎 · 实时文件拦截',true],
+  ['共享访问扫描','SMB/NFS 共享目录与自定义路径扫描',true],
+];
+const grid = $('modGrid');
+grid.style.gridTemplateColumns = 'repeat(auto-fill, minmax(360px, 1fr))';
+const renderModSummary = () => {
+  const on = modules.filter(m => m[2]).length;
+  const el = $('modSummary');
+  el.textContent = '';
+  const b = document.createElement('b');
+  b.textContent = `${on} / ${modules.length}`;
+  el.appendChild(b);
+  el.appendChild(document.createTextNode(on === modules.length ? ' 防护模块运行中，实时保护已全面开启。' : ` 防护模块运行中，有 ${modules.length - on} 项已关闭。`));
+};
+renderModSummary();
+modules.forEach(([name, desc, on]) => {
+  const c = document.createElement('div');
+  c.className = 'mod-card' + (on ? '' : ' off');
+  const icoWrap = document.createElement('div');
+  icoWrap.className = 'ico-wrap';
+  const shieldSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  shieldSvg.setAttribute('class', 'ico');
+  shieldSvg.style.width = '18px'; shieldSvg.style.height = '18px';
+  const shieldUse = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+  shieldUse.setAttribute('href', '#i-shield');
+  shieldSvg.appendChild(shieldUse);
+  icoWrap.appendChild(shieldSvg);
+  const info = document.createElement('div');
+  info.className = 'info';
+  const nameEl = document.createElement('div');
+  nameEl.className = 'name'; nameEl.textContent = name;
+  const descEl = document.createElement('div');
+  descEl.className = 'desc'; descEl.textContent = desc;
+  info.appendChild(nameEl); info.appendChild(descEl);
+  const sw = document.createElement('div');
+  sw.className = 'switch';
+  c.appendChild(icoWrap); c.appendChild(info); c.appendChild(sw);
+  c.querySelector('.switch').addEventListener('click', () => {
+    c.classList.toggle('off');
+    toast(name + (c.classList.contains('off') ? ' 已关闭' : ' 已开启'));
+  });
+  grid.appendChild(c);
+});
+</script>
+</body>
+</html>

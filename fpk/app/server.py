@@ -32,7 +32,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
-APP_VERSION = "1.1.22"
+APP_VERSION = "1.1.24"
 
 SOCKET_PATH = os.environ.get("DEFEND_SOCKET", "/tmp/elastic-defend.sock")
 GATEWAY_PREFIX = os.environ.get("DEFEND_PREFIX", "/app/elastic-defend").rstrip("/")
@@ -1036,22 +1036,11 @@ def _v11_status():
     code, d, err = stack.api("GET", stack.ES_URL + "/" + ALERT_INDEX + "/_count", timeout=6)
     if code == 200 and d:
         out["threats"]["total"] = d.get("count", 0)
-    # License 探测：premium 模块（勒索/行为/内存）依赖 Elastic license。
-    # 口径：自包含栈默认 basic license（bootstrap 未开 trial）→ premium 锁死如实展示；
-    # license 解锁（trial/platinum/enterprise/gold）→ EDRComplete 预设已含对应策略段，视为生效。
-    lic = {"type": "unknown", "level": "", "status": ""}
-    code, d, _ = stack.api("GET", stack.ES_URL + "/_license", timeout=6)
-    if code == 200 and d:
-        lc = d.get("license") or {}
-        lic = {"type": lc.get("type", "unknown"), "level": lc.get("level", ""),
-               "status": lc.get("status", "")}
-    premium_ok = lic["type"] in ("trial", "platinum", "enterprise", "gold")
-    out["license"] = lic
+    # 模块口径：全免费能力栈，不依赖 Elastic 付费授权。
+    # NGAV 预设（bootstrap.sh）下的 malware 防护（签名拦截+遥测）是免费能力；
+    # 勒索/行为/内存等 EDR 付费模块不出现在面板（产品决策：不展示不可用的付费能力）。
     out["modules"] = [
         {"id": "malware", "name": "恶意软件防护", "desc": "实时拦截病毒、木马等威胁", "state": _v11_malware_state(), "free": True},
-        {"id": "ransomware", "name": "勒索软件防护", "desc": "监控批量加密行为", "state": "active" if premium_ok else "premium", "free": False, "license": lic},
-        {"id": "behavior", "name": "恶意行为防护", "desc": "拦截异常进程行为", "state": "active" if premium_ok else "premium", "free": False, "license": lic},
-        {"id": "memory", "name": "内存威胁防护", "desc": "检测无文件攻击", "state": "active" if premium_ok else "premium", "free": False, "license": lic},
         {"id": "share_scan", "name": "共享访问扫描", "desc": "共享目录实时扫描与自定义路径扫描引擎", "state": "on", "free": True},
     ]
     return out
@@ -1086,7 +1075,7 @@ def _v11_set_malware(mode):
 
 def _v11_modules_toggle(mid, state):
     if mid != "malware":
-        return False, "该模块需要 Elastic 高级授权，免费版不可用"
+        return False, "该模块暂不支持开关"
     return _v11_set_malware("prevent" if state == "on" else "off")
 
 

@@ -7,7 +7,7 @@ const STEPS = [
   ['agent_install', '防护引擎'], ['health', '验证生效'], ['done', '完成'],
 ];
 const GRADE_TEXT = { recommended: '推荐配置', capable: '可用配置', lowspec: '低配' };
-const MOD_ICON = { malware: 'i-bug', ransomware: 'i-shield-alert', behavior: 'i-pulse', memory: 'i-db', share_scan: 'i-folder' };
+const MOD_ICON = { malware: 'i-bug', share_scan: 'i-folder' };
 let scanTimer = null;
 
 function post(path, body) {
@@ -143,27 +143,21 @@ function renderModules(st) {
   }
   let off = 0;
   mods.forEach(mo => {
-    const premium = mo.state === 'premium';
     const on = mo.state === 'on';
-    if (!on && !premium) off++;
-    const card = el('div', 'card ' + (premium ? 'off premium' : on ? 'on' : 'off'));
+    if (!on) off++;
+    const card = el('div', 'card ' + (on ? 'on' : 'off'));
     const w = el('div', 'ico-wrap');
     w.appendChild(icon(MOD_ICON[mo.id] || 'i-shield'));
     card.appendChild(w);
     const info = el('div', 'info');
-    const name = el('div', 'name', mo.name);
-    if (premium) name.appendChild(el('span', 'pro', '高级'));
-    info.appendChild(name);
-    info.appendChild(el('div', 'desc', premium ? mo.desc + '（需 Elastic 高级授权）' : mo.desc));
+    info.appendChild(el('div', 'name', mo.name));
+    info.appendChild(el('div', 'desc', mo.desc));
     card.appendChild(info);
-    if (premium) card.appendChild(el('div', 'state', '未授权'));
-    else {
-      const sw = btn(on ? '已开启' : '已关闭', on ? 'i-check' : 'i-x', on ? 'primary sw' : 'sw', () => toggleModule(mo, !on));
-      card.appendChild(sw);
-    }
+    const sw = btn(on ? '已开启' : '已关闭', on ? 'i-check' : 'i-x', on ? 'primary sw' : 'sw', () => toggleModule(mo, !on));
+    card.appendChild(sw);
     grid.appendChild(card);
   });
-  $('modCount').textContent = mods.length + ' 项 · ' + (off ? off + ' 项已关闭' : '免费项已全部开启');
+  $('modCount').textContent = mods.length + ' 项 · ' + (off ? off + ' 项已关闭' : '已全部开启');
 }
 
 async function toggleModule(mo, on) {

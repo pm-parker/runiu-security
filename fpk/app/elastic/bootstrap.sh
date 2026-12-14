@@ -408,9 +408,11 @@ fleet_call fleet_server_host POST "$KB_URL/api/fleet/fleet_server_hosts" "{\"id\
 fleet_call agent_policy POST "$KB_URL/api/fleet/agent_policies" "{\"id\":\"$POLICY_ID\",\"name\":\"飞牛安全中心\",\"description\":\"本机防护\",\"namespace\":\"default\",\"monitoring_enabled\":[],\"inactivity_timeout\":1209600,\"has_fleet_server\":true}"
 # 7c. Fleet Server 集成（用最简参数，由 Fleet 补默认值，避免不同版本输入结构差异）
 fleet_call fleet_server_policy POST "$KB_URL/api/fleet/package_policies" "{\"id\":\"fnos-fleet-server\",\"name\":\"fleet-server\",\"policy_ids\":[\"$POLICY_ID\"],\"namespace\":\"default\",\"package\":{\"name\":\"fleet_server\",\"version\":\"$FS_VER\"},\"inputs\":{\"fleet_server-fleet-server\":{\"enabled\":true}}}"
-# 7d. Elastic Defend 集成：按 Kibana 界面同款方式用预设创建，由 Defend 插件生成完整默认策略
-#     （并按当前 Basic 授权自动降级付费项）。输入类型必须是 endpoint。
-fleet_call defend_policy POST "$KB_URL/api/fleet/package_policies" "{\"id\":\"fnos-defend\",\"name\":\"elastic-defend\",\"policy_id\":\"$POLICY_ID\",\"namespace\":\"default\",\"enabled\":true,\"package\":{\"name\":\"endpoint\",\"version\":\"$EP_VER\"},\"inputs\":[{\"type\":\"endpoint\",\"enabled\":true,\"streams\":[],\"config\":{\"_config\":{\"value\":{\"type\":\"endpoint\",\"endpointConfig\":{\"preset\":\"EDRComplete\"}}}}}]}"
+# 7d. Elastic Defend 集成：按 Kibana 界面同款方式用预设创建，由 Defend 插件生成完整默认策略。
+#     预设用 NGAV（下一代杀毒，免费能力集：签名拦截+遥测），不用 EDRComplete——
+#     EDR 高级能力（勒索/行为/内存）依赖付费授权，产品决策：本产品全免费能力栈，不展示不可用的付费项。
+#     输入类型必须是 endpoint。
+fleet_call defend_policy POST "$KB_URL/api/fleet/package_policies" "{\"id\":\"fnos-defend\",\"name\":\"elastic-defend\",\"policy_id\":\"$POLICY_ID\",\"namespace\":\"default\",\"enabled\":true,\"package\":{\"name\":\"endpoint\",\"version\":\"$EP_VER\"},\"inputs\":[{\"type\":\"endpoint\",\"enabled\":true,\"streams\":[],\"config\":{\"_config\":{\"value\":{\"type\":\"endpoint\",\"endpointConfig\":{\"preset\":\"NGAV\"}}}}}]}"
 # 校验：策略已生成，且 Linux 恶意软件防护为 prevent（server.py 读写口径 inputs[0].config.policy.value）
 MW="$(api GET "$KB_URL/api/fleet/package_policies/fnos-defend" | jget - "((((d.get('item') or {}).get('inputs') or [{}])[0].get('config') or {}).get('policy') or {}).get('value',{}).get('linux',{}).get('malware',{}).get('mode','')")"
 # 7e. 加固策略（幂等，每次重跑都应用）：
@@ -418,7 +420,7 @@ MW="$(api GET "$KB_URL/api/fleet/package_policies/fnos-defend" | jget - "((((d.g
 #     ② 排除网络盘/可移动盘挂载：FUSE/CIFS 挂载在守护进程无响应时 stat() 会在内核态无限等待，
 #        实测导致 endpoint uninstall 卡死（只能重启）——NAS 上网盘挂载绝不能扫
 #     ③ 关闭写时扫描：NAS 写入频繁，写时扫描拖慢文件服务
-#     付费项（勒索/行为/内存）不碰，由授权自动降级
+#     NGAV 预设本身无付费项，malware prevent 由下方加固强制写入
 api GET "$KB_URL/api/fleet/package_policies/fnos-defend" > "$ED_STATE/defend_policy.json"
 # 排除列表 = 固定系统目录 + 安装时动态枚举的本机网络/FUSE 挂载点。
 # 不写死路径：别的 NAS 网盘挂载点各不相同（如 /vol02/1000-xxx）。带 Endpoint 的 agent
