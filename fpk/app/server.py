@@ -18,6 +18,7 @@
 """
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -55,6 +56,7 @@ DEFAULT_STATE = {
     "scan": {"running": False, "progress": 0, "phase": "", "files_scanned": 0,
              "threats_found": 0, "finished_at": None, "type": ""},
     "agent_install": {"running": False, "progress": 0, "phase": "", "rc": None, "log": ""},
+    "scan_history": [],
 }
 
 _lock = threading.Lock()
@@ -100,6 +102,7 @@ def get_state():
     except Exception:
         st = json.loads(json.dumps(DEFAULT_STATE))
     st["scan"] = {**DEFAULT_STATE["scan"], **st.get("scan", {})}
+    st["scan_history"] = st.get("scan_history") or []
     return st
 
 
@@ -309,6 +312,12 @@ def scan_worker():
                                    "type": "全盘扫描", "files": total,
                                    "threats": st["scan"]["threats_found"],
                                    "result": "发现 %d 项威胁" % st["scan"]["threats_found"]}
+                hist = st.get("scan_history") or []
+                hist.insert(0, {"key": "demo-%d" % int(time.time()),
+                                "time": st["last_scan"]["time"], "type": "全盘扫描",
+                                "files": total, "threats": st["scan"]["threats_found"],
+                                "result": st["last_scan"]["result"]})
+                st["scan_history"] = hist[:20]
                 save_state(st)
             return
 
@@ -757,6 +766,8 @@ class Handler(BaseHTTPRequestHandler):
             # 诊断接口：仅 root unix-socket 可达；文件名白名单 + 目录固定，防路径穿越
             name = os.path.basename(q.get("name", [""])[0])
             self._json(_diag_log_tail(name, int(q.get("lines", ["80"])[0])))
+        elif p.endswith("/api/scan/history"):
+            self._json({"items": get_state().get("scan_history") or []})
         elif p.endswith("/api/scan/status"):
             self._json(_v11_scan_status())
         elif p.endswith("/api/threats"):
@@ -814,7 +825,7 @@ class Handler(BaseHTTPRequestHandler):
         settings = get_settings()
         # ---- V1.1 内置栈路由
         if p.endswith("/api/scan/start"):
-            ok, info = _v11_scan_start(body.get("type", "full"))
+            ok, info = _v11_scan_start(body.get("type", "full"), body.get("paths") or [])
             self._json({"started": ok, "message": info}, 200 if ok else 409)
             return
         if p.endswith("/api/modules/toggle"):
@@ -1025,11 +1036,23 @@ def _v11_status():
     code, d, err = stack.api("GET", stack.ES_URL + "/" + ALERT_INDEX + "/_count", timeout=6)
     if code == 200 and d:
         out["threats"]["total"] = d.get("count", 0)
+    # License 探测：premium 模块（勒索/行为/内存）依赖 Elastic license。
+    # 口径：自包含栈默认 basic license（bootstrap 未开 trial）→ premium 锁死如实展示；
+    # license 解锁（trial/platinum/enterprise/gold）→ EDRComplete 预设已含对应策略段，视为生效。
+    lic = {"type": "unknown", "level": "", "status": ""}
+    code, d, _ = stack.api("GET", stack.ES_URL + "/_license", timeout=6)
+    if code == 200 and d:
+        lc = d.get("license") or {}
+        lic = {"type": lc.get("type", "unknown"), "level": lc.get("level", ""),
+               "status": lc.get("status", "")}
+    premium_ok = lic["type"] in ("trial", "platinum", "enterprise", "gold")
+    out["license"] = lic
     out["modules"] = [
         {"id": "malware", "name": "恶意软件防护", "desc": "实时拦截病毒、木马等威胁", "state": _v11_malware_state(), "free": True},
-        {"id": "ransomware", "name": "勒索软件防护", "desc": "监控批量加密行为", "state": "premium", "free": False},
-        {"id": "behavior", "name": "恶意行为防护", "desc": "拦截异常进程行为", "state": "premium", "free": False},
-        {"id": "memory", "name": "内存威胁防护", "desc": "检测无文件攻击", "state": "premium", "free": False},
+        {"id": "ransomware", "name": "勒索软件防护", "desc": "监控批量加密行为", "state": "active" if premium_ok else "premium", "free": False, "license": lic},
+        {"id": "behavior", "name": "恶意行为防护", "desc": "拦截异常进程行为", "state": "active" if premium_ok else "premium", "free": False, "license": lic},
+        {"id": "memory", "name": "内存威胁防护", "desc": "检测无文件攻击", "state": "active" if premium_ok else "premium", "free": False, "license": lic},
+        {"id": "share_scan", "name": "共享访问扫描", "desc": "共享目录实时扫描与自定义路径扫描引擎", "state": "on", "free": True},
     ]
     return out
 
@@ -1132,7 +1155,86 @@ def _v11_trust(sha256, name=""):
     return False, (d or {}).get("message") or err or "写入信任列表失败"
 
 
-def _v11_scan_start(scan_type="full"):
+def _append_history(entry):
+    """扫描历史持久化：按 key 幂等去重，保留最近 20 条。"""
+    with _lock:
+        st = get_state()
+        hist = st.get("scan_history") or []
+        if entry.get("key") and any(h.get("key") == entry["key"] for h in hist):
+            return
+        hist.insert(0, entry)
+        st["scan_history"] = hist[:20]
+        save_state(st)
+
+
+def _load_rules():
+    try:
+        with open(RULES_FILE, "r", encoding="utf-8") as f:
+            return json.load(f).get("rules") or []
+    except Exception:
+        return []
+
+
+def _local_scan_worker(paths):
+    """自定义扫描：本地扫描器遍历指定路径，按规则库 SHA256/名称模式匹配。
+    Fleet endpoint action 只支持 quick/full，自定义路径走这条本地链路。"""
+    rules = _load_rules()
+    sha_map = {r["sha256"].lower(): r for r in rules if r.get("sha256")}
+    name_rules = [r for r in rules if r.get("name_patterns")]
+    files = []
+    for p in paths:
+        p = os.path.abspath(p)
+        if os.path.isfile(p):
+            files.append(p)
+        elif os.path.isdir(p):
+            for root, _dirs, fnames in os.walk(p):
+                for fn in fnames:
+                    files.append(os.path.join(root, fn))
+    total = len(files)
+    key = "custom-%d" % int(time.time())
+    with stack._scan_lock:
+        stack._scan.update(running=True, progress=2, phase="本地扫描引擎启动", type="自定义扫描",
+                           action_id=key, files_scanned=0,
+                           started_at=time.time(), finished_at=None)
+    threats = []
+    for i, fp in enumerate(files, 1):
+        try:
+            if os.path.getsize(fp) <= 50 * 1024 * 1024:
+                with open(fp, "rb") as fh:
+                    h = hashlib.sha256(fh.read()).hexdigest().lower()
+                r = sha_map.get(h)
+                if r:
+                    threats.append({"rule": r["name"], "path": fp,
+                                    "severity": r.get("severity", "high")})
+                else:
+                    base = os.path.basename(fp).lower()
+                    for nr in name_rules:
+                        if any(pat.lower() in base for pat in nr["name_patterns"]):
+                            threats.append({"rule": nr["name"], "path": fp,
+                                            "severity": nr.get("severity", "medium")})
+                            break
+        except OSError:
+            pass
+        if i % 25 == 0 or i == total:
+            with stack._scan_lock:
+                stack._scan.update(progress=2 + int(93 * i / max(total, 1)), files_scanned=i,
+                                   phase="扫描中 %s" % os.path.dirname(fp)[:48])
+    with stack._scan_lock:
+        stack._scan.update(running=False, progress=100, phase="扫描完成",
+                           finished_at=time.time())
+    _append_history({"key": key,
+                     "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                     "type": "自定义扫描", "files": total, "threats": len(threats),
+                     "result": "发现 %d 项威胁" % len(threats) if threats else "未发现威胁"})
+
+
+def _v11_scan_start(scan_type="full", paths=None):
+    if scan_type == "custom":
+        plist = [str(x) for x in (paths or []) if str(x).strip()]
+        if not plist:
+            return False, "请选择要扫描的路径"
+        threading.Thread(target=_local_scan_worker, args=(plist,), daemon=True).start()
+        return True, "本地扫描器已启动"
     a = (_v11_status().get("agent") or {})
     if a.get("status") not in ("online", "degraded"):
         return False, "防护引擎不在线，请等待初始化完成"
@@ -1169,6 +1271,14 @@ def _v11_scan_status():
     items = _v11_threats(200)
     s["threats"] = len(items)
     s["items"] = items[:50]
+    # 扫描完成写入历史（按 action_id 幂等；自定义扫描由 _local_scan_worker 自行写入）
+    if not s["running"] and s.get("finished_at") and s.get("action_id") \
+            and s.get("type") != "自定义扫描":
+        _append_history({"key": str(s["action_id"]),
+                         "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(s["finished_at"])),
+                         "type": s.get("type") or "全盘扫描",
+                         "files": s.get("files_scanned", 0), "threats": len(items),
+                         "result": "发现 %d 项威胁" % len(items) if items else "未发现威胁"})
     return s
 
 

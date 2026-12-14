@@ -113,6 +113,27 @@
   .scan-btn:active { transform: translateY(0) scale(.98); }
   .scan-btn:disabled { opacity: .65; cursor: wait; transform: none; }
   .scan-btn .ico { width: 18px; height: 18px; }
+  .scan-zone { gap: 10px; }
+  .scan-btn.secondary {
+    background: var(--surface); color: var(--ink-2);
+    border: 1px solid var(--line); box-shadow: var(--shadow-sm);
+  }
+  .scan-btn.secondary:hover { border-color: var(--blue); color: var(--blue); box-shadow: var(--shadow-sm); }
+  .scan-btn.secondary .ico { color: var(--blue); }
+  .custom-scan-dlg {
+    position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    z-index: 200; width: min(420px, 92vw); background: var(--surface);
+    border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px;
+    box-shadow: var(--shadow-md);
+  }
+  .custom-scan-dlg .t { font-size: 15px; font-weight: 750; margin-bottom: 4px; }
+  .custom-scan-dlg .d { font-size: 12px; color: var(--muted); margin-bottom: 10px; }
+  .custom-scan-dlg textarea {
+    width: 100%; border: 1px solid var(--line); border-radius: 10px; padding: 10px;
+    font-size: 13px; font-family: inherit; color: var(--ink); background: var(--surface);
+    resize: vertical; margin-bottom: 12px;
+  }
+  .custom-scan-dlg .row { display: flex; gap: 10px; justify-content: flex-end; }
   .scan-progress { width: min(520px, 90%); margin: 10px auto 0; display: none; }
   .scan-progress.show { display: block; animation: fadeSlide .3s var(--ease); }
   @keyframes fadeSlide { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
@@ -373,7 +394,8 @@
       <path d="M12 8 V15 M8.5 11.5 H15.5"/>
     </symbol>
     <!-- activity 状态 -->
-    <symbol id="i-pulse" viewBox="0 0 24 24">
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7 A2 2 0 0 1 5 5 H9 L11 7 H19 A2 2 0 0 1 21 9 V17 A2 2 0 0 1 19 19 H5 A2 2 0 0 1 3 17 Z"/></symbol>
+<symbol id="i-pulse" viewBox="0 0 24 24">
       <path d="M3 12 H7 L10 5 L14 19 L17 12 H21"/>
     </symbol>
   </defs>
@@ -433,6 +455,7 @@
 
     <div class="scan-zone">
       <button class="scan-btn" id="scanBtn"><svg class="ico"><use href="#i-scan"/></svg>一键扫描</button>
+      <button class="scan-btn secondary" id="customScanBtn"><svg class="ico"><use href="#i-folder"/></svg>自定义扫描</button>
     </div>
     <div class="scan-progress" id="scanProg">
       <div class="progress-track"><div class="progress-fill" id="progFill"></div></div>

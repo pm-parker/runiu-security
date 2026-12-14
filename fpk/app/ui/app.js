@@ -7,7 +7,7 @@ const STEPS = [
   ['agent_install', '防护引擎'], ['health', '验证生效'], ['done', '完成'],
 ];
 const GRADE_TEXT = { recommended: '推荐配置', capable: '可用配置', lowspec: '低配' };
-const MOD_ICON = { malware: 'i-bug', ransomware: 'i-shield-alert', behavior: 'i-pulse', memory: 'i-db' };
+const MOD_ICON = { malware: 'i-bug', ransomware: 'i-shield-alert', behavior: 'i-pulse', memory: 'i-db', share_scan: 'i-folder' };
 let scanTimer = null;
 
 function post(path, body) {
@@ -210,6 +210,7 @@ async function loadStatus() {
   renderVerdict(st);
   renderModules(st);
   renderEngine(st);
+  loadScanHistory();
   // 初始化进行中加快轮询
   clearTimeout(loadStatus._t);
   const busy = !b.ready && !b.low_spec && b.phase !== 'failed';
@@ -266,28 +267,72 @@ async function trustFile(q) {
 }
 
 /* ---------- 扫描 ---------- */
-$('scanBtn').addEventListener('click', async () => {
-  if ($('scanBtn').disabled) return;
-  const r = await post('/api/scan/start', { type: 'full' });
-  if (!r || !r.started) { toast((r && r.message) || '启动扫描失败', 'err'); return; }
-  $('scanBtn').disabled = true;
-  $('scanProg').classList.add('show');
-  clearInterval(scanTimer);
-  scanTimer = setInterval(async () => {
-    const s = await api('/api/scan/status');
-    if (!s) return;
-    $('progFill').style.width = (s.progress || 5) + '%';
-    $('progLabel').textContent = (s.phase || '扫描中…') + (s.threats ? ' · 累计威胁 ' + s.threats : '');
-    if (!s.running) {
+function startScan(type, paths) {
+  post('/api/scan/start', type === 'custom' ? { type: 'custom', paths: paths || [] } : { type: type })
+    .then(r => {
+      if (!r || !r.started) { toast((r && r.message) || '启动扫描失败', 'err'); return; }
+      $('scanBtn').disabled = true;
+      $('scanProg').classList.add('show');
       clearInterval(scanTimer);
-      $('scanBtn').disabled = false;
-      toast(s.phase === '扫描失败' ? '扫描失败' : '扫描完成' + (s.threats ? '，发现 ' + s.threats + ' 项威胁（记录可能稍后才显示）' : '，未发现威胁'), s.phase === '扫描失败' ? 'err' : 'ok');
-      loadThreats();
-      setTimeout(() => $('scanProg').classList.remove('show'), 2500);
-      loadStatus();
-    }
-  }, 3000);
+      scanTimer = setInterval(async () => {
+        const s = await api('/api/scan/status');
+        if (!s) return;
+        $('progFill').style.width = (s.progress || 5) + '%';
+        $('progLabel').textContent = (s.phase || '扫描中…') + (s.threats ? ' · 累计威胁 ' + s.threats : '');
+        if (!s.running) {
+          clearInterval(scanTimer);
+          $('scanBtn').disabled = false;
+          toast(s.phase === '扫描失败' ? '扫描失败' : '扫描完成' + (s.threats ? '，发现 ' + s.threats + ' 项威胁（记录可能稍后才显示）' : '，未发现威胁'), s.phase === '扫描失败' ? 'err' : 'ok');
+          loadThreats();
+          setTimeout(() => $('scanProg').classList.remove('show'), 2500);
+          loadStatus();
+          loadScanHistory();
+        }
+      }, 3000);
+    });
+}
+$('scanBtn').addEventListener('click', () => startScan('full'));
+
+/* 自定义扫描弹窗：路径输入（默认扫数据卷根目录） */
+$('customScanBtn').addEventListener('click', () => {
+  const dlg = el('div', 'custom-scan-dlg');
+  clear(dlg);
+  dlg.appendChild(el('div', 't', '自定义扫描'));
+  dlg.appendChild(el('div', 'd', '每行一个路径，支持目录与文件。默认扫描数据卷根目录。'));
+  const ta = el('textarea');
+  ta.value = '/vol1/';
+  ta.rows = 4;
+  dlg.appendChild(ta);
+  const row = el('div', 'row');
+  row.appendChild(btn('取消', 'i-x', '', () => dlg.remove()));
+  row.appendChild(btn('开始扫描', 'i-scan', 'primary', () => {
+    const paths = ta.value.split('\n').map(s => s.trim()).filter(Boolean);
+    if (!paths.length) { toast('请填写至少一个路径', 'err'); return; }
+    dlg.remove();
+    startScan('custom', paths);
+  }));
+  dlg.appendChild(row);
+  document.body.appendChild(dlg);
+  ta.focus();
 });
+
+/* ---------- 扫描历史 ---------- */
+async function loadScanHistory() {
+  const panel = $('lastScanPanel');
+  const r = await api('/api/scan/history');
+  const items = (r && r.items) || [];
+  if (!items.length) { clear(panel); panel.appendChild(emptyRow('i-check', '暂无扫描记录')); return; }
+  clear(panel);
+  items.slice(0, 5).forEach(h => {
+    const row = el('div', 'list-item');
+    const main = el('div', 'main');
+    main.appendChild(el('div', 't1', h.type + ' · ' + (h.files || 0).toLocaleString() + ' 个文件'));
+    main.appendChild(el('div', 't2', fmtTime(h.time) + ' · ' + (h.result || '')));
+    row.appendChild(main);
+    row.appendChild(el('span', 'badge ' + (h.threats ? 'warn' : 'ok'), h.threats ? h.threats + ' 威胁' : '安全'));
+    panel.appendChild(row);
+  });
+}
 
 $('retryBtn').addEventListener('click', () => {
   if (confirm('重新执行初始化？已完成的步骤会自动跳过。')) retryBootstrap();
