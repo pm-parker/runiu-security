@@ -317,6 +317,7 @@ class Engine:
         if not clamd.available():
             self.av_unavailable = "ClamAV 引擎未安装（应用包内缺少 clamd/freshclam）"
             return False, self.av_unavailable
+        clamd.ensure_db_seed()  # 升级后 DB_DIR 为空 → 从包内种子拷（无公网也能用）
         if not clamd.db_ready():
             self.av_unavailable = "病毒库未下载：请先在「病毒库」页更新"
             return False, self.av_unavailable
@@ -332,6 +333,7 @@ class Engine:
         if not engine_yara.available():
             self.yara_unavailable = "YARA-X 引擎未安装（应用包内缺少 yr）"
             return False, self.yara_unavailable
+        engine_yara.ensure_db_seed()  # 升级后 / 首装无规则 → 从包内种子拷
         if not engine_yara.db_ready():
             self.yara_unavailable = "YARA 规则未下载：请先在「病毒库」页更新"
             return False, self.yara_unavailable
@@ -462,7 +464,12 @@ class Engine:
                     digest, _ = sha256_file(p, bucket)
                 except OSError:
                     digest = ""
-                return self._finding(p, st, digest, "clamav", "ClamAV 检出：" + sig, "high")
+                hit = self._finding(p, st, digest, "clamav", "ClamAV 检出：" + sig, "high")
+                # 双引擎时也让 YARA 看一眼（家族归属 / 更细规则），但不再重复上报同一条：
+                # 把 hit 暂存到 pending 批次的附加上下文，由 _flush_yara 合并 engine 标签。
+                if ctl.opts.get("use_yara", True) and not self.yara_unavailable and st.st_size <= engine_yara.MAX_FILE:
+                    self._yara_pending.append((p, st, hit))
+                return hit
             if verdict == "error":
                 ctl.av_errors += 1
             ctl.check()
@@ -504,7 +511,9 @@ class Engine:
             return
         ctl.check()
         ctl.phase = "yara"
-        paths = [p for p, _ in batch]
+        # 元素可能是 (path, st) 或 (path, st, 已有 hit)：后者表示 ClamAV 已报过，YARA 命中只补 engine 标签
+        prior = {b[0]: b[2] for b in batch if len(b) > 2}
+        paths = [b[0] for b in batch]
         ctl.yara_batches += 1
         ctl.current = "YARA-X 批量扫描 %d 个文件…" % len(paths)
         self._report(ctl)
@@ -517,7 +526,7 @@ class Engine:
             return
         ctl.yara_checked += len(batch)
         for path, rules in hits.items():
-            st = next((s for pp, s in batch if pp == path), None)
+            st = next((b[1] for b in batch if b[0] == path), None)
             if st is None:
                 try:
                     st = os.stat(path)
@@ -535,9 +544,15 @@ class Engine:
                 digest, _ = sha256_file(path, bucket) if bucket is not None else ("", 0)
             except OSError:
                 digest = ""
+            pre = prior.get(path)
+            if pre is not None:
+                # ClamAV 已上报过这个文件：只把 YARA 家族名补进去，不重复记一条
+                pre["engine"] = "clamav+yara"
+                pre["yara_rule"] = top["rule"]
+                pre["desc"] += "；YARA：" + desc
+                continue
             hit = self._finding(path, st, digest, "yara:" + top["rule"], desc, top["sev"])
             hit["namespace"] = top.get("namespace", "")
-            hit["engine"] = "yara"
             ctl.findings.append(hit)
             if ctl.on_finding:
                 try:
@@ -552,10 +567,16 @@ class Engine:
         """scan_batch fork 出 yr 后回调；用户取消时 _run 的 finally 会 kill 它。"""
         self._yara_pid = pid
 
+    @staticmethod
+    def _engine_of(rule):
+        """rule 形如 'clamav' / 'heuristic:DoubleExt' / 'hash_blocklist' / 'yara:Malware_X' → 归一到引擎名，供 UI 分组。"""
+        return rule.split(":", 1)[0] if rule else ""
+
     def _finding(self, p, st, digest, rule, desc, sev):
         return {
             "path": p, "name": os.path.basename(p), "size": st.st_size, "mtime": int(st.st_mtime),
             "sha256": digest, "rule": rule, "desc": desc, "severity": sev, "ts": int(time.time()),
+            "engine": self._engine_of(rule),
         }
 
     def _report(self, ctl):
@@ -569,10 +590,10 @@ class Engine:
 class Control:
     STATE_RUNNING, STATE_PAUSED, STATE_CANCELLED, STATE_DONE = "running", "paused", "cancelled", "done"
 
-    def __init__(self, roots, opts, on_progress, on_finding, engine=None):
+    def __init__(self, roots, opts, on_progress, on_finding, engine: "Engine | None" = None):
         self.roots = list(roots)
         self.opts = dict(opts or {})
-        self.engine = engine      # 用于 cancel() 时打断正在跑的 yr 子进程
+        self.engine: "Engine | None" = engine      # 用于 cancel() 时打断正在跑的 yr 子进程
         self.on_progress = on_progress
         self.on_finding = on_finding
         self.pause_ev = threading.Event()
@@ -611,7 +632,9 @@ class Control:
         self.cancel_ev.set()
         self.pause_ev.clear()
         # 立刻打断正在跑的 yr 批次（否则要等它扫完最多 512 个文件才会回到 check()）
-        pid, self.engine._yara_pid = self.engine._yara_pid, None
+        pid = None
+        if self.engine is not None:
+            pid, self.engine._yara_pid = self.engine._yara_pid, None
         if pid:
             try:
                 os.kill(pid, 15)

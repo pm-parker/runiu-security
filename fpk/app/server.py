@@ -10,6 +10,7 @@
 """
 import json
 import os
+import signal
 import socket
 import sys
 import threading
@@ -277,7 +278,14 @@ def scan_status():
             snap["mode"] = _last.get("mode")
             snap["source"] = _last.get("source")
             snap["started"] = _last.get("started")
-        snap["findings_detail"] = list(_findings)[:200]
+        # 本次扫描明细只来自 ctl.findings；上次扫描用 _last 冻结的明细（不含之后进来的实时防护记录，否则两者混在一起且随时间膨胀）
+        if _ctl is not None:
+            snap["findings_detail"] = list(_ctl.findings)[:200]
+        elif _last and isinstance(_last.get("findings_detail"), list):
+            snap["findings_detail"] = _last["findings_detail"]
+        else:
+            snap["findings_detail"] = []
+        snap["findings_total"] = len(_findings)  # 全局累计（含实时防护），供「发现」面板计数
         snap["rules"] = {"heuristic": len(engine.HEURISTICS), "hash_blocklist": _engine.rules.count()}
         snap["av"] = {"active": not _engine.av_unavailable, "reason": _engine.av_unavailable, "running": clamd.ping()}
         return snap
@@ -486,6 +494,15 @@ _yara_update_lock = threading.Lock()
 
 
 def yara_status():
+    # 不可用原因按当前库状态实时算（不能靠上次扫描时缓存的 yara_unavailable，否则库更新后仍显示旧文案）
+    if not engine_yara.available():
+        _engine.yara_unavailable = "YARA-X 引擎未安装（应用包内缺少 yr）"
+    else:
+        engine_yara.ensure_db_seed()  # 升级后首开 UI 就能看到种子库就绪，不用等首次扫描
+        if not engine_yara.db_ready():
+            _engine.yara_unavailable = "YARA 规则未下载：请先在「病毒库」页更新"
+        else:
+            _engine.yara_unavailable = ""
     st = engine_yara.status()
     st["unavailable_reason"] = _engine.yara_unavailable
     s = settings()
@@ -499,8 +516,6 @@ def yara_update(source="manual"):
     前端用轮询 yara_status().update.running 看进度。返回 (ok, info)。"""
     if not engine_yara.available():
         return False, {"error": "YARA-X 引擎未安装（应用包内缺少 yr）"}
-    if not engine_yara.db_ready() and source == "auto":
-        pass  # 首次自动拉库允许
     ok, info = engine_yara.update()
     if ok:
         _append_history({"kind": "yara_update", "source": source, **info})
@@ -553,7 +568,7 @@ def av_update(source="manual"):
     return True, "已开始更新"
 
 
-_yara_last_day = [None]      # 与 ClamAV 分开记，避免同一分钟只触发一个
+_yara_last_day = [0]         # 与 ClamAV 分开记，避免同一分钟只触发一个（0 = 今天还没跑）
 _yara_bootstrapped = [False]
 
 
@@ -816,6 +831,12 @@ def main():
         pass
     srv = Server(SOCKET_PATH, Handler)
     os.chmod(SOCKET_PATH, 0o660)  # 同组可连（飞牛网关以同组身份连入）
+    # 飞牛停应用/升级发 SIGTERM：Python 默认直接死、不跑 finally → clamd 变孤儿（真机 3.2.1 实测）。
+    # 这里把 SIGTERM/SIGINT 转成 serve_forever 的正常退出，让下面 finally 有机会停 clamd/watcher。
+    def _graceful(signum, frame):  # noqa: ARG001
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+    signal.signal(signal.SIGTERM, _graceful)
+    signal.signal(signal.SIGINT, _graceful)
     threading.Thread(target=_watch_loop, daemon=True, name="watch-drain").start()
     threading.Thread(target=_av_housekeeping, daemon=True, name="av-housekeeping").start()
     _sched.start()

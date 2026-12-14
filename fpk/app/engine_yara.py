@@ -19,6 +19,8 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -27,6 +29,7 @@ DATA_DIR = os.environ.get("DEFEND_YARA_DATA")  # 默认 cav 同级：$PKGVAR/app
 YR_BIN = os.path.join(YARA_DIR, "yr")
 FORGE_REPO = "YARAHQ/yara-forge"
 FORGE_ASSET = "yara-forge-rules-full.zip"
+UA = "fnos-sec/3.2 (+https://github.com/pm-parker/elastic-defend)"
 # 单文件大小上限：YARA 规则对超大媒体文件既慢又无意义
 MAX_FILE = int(os.environ.get("DEFEND_YARA_MAX_FILE", 256 * 1024 * 1024))
 # 一批最多塞给 yr 多少文件（路径列表走 stdin --scan-list -，无 argv 长度限制；取 512 平衡进度反馈粒度）
@@ -51,11 +54,42 @@ def rules_path():
 
 
 def data_dir():
-    return DATA_DIR or os.path.join(os.path.dirname(YARA_DIR.rstrip(os.sep)) or ".", "appdata", "yara")
+    # 规则库是可变数据，归 $TRIM_PKGVAR/appdata/yara（APPDEST 升级时会被整个替换）；dev 模式退回 cav 同级
+    pkgvar = os.environ.get("TRIM_PKGVAR")
+    if DATA_DIR:
+        return DATA_DIR
+    if pkgvar:
+        return os.path.join(pkgvar, "appdata", "yara")
+    return os.path.join(os.path.dirname(YARA_DIR.rstrip(os.sep)) or ".", "appdata", "yara")
 
 
 def db_ready():
     return os.path.exists(rules_path()) and os.path.getsize(rules_path()) > 0
+
+
+SEED_YARC = os.path.join(YARA_DIR, "seed.yarc")  # 包内置种子规则（只读）
+SEED_META = os.path.join(YARA_DIR, "seed.json")
+
+
+def ensure_db_seed():
+    """规则库不在（升级后 APPDATA 保留但首装/被清）且包内有种子 → 拷种子 + meta。
+    返回 True 表示做了拷贝。在线更新时 meta.version 与远端 tag 比较，种子版本旧就会正常走更新。"""
+    if db_ready() or not os.path.exists(SEED_YARC):
+        return False
+    try:
+        d = _ensure_dir()
+        shutil.copy2(SEED_YARC, rules_path())
+        meta = {"version": "seed", "rules": 0, "created": int(time.time()), "size_mb": round(os.path.getsize(SEED_YARC) / 1048576, 1), "source": "builtin-seed"}
+        if os.path.exists(SEED_META):
+            with open(SEED_META, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                meta.update(loaded)
+        with open(os.path.join(d, "meta.json"), "w", encoding="utf-8") as f:
+            json.dump(meta, f)
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 def db_version():
@@ -190,7 +224,7 @@ def _env():
 # ---------------- 规则更新 ----------------
 
 def _download(url, dest, timeout=180, on_log=None):
-    req = urllib.request.Request(url, headers={"User-Agent": "fnos-sec/3.2 (+https://github.com/pm-parker/elastic-defend)"})
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r, open(dest, "wb") as f:
             shutil.copyfileobj(r, f)
@@ -200,19 +234,35 @@ def _download(url, dest, timeout=180, on_log=None):
         on_log("已下载 %s（%.1f MB）" % (os.path.basename(dest), os.path.getsize(dest) / 1048576))
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401
+        return None
+
+
 def _latest_asset_url():
-    api = "https://api.github.com/repos/%s/releases/latest" % FORGE_REPO
-    req = urllib.request.Request(api, headers={"User-Agent": "fnos-sec/3.2", "Accept": "application/vnd.github+json"})
+    """解析 yara-forge 最新 release 的资产直链。
+    走 https://github.com/<repo>/releases/latest/download/<asset> 而不是 api.github.com：
+    API 匿名 60 次/小时，NAS 共享出口 IP 必撞 403（测试机实测）。
+    只取第一跳 302 的 Location（github.com/.../releases/download/<tag>/<asset>，带 tag），
+    下载时再跟随到 CDN 签名 URL。"""
+    url = "https://github.com/%s/releases/latest/download/%s" % (FORGE_REPO, FORGE_ASSET)
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    opener = urllib.request.build_opener(_NoRedirect)
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            d = json.load(r)
+        with opener.open(req, timeout=30) as r:
+            loc = r.headers.get("Location") or ""
+    except urllib.error.HTTPError as e:
+        loc = e.headers.get("Location") or "" if e.code in (301, 302, 303, 307, 308) else ""
     except (OSError, ValueError) as e:
         raise RuntimeError("查询 yara-forge 最新版本失败：%s" % e) from e
-    tag = d.get("tag_name") or ""
-    for a in d.get("assets") or []:
-        if a.get("name") == FORGE_ASSET:
-            return tag, a.get("browser_download_url"), a.get("size") or 0
-    raise RuntimeError("yara-forge 最新 release（%s）里没有 %s" % (tag, FORGE_ASSET))
+    m = re.search(r"/releases/download/([^/]+)/([^/?#]+)", loc)
+    if not m:
+        raise RuntimeError("yara-forge 重定向地址里没有 tag（%s）" % (loc or url)[:120])
+    tag = urllib.parse.unquote(m.group(1))
+    loc = loc.split("?", 1)[0]
+    if loc.startswith("/"):
+        loc = "https://github.com" + loc
+    return tag, loc, 0
 
 
 def update(on_log=None, timeout=600):

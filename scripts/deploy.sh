@@ -39,15 +39,23 @@ case "${1:-}" in
     exit 0 ;;
 esac
 
-# 飞牛登录密码：优先环境变量，否则用本地 600 权限的凭据文件（与 fnos-ssh 同源）
-FNOS_PW_FILE="$HOME/.config/fnos/admin.passwd"
-if [ -z "${FNOS_PWD:-}" ] && [ -s "$FNOS_PW_FILE" ]; then
-  FNOS_PASSWORD="$(tr -d '\r\n' < "$FNOS_PW_FILE")"
-fi
-: "${FNOS_PASSWORD:?需要环境变量 FNOS_PASSWORD（飞牛登录密码），或提供 $FNOS_PW_FILE}"
 build
 TGT="${FNOS_TARGET:-fnos-heiyu}"
+# 飞牛登录凭据：优先环境变量 FNOS_PASSWORD/FNOS_USER，否则按目标机用本地 600 权限凭据文件
+#   fnos-testbox（测试机）→ testbox.passwd，用户名 $USER（与 ssh 账号同）；其他 → admin.passwd，用户名 admin
+#   （教训：errno 131072 = E_USER_PASSWD_ERROR，两台机器凭据不同，混用必挂）
+FNOS_PW_FILE="$HOME/.config/fnos/admin.passwd"
+FNOS_USER_DEFAULT="admin"
+if [ "$TGT" = "fnos-testbox" ]; then
+  FNOS_PW_FILE="$HOME/.config/fnos/testbox.passwd"
+  FNOS_USER_DEFAULT="$(id -un)"
+fi
+if [ -z "${FNOS_PASSWORD:-}" ] && [ -s "$FNOS_PW_FILE" ]; then
+  FNOS_PASSWORD="$(tr -d '\r\n' < "$FNOS_PW_FILE")"
+fi
+export FNOS_USER="${FNOS_USER:-$FNOS_USER_DEFAULT}"
+: "${FNOS_PASSWORD:?需要环境变量 FNOS_PASSWORD（飞牛登录密码），或提供 $FNOS_PW_FILE}"
 PC="ssh -o ConnectTimeout=5 -o BatchMode=yes pod-left -W $(awk -v h="$TGT" '$1=="Host"{c=($2==h)} c&&$1=="HostName"{print $2}' ~/.ssh/config):22"
 scp -o BatchMode=yes -o ProxyCommand="$PC" "$OUT" "$TGT:/tmp/$NAME-$VER.fpk"
 scp -o BatchMode=yes -o ProxyCommand="$PC" "$ROOT/scripts/upgrade-fpk.py" "$ROOT/scripts/fnos_rpc.py" "$TGT:~/rpc111/"
-printf '%s' "$FNOS_PASSWORD" | fnos-ssh "cd ~/rpc111 && PYTHONPATH=~/.nasdeps FNOS_HOST=127.0.0.1 FNOS_PASSWORD=$(cat) python3 upgrade-fpk.py /tmp/$NAME-$VER.fpk 2>&1 | tail -25"
+printf '%s' "$FNOS_PASSWORD" | fnos-ssh "cd ~/rpc111 && PYTHONPATH=~/.nasdeps FNOS_HOST=127.0.0.1 FNOS_USER=$FNOS_USER FNOS_PASSWORD=$(cat) python3 upgrade-fpk.py /tmp/$NAME-$VER.fpk 2>&1 | tail -25"

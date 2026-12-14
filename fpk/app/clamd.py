@@ -16,6 +16,7 @@
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -23,9 +24,12 @@ import threading
 import time
 
 CAV_DIR = os.environ.get("DEFEND_CAV_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "cav")
-DB_DIR = os.environ.get("DEFEND_CAV_DB") or os.path.join(CAV_DIR, "db")
-RUN_DIR = os.environ.get("DEFEND_CAV_RUN") or os.path.join(CAV_DIR, "run")
-TMP_DIR = os.environ.get("DEFEND_CAV_TMP") or os.path.join(CAV_DIR, "tmp")
+# 可变数据（签名库 / sock / 日志 / 临时）一律归 $TRIM_PKGVAR/appdata/cav：APPDEST 在升级时会被整个替换，
+# 放那里 = 每次升级都重下 100MB+ 病毒库（测试机 3.2.1→3.2.2 实测）。dev 模式下退回 cav/ 同级。
+_APPDATA = os.path.join(os.environ.get("TRIM_PKGVAR") or os.path.join(os.path.dirname(CAV_DIR), "var"), "appdata", "cav")
+DB_DIR = os.environ.get("DEFEND_CAV_DB") or os.path.join(_APPDATA, "db")
+RUN_DIR = os.environ.get("DEFEND_CAV_RUN") or os.path.join(_APPDATA, "run")
+TMP_DIR = os.environ.get("DEFEND_CAV_TMP") or os.path.join(_APPDATA, "tmp")
 SOCK = os.path.join(RUN_DIR, "clamd.sock")
 ENV = dict(os.environ, LD_LIBRARY_PATH=CAV_DIR, CVD_CERTS_DIR=os.path.join(CAV_DIR, "certs"))
 MIRROR = os.environ.get("DEFEND_CAV_MIRROR", "database.clamav.net")
@@ -49,6 +53,28 @@ def db_ready():
     """签名库是否已就位（至少 main + daily）。"""
     try:
         return any(n.startswith("main.") for n in os.listdir(DB_DIR)) and any(n.startswith("daily.") for n in os.listdir(DB_DIR))
+    except OSError:
+        return False
+
+
+SEED_DIR = os.path.join(CAV_DIR, "db-seed")  # 包内置种子库（只读）：升级后 DB_DIR 为空时拷过来，避免无公网 NAS 升级即失效
+
+
+def ensure_db_seed():
+    """DB_DIR 没有可用签名库但包内有种子 → 拷贝种子（含 freshclam.dat，让 freshclam 能判增量）。
+    返回 True 表示做了拷贝。失败不抛（让上层按「库未就绪」处理）。"""
+    if db_ready() or not os.path.isdir(SEED_DIR):
+        return False
+    try:
+        os.makedirs(DB_DIR, exist_ok=True)
+        n = 0
+        with os.scandir(SEED_DIR) as it:
+            for e in it:
+                if not e.is_file():
+                    continue
+                shutil.copy2(e.path, os.path.join(DB_DIR, e.name))
+                n += 1
+        return n > 0
     except OSError:
         return False
 
@@ -158,6 +184,43 @@ def _alive(pid):
         return False
 
 
+def orphan_pids():
+    """找同 uid、同二进制路径的 clamd 进程，但不是本进程拉起的（_proc）。
+    场景：升级/停应用时飞牛发 SIGTERM，老 server 没跑 finally 就退了，clamd 变成 ppid=1 的孤儿；
+    它的 sock 文件后来又被新 clamd 删掉，pid_of() 依赖 sock 路径就找不到它了。
+    只能按 /proc/<pid>/cmdline 找；同 uid 才有读权限（非 root 设计下刚好只能看到自己的）。"""
+    me = os.getuid()
+    binpath = os.path.realpath(os.path.join(CAV_DIR, "clamd"))
+    mine = _proc.pid if _proc is not None else None
+    out = []
+    try:
+        pids = [d for d in os.listdir("/proc") if d.isdigit()]
+    except OSError:
+        return out
+    for d in pids:
+        pid = int(d)
+        if pid in (os.getpid(), mine):
+            continue
+        try:
+            with open("/proc/%s/cmdline" % d, "rb") as f:
+                argv = f.read().split(b"\0")
+            if not argv or not argv[0]:
+                continue
+            if os.path.realpath(argv[0].decode("utf-8", "replace")) != binpath:
+                continue
+            uid = None
+            with open("/proc/%s/status" % d, "r", encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("Uid:"):
+                        uid = int(line.split()[1])
+                        break
+            if uid == me:
+                out.append(pid)
+        except (OSError, ValueError):
+            continue
+    return out
+
+
 def ping(timeout=1.0):
     """clamd 是否在应答（PING → PONG）。"""
     try:
@@ -180,6 +243,28 @@ def start(timeout=180):
     with _proc_lock:
         if ping():
             return True, "已在运行"
+        # 先清孤儿：上一代 server 被 SIGTERM 没跑 finally，遗留的 clamd 占着 clamd.log 锁，
+        # 新 clamd 会启动即退（真机 3.2.1 实测：41s 后 Stopped）
+        orphans = orphan_pids()
+        for opid in orphans:
+            try:
+                os.kill(opid, 15)
+            except OSError:
+                pass
+        if orphans:
+            t0o = time.time()
+            while time.time() - t0o < 15 and any(_alive(p) for p in orphans):
+                time.sleep(0.2)
+            for opid in orphans:
+                if _alive(opid):
+                    try:
+                        os.kill(opid, 9)
+                    except OSError:
+                        pass
+            try:
+                os.unlink(SOCK)
+            except OSError:
+                pass
         try:
             clamd_conf, _ = _write_conf()
         except OSError as e:
@@ -279,11 +364,13 @@ def stop(settle=True):
 
 
 def status():
-    """{'available', 'running', 'db': {...}, 'engine'}"""
+    """{'available', 'running', 'db': {...}, 'db_ready', 'engine'}"""
+    ensure_db_seed()  # 升级后首开 UI 就能看到种子库就绪，不用等首次扫描
     return {
         "available": available(),
         "running": ping(),
         "db": db_version(),
+        "db_ready": db_ready(),
         "engine": "clamav",
     }
 
