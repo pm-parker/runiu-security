@@ -224,8 +224,17 @@ def _opts_for(mode, s):
 
 def _on_progress(snap):
     global _last
+    prev = (_last or {}).get("state")
     _last = dict(snap, mode=(_last or {}).get("mode") if _last else None)
     _last["state"] = snap["state"]
+    # 终态落一条 history（UI「上次扫描」面板与日志页都消费它）；每秒多次回调只会在跨到终态时触发一次
+    if snap.get("state") in ("done", "cancelled") and prev not in ("done", "cancelled"):
+        _append_history({
+            "kind": "scan_done", "mode": _last.get("mode"), "state": snap["state"],
+            "files": snap.get("files", 0), "skipped": snap.get("skipped", 0),
+            "findings": len(_findings), "findings_detail": list(_findings)[:50],
+            "duration": snap.get("elapsed", 0), "error": snap.get("error"),
+        })
 
 
 def _on_finding(hit):
@@ -614,7 +623,7 @@ def status(uid=None):
     fnapi = fnos_api.available()
     roots = authorized_roots(uid) if fnapi else None
     return {
-        "version": "3.1.1",
+        "version": _pkg_version(),
         "arch": "local",
         "euid": os.geteuid(),
         "root_denied": os.geteuid() == 0,

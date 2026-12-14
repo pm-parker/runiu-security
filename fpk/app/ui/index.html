@@ -1,812 +1,530 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>总览 · 飞牛安全中心</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>飞牛安全中心</title>
 <style>
-  /* ===== 设计 token —— 依据 docs/UI-设计系统.md（ESET/趋势/小红伞范式提炼） ===== */
-  :root {
-    --ok: #1FA05A;
-    --ok-soft: rgba(31, 160, 90, .09);
-    --ok-line: rgba(31, 160, 90, .28);
-    --warn: #D97706;
-    --warn-soft: rgba(217, 119, 6, .09);
-    --warn-line: rgba(217, 119, 6, .30);
-    --danger: #DC2626;
-    --danger-soft: rgba(220, 38, 38, .08);
-    --danger-line: rgba(220, 38, 38, .28);
-    --accent: #0F62FE;
-    --accent-hover: #0B4DD0;
-    --accent-soft: rgba(15, 98, 254, .08);
-    --accent-line: rgba(15, 98, 254, .30);
+/* ============================================================
+   飞牛安全中心 · 设计系统 v4
+   原则：直角、单色、细线分层、tabular 数字、120ms 动效
+   字号 12/13/14/16/20 · 圆角 4px（toggle 除外）· 阴影仅弹层一层
+   ============================================================ */
+:root {
+  --bg: #f5f6f8;
+  --surface: #ffffff;
+  --surface-2: #f0f2f5;
+  --line: #e3e6ea;
+  --line-strong: #cfd4da;
+  --text: #1f2329;
+  --text-2: #5b6470;
+  --text-3: #8a929c;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: #eaf1fe;
+  --ok: #16a34a;
+  --ok-soft: #e8f7ee;
+  --warn: #d97706;
+  --warn-soft: #fdf3e3;
+  --danger: #dc2626;
+  --danger-soft: #fdecec;
+  --shadow-pop: 0 4px 16px rgba(0, 0, 0, .14);
+}
+body.dark {
+  --bg: #141518;
+  --surface: #1c1e22;
+  --surface-2: #23262b;
+  --line: #2c3036;
+  --line-strong: #3a3f47;
+  --text: #e8eaed;
+  --text-2: #a5adb7;
+  --text-3: #6f7782;
+  --accent: #5b8def;
+  --accent-hover: #7aa3f5;
+  --accent-soft: rgba(91, 141, 239, .14);
+  --ok: #3fbf73;
+  --ok-soft: rgba(63, 191, 115, .14);
+  --warn: #e6a23c;
+  --warn-soft: rgba(230, 162, 60, .14);
+  --danger: #ef5b5b;
+  --danger-soft: rgba(239, 91, 91, .14);
+  --shadow-pop: 0 4px 16px rgba(0, 0, 0, .5);
+}
 
-    --bg: #F3F5F8;
-    --surface: #FFFFFF;
-    --surface-2: #F7F8FA;
-    --ink: #1A1F2B;
-    --ink-2: #4B5563;
-    --muted: #8A94A6;
-    --line: #E6E9EF;
-    --shadow-sm: 0 1px 2px rgba(16, 24, 40, .04);
-    --shadow-lift: 0 6px 16px rgba(16, 24, 40, .08);
-    --ease: cubic-bezier(.4, 0, .2, 1);
-  }
-  body.dark {
-    --ok: #34B878; --ok-soft: rgba(52, 184, 120, .12); --ok-line: rgba(52, 184, 120, .32);
-    --warn: #E9A23B; --warn-soft: rgba(233, 162, 59, .12); --warn-line: rgba(233, 162, 59, .34);
-    --danger: #F05252; --danger-soft: rgba(240, 82, 82, .12); --danger-line: rgba(240, 82, 82, .32);
-    --accent: #5C9DFF; --accent-hover: #7AB0FF; --accent-soft: rgba(92, 157, 255, .12); --accent-line: rgba(92, 157, 255, .34);
-    --bg: #0E1218; --surface: #161B23; --surface-2: #1D242E;
-    --ink: #E6E9EF; --ink-2: #C0C7D1; --muted: #7E8899; --line: #262E3A;
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, .3);
-    --shadow-lift: 0 6px 16px rgba(0, 0, 0, .4);
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  html { height: 100%; }
-  body {
-    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Inter", "Microsoft YaHei", system-ui, sans-serif;
-    color: var(--ink); background: var(--bg);
-    font-size: 13.5px; line-height: 1.5; -webkit-font-smoothing: antialiased;
-    transition: background .3s var(--ease), color .3s var(--ease);
-    min-height: 100%;
-  }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Segoe UI", sans-serif;
+  font-size: 13px; line-height: 1.5; color: var(--text); background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; background: none; border: 0; }
+.num { font-variant-numeric: tabular-nums; }
+.mono { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 12px; }
+::selection { background: var(--accent-soft); }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 0; }
+::-webkit-scrollbar-thumb:hover { background: var(--text-3); }
+::-webkit-scrollbar-track { background: transparent; }
 
-  /* ===== 图标 ===== */
-  .ico { width: 1em; height: 1em; vertical-align: -0.14em; fill: none;
-         stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+/* ---------- 应用框架：顶栏 + 侧栏 + 内容 ---------- */
+.app { display: grid; grid-template-rows: 44px 1fr; height: 100vh; }
+.topbar {
+  display: flex; align-items: center; gap: 12px; padding: 0 16px;
+  background: var(--surface); border-bottom: 1px solid var(--line);
+}
+.topbar .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; }
+.topbar .brand svg { width: 16px; height: 16px; color: var(--accent); }
+.topbar .spacer { flex: 1; }
+.topbar .ver { color: var(--text-3); font-size: 12px; }
+.iconbtn {
+  width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 4px; color: var(--text-2); transition: background .12s, color .12s;
+}
+.iconbtn:hover { background: var(--surface-2); color: var(--text); }
+.iconbtn svg { width: 16px; height: 16px; }
 
-  /* ===== 骨架：侧栏 + 主列 ===== */
-  .shell { display: flex; min-height: 100vh; }
-  .sidenav {
-    width: 208px; flex: none; position: sticky; top: 0; height: 100vh;
-    display: flex; flex-direction: column; gap: 2px;
-    padding: 18px 12px 14px; background: var(--surface); border-right: 1px solid var(--line);
-  }
-  .side-brand { display: flex; align-items: center; gap: 10px; padding: 2px 10px 16px; }
-  .side-brand .logo { width: 30px; height: 30px; flex: none; }
-  .side-brand .bn { font-size: 14.5px; font-weight: 700; letter-spacing: .2px; }
-  .side-brand .bv { font-size: 10.5px; color: var(--muted); margin-top: 1px; }
-  .nav-item {
-    display: flex; align-items: center; gap: 12px; height: 40px; padding: 0 12px;
-    border-radius: 8px; color: var(--ink-2); font-size: 13.5px; font-weight: 500;
-    cursor: pointer; position: relative; user-select: none;
-    transition: background .15s var(--ease), color .15s var(--ease);
-  }
-  .nav-item .ico { width: 20px; height: 20px; flex: none; }
-  .nav-item:hover { background: var(--surface-2); }
-  .nav-item.active { background: var(--surface-2); color: var(--accent); font-weight: 600; }
-  .nav-item.active::before {
-    content: ''; position: absolute; left: 0; top: 10px; width: 3px; height: 20px;
-    border-radius: 2px; background: var(--accent);
-  }
-  .side-spacer { flex: 1; }
-  .side-foot { padding: 10px 12px 0; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted); line-height: 1.7; }
+.body { display: grid; grid-template-columns: 180px 1fr; height: 100%; min-height: 0; }
+.sidebar {
+  background: var(--surface); border-right: 1px solid var(--line);
+  padding: 10px 8px; display: flex; flex-direction: column; gap: 2px;
+}
+.navitem {
+  display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 4px;
+  color: var(--text-2); font-size: 13px; text-align: left; width: 100%;
+  transition: background .12s, color .12s;
+}
+.navitem svg { width: 16px; height: 16px; flex: none; }
+.navitem:hover { background: var(--surface-2); color: var(--text); }
+.navitem.active { background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+.navitem .badge {
+  margin-left: auto; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
+  background: var(--danger); color: #fff; font-size: 11px; font-weight: 600;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.sidebar .foot { margin-top: auto; padding: 10px 10px 4px; font-size: 11px; color: var(--text-3); line-height: 1.6; }
 
-  .maincol { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-  .topbar {
-    height: 54px; display: flex; align-items: center; gap: 12px; padding: 0 26px;
-    position: sticky; top: 0; z-index: 40; background: var(--bg);
-    border-bottom: 1px solid transparent;
-  }
-  .topbar h1 { font-size: 17px; font-weight: 650; }
-  .topbar .spacer { flex: 1; }
-  .content { flex: 1; width: 100%; max-width: 940px; margin: 0 auto; padding: 14px 26px 34px; }
+.main { overflow-y: auto; min-width: 0; }
+.page { display: none; padding: 20px 24px 32px; max-width: 1040px; }
+.page.active { display: block; }
 
-  .mode-chip {
-    display: inline-flex; align-items: center; gap: 5px;
-    font-size: 11.5px; padding: 3px 10px; border-radius: 999px; font-weight: 600;
-    background: var(--surface-2); color: var(--muted);
-  }
-  .mode-chip::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
-  .mode-chip.live { background: var(--ok-soft); color: var(--ok); }
-  .mode-chip.live::before { background: var(--ok); }
-  .mode-chip.bad { background: var(--danger-soft); color: var(--danger); }
-  .mode-chip.bad::before { background: var(--danger); }
-  .iconbtn {
-    display: inline-flex; align-items: center; gap: 6px;
-    border: 1px solid var(--line); background: var(--surface); color: var(--ink-2);
-    border-radius: 8px; padding: 6px 12px; cursor: pointer; font-size: 12.5px;
-    transition: border-color .2s var(--ease), color .2s var(--ease), transform .1s var(--ease);
-  }
-  .iconbtn:hover { border-color: var(--accent); color: var(--accent); }
-  .iconbtn:active { transform: scale(.97); }
+/* ---------- 状态条 ---------- */
+.statusbar {
+  display: flex; align-items: center; gap: 10px; padding: 10px 14px; margin-bottom: 20px;
+  background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--ok);
+}
+.statusbar.scan { border-left-color: var(--accent); }
+.statusbar.bad { border-left-color: var(--danger); }
+.statusbar .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: none; }
+.statusbar.scan .dot { background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+.statusbar.bad .dot { background: var(--danger); }
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes indeterminate { 0% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }
+.progress { position: relative; }
+.progress .bar.indet { width: 40% !important; }
+.statusbar .title { font-weight: 600; font-size: 14px; }
+.statusbar .desc { color: var(--text-2); font-size: 12px; }
+.statusbar .right { margin-left: auto; color: var(--text-3); font-size: 12px; }
 
-  /* ===== 底部状态栏（ESET "Progress. Protected." 范式） ===== */
-  .statusbar {
-    border-top: 1px solid var(--line); background: var(--surface);
-    padding: 7px 26px; font-size: 11.5px; color: var(--muted);
-    display: flex; align-items: center; gap: 8px; margin-top: auto;
-  }
-  .statusbar .spacer { flex: 1; }
-  .sb-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: none; }
-  .sb-dot.ok { background: var(--ok); }
-  .sb-dot.bad { background: var(--danger); }
+/* ---------- 分区 ---------- */
+.section { margin-bottom: 24px; }
+.section-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
+.section-head h2 { font-size: 14px; font-weight: 600; }
+.section-head .hint { color: var(--text-3); font-size: 12px; }
+.section-head .actions { margin-left: auto; display: flex; gap: 8px; }
 
-  /* ===== 状态横幅 ===== */
-  .banner {
-    display: flex; align-items: center; gap: 14px; padding: 15px 20px;
-    border-radius: 12px; border: 1px solid var(--line); margin: 6px 0 16px;
-    transition: background .3s var(--ease), border-color .3s var(--ease);
-  }
-  .banner-ico {
-    width: 40px; height: 40px; border-radius: 10px; flex: none;
-    display: flex; align-items: center; justify-content: center; color: #fff;
-  }
-  .banner-ico .ico { width: 22px; height: 22px; stroke-width: 2.2; }
-  .banner-ico .ico-warn { display: none; }
-  .banner-t { font-size: 21px; font-weight: 700; line-height: 1.25; }
-  .banner-sub { font-size: 12.5px; color: var(--ink-2); margin-top: 2px; }
-  .banner-side { margin-left: auto; text-align: right; font-size: 12px; color: var(--muted); flex: none; }
-  .banner.ok { background: var(--ok-soft); border-color: var(--ok-line); }
-  .banner.ok .banner-ico { background: var(--ok); }
-  .banner.ok .banner-t { color: var(--ok); }
-  .banner.danger { background: var(--danger-soft); border-color: var(--danger-line); }
-  .banner.danger .banner-ico { background: var(--danger); }
-  .banner.danger .banner-t { color: var(--danger); }
-  .banner.danger .ico-ok { display: none; }
-  .banner.danger .ico-warn { display: block; }
-  .banner.scan { background: var(--accent-soft); border-color: var(--accent-line); }
-  .banner.scan .banner-ico { background: var(--accent); }
-  .banner.scan .banner-t { color: var(--accent); }
-  .banner.warn { background: var(--warn-soft); border-color: var(--warn-line); }
-  .banner.warn .banner-ico { background: var(--warn); }
-  .banner.warn .banner-t { color: var(--warn); }
+/* ---------- 卡片（一层，不嵌套） ---------- */
+.card { background: var(--surface); border: 1px solid var(--line); }
+.card-pad { padding: 16px; }
+.row { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-top: 1px solid var(--line); }
+.row:first-child { border-top: 0; }
+.row .grow { flex: 1; min-width: 0; }
+.row .label { font-size: 13px; }
+.row .sub { color: var(--text-3); font-size: 12px; margin-top: 2px; }
 
-  /* ===== 扫描环 + 快捷卡 ===== */
-  .scan-area { display: flex; gap: 26px; align-items: stretch; flex-wrap: wrap; margin-bottom: 6px; }
-  .ring-box { flex: none; display: flex; align-items: center; gap: 10px; }
-  .ring-wrap { position: relative; width: 160px; height: 160px; }
-  .ring-wrap::before {
-    content: ''; position: absolute; inset: -14px; border-radius: 50%;
-    background: radial-gradient(circle, var(--halo, rgba(15, 98, 254, .14)) 0%, transparent 62%);
-    animation: breathe 3.4s ease-in-out infinite; pointer-events: none;
-  }
-  .banner-scan-halo .ring-wrap::before,
-  .running .ring-wrap::before { animation: none; opacity: 0; }
-  @keyframes breathe { 0%, 100% { transform: scale(1); opacity: .75; } 50% { transform: scale(1.06); opacity: 1; } }
-  .scan-ring { position: absolute; inset: 0; cursor: pointer; border-radius: 50%; }
-  .scan-ring.running { cursor: default; }
-  .scan-ring:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
-  .scan-ring svg { width: 100%; height: 100%; transform: rotate(-90deg); display: block; }
-  .scan-ring .ring-bg { stroke: var(--line); }
-  .scan-ring .ring-arc { stroke: var(--accent); transition: stroke-dashoffset .4s var(--ease), stroke .3s var(--ease); }
-  .ring-center {
-    position: absolute; inset: 0; display: flex; flex-direction: column;
-    align-items: center; justify-content: center; pointer-events: none; gap: 2px;
-  }
-  .ring-center .rt { font-size: 15px; font-weight: 700; }
-  .ring-center .rs { font-size: 11px; color: var(--muted); }
-  .ring-center .rp { font-size: 26px; font-weight: 700; color: var(--accent); display: none; font-variant-numeric: tabular-nums; }
-  .scan-ring.running .ring-center .rt, .scan-ring.running .ring-center .rs { display: none; }
-  .scan-ring.running .ring-center .rp { display: block; }
-  .scan-more { position: relative; }
-  .more-btn {
-    width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--line);
-    background: var(--surface); color: var(--muted); cursor: pointer;
-    display: flex; align-items: center; justify-content: center;
-    transition: border-color .2s, color .2s, transform .2s var(--ease);
-  }
-  .more-btn .ico { width: 14px; height: 14px; transform: rotate(90deg); }
-  .more-btn:hover, .scan-more.open .more-btn { border-color: var(--accent); color: var(--accent); }
-  .more-menu {
-    position: absolute; left: 42px; top: -6px; z-index: 60; min-width: 186px;
-    background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
-    box-shadow: var(--shadow-lift); padding: 5px; display: none;
-  }
-  .scan-more.open .more-menu { display: block; animation: menuIn .16s var(--ease); }
-  @keyframes menuIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
-  .more-item {
-    display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 7px;
-    font-size: 13px; color: var(--ink-2); cursor: pointer; white-space: nowrap;
-  }
-  .more-item:hover { background: var(--surface-2); color: var(--accent); }
-  .more-item .ico { width: 16px; height: 16px; flex: none; }
-  .more-item .mi-sub { margin-left: auto; font-size: 11px; color: var(--muted); padding-left: 14px; }
+/* ---------- 按钮 ---------- */
+.btn {
+  display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px;
+  border-radius: 4px; border: 1px solid var(--line-strong); background: var(--surface);
+  color: var(--text); font-size: 13px; white-space: nowrap;
+  transition: background .12s, border-color .12s, color .12s;
+}
+.btn svg { width: 14px; height: 14px; }
+.btn:hover { background: var(--surface-2); border-color: var(--text-3); }
+.btn:active { background: var(--line); }
+.btn:disabled { opacity: .45; cursor: not-allowed; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+.btn.primary:disabled:hover { background: var(--accent); }
+.btn.danger { color: var(--danger); border-color: var(--danger); }
+.btn.danger:hover { background: var(--danger-soft); }
+.btn.sm { height: 26px; padding: 0 9px; font-size: 12px; }
+.btn.sm svg { width: 13px; height: 13px; }
 
-  .qcards { flex: 1; min-width: 270px; display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; align-content: stretch; }
-  .qcard {
-    background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
-    padding: 14px; cursor: pointer; display: flex; flex-direction: column; gap: 9px;
-    transition: border-color .2s var(--ease), transform .15s var(--ease), box-shadow .2s var(--ease);
-    min-height: 96px;
-  }
-  .qcard:hover { border-color: var(--accent-line); transform: translateY(-1px); box-shadow: var(--shadow-lift); }
-  .qcard .qico { width: 36px; height: 36px; border-radius: 10px; background: var(--surface-2);
-    display: flex; align-items: center; justify-content: center; color: var(--accent); }
-  .qcard .qico .ico { width: 18px; height: 18px; }
-  .qcard .qt { font-size: 13.5px; font-weight: 600; }
-  .qcard .qs { font-size: 12px; color: var(--muted); }
+/* ---------- Toggle ---------- */
+.toggle {
+  position: relative; width: 34px; height: 18px; border-radius: 9px; background: var(--line-strong);
+  transition: background .12s; flex: none; cursor: pointer;
+}
+.toggle::after {
+  content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%;
+  background: #fff; transition: transform .12s;
+}
+.toggle.on { background: var(--accent); }
+.toggle.on::after { transform: translateX(16px); }
+.toggle:disabled { opacity: .4; cursor: not-allowed; }
 
-  /* 行为锚点：原四个扫描按钮保留给 app.js 绑定，视觉上由扫描环/菜单替代 */
-  .scan-anchor { display: none; }
+/* ---------- 扫描区 ---------- */
+.scan-hero { display: grid; grid-template-columns: 200px 1fr; gap: 24px; align-items: center; padding: 20px; }
+.ring { position: relative; width: 160px; height: 160px; margin: 0 auto; }
+.ring svg { width: 100%; height: 100%; transform: rotate(-90deg); }
+.ring .track { stroke: var(--line); }
+.ring .bar { stroke: var(--accent); transition: stroke-dashoffset .3s linear; }
+.ring .center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
+.ring .pct { font-size: 20px; font-weight: 500; }
+.ring .pct small { font-size: 11px; color: var(--text-3); font-weight: 400; margin-left: 2px; }
+.ring .state { font-size: 11px; color: var(--text-3); }
+.scan-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.scan-btn {
+  display: flex; align-items: center; gap: 10px; padding: 12px 14px; text-align: left;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 4px;
+  transition: border-color .12s, background .12s;
+}
+.scan-btn:hover { border-color: var(--accent); background: var(--accent-soft); }
+.scan-btn:disabled { opacity: .45; cursor: not-allowed; }
+.scan-btn:disabled:hover { border-color: var(--line); background: var(--surface); }
+.scan-btn svg { width: 18px; height: 18px; color: var(--text-2); flex: none; }
+.scan-btn:hover svg { color: var(--accent); }
+.scan-btn .t { font-weight: 500; font-size: 13px; }
+.scan-btn .d { color: var(--text-3); font-size: 11px; margin-top: 1px; }
+.progress { height: 4px; background: var(--line); margin-top: 14px; overflow: hidden; }
+.progress .bar { height: 100%; background: var(--accent); width: 0; transition: width .3s linear; }
+.progress.warn .bar { background: var(--warn); }
+.scan-meta { display: flex; gap: 20px; margin-top: 12px; color: var(--text-2); font-size: 12px; }
+.scan-meta b { font-weight: 500; color: var(--text); }
 
-  /* ===== 扫描进度 ===== */
-  .scan-progress { margin: 14px 0 4px; display: none; }
-  .scan-progress.show { display: block; animation: fadeSlide .3s var(--ease); }
-  @keyframes fadeSlide { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
-  .prog-head { display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; color: var(--ink-2); }
-  .prog-ctrl { display: flex; gap: 6px; }
-  .prog-meta { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); margin-top: 5px; font-variant-numeric: tabular-nums; }
-  .progress-track { height: 7px; border-radius: 999px; background: var(--line); overflow: hidden; margin-top: 8px; }
-  .progress-fill { height: 100%; width: 0%; border-radius: 999px; background: var(--accent); transition: width .3s var(--ease), background .3s; }
-  .progress-fill.indeterminate { animation: ind 1.4s ease-in-out infinite; width: 30% !important; }
-  @keyframes ind { 0% { margin-left: 0; } 50% { margin-left: 35%; } 100% { margin-left: 70%; } }
-  .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; }
+/* ---------- 表格 ---------- */
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 9px 12px; text-align: left; font-size: 12.5px; border-top: 1px solid var(--line); vertical-align: middle; }
+th { color: var(--text-3); font-weight: 500; font-size: 12px; background: var(--surface-2); border-top: 0; white-space: nowrap; }
+td.num, th.num { text-align: right; }
+tr:hover td { background: var(--surface-2); }
+.empty { padding: 40px 16px; text-align: center; color: var(--text-3); font-size: 12px; }
+.path { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 12px; color: var(--text-2); word-break: break-all; }
 
-  /* ===== 区块 / 面板 / 行 ===== */
-  .section-title {
-    display: flex; align-items: center; gap: 8px; margin: 22px 0 10px;
-    font-size: 14px; font-weight: 700; color: var(--ink);
-  }
-  .section-title .ico { color: var(--muted); width: 16px; height: 16px; }
-  .section-title .count {
-    font-size: 11.5px; color: var(--muted); font-weight: 500;
-    background: var(--surface-2); padding: 1px 8px; border-radius: 999px;
-  }
-  .panel {
-    background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
-    box-shadow: var(--shadow-sm); overflow: hidden;
-  }
-  .panel.pad { padding: 14px 16px; }
-  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 16px; border-bottom: 1px solid var(--line); transition: background .15s var(--ease); }
-  .row:hover { background: var(--surface-2); }
-  .row:last-child { border-bottom: none; }
-  .row-t { font-size: 13.5px; font-weight: 600; color: var(--ink); }
-  .row-d { font-size: 12px; color: var(--muted); line-height: 1.6; margin-top: 2px; }
+/* ---------- 标签 ---------- */
+.tag {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 3px;
+  font-size: 11px; font-weight: 500; white-space: nowrap;
+}
+.tag.ok { background: var(--ok-soft); color: var(--ok); }
+.tag.warn { background: var(--warn-soft); color: var(--warn); }
+.tag.danger { background: var(--danger-soft); color: var(--danger); }
+.tag.info { background: var(--accent-soft); color: var(--accent); }
+.tag.gray { background: var(--surface-2); color: var(--text-2); }
 
-  .switch { position: relative; width: 40px; height: 22px; flex: none; }
-  .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
-  .switch span { position: absolute; inset: 0; background: #CBD2DC; border-radius: 999px; transition: .2s; cursor: pointer; }
-  body.dark .switch span { background: #39424F; }
-  .switch span::before { content: ''; position: absolute; width: 18px; height: 18px; left: 2px; top: 2px; background: #fff; border-radius: 50%; transition: .2s; box-shadow: 0 1px 3px rgba(0, 0, 0, .25); }
-  .switch input:checked + span { background: var(--ok); }
-  .switch input:checked + span::before { transform: translateX(18px); }
-  .switch input:disabled + span { opacity: .45; cursor: not-allowed; }
+/* ---------- 引擎行 ---------- */
+.engine { display: grid; grid-template-columns: 1fr auto auto; gap: 16px; align-items: center; padding: 14px 16px; border-top: 1px solid var(--line); }
+.engine:first-child { border-top: 0; }
+.engine .name { font-weight: 500; font-size: 13px; display: flex; align-items: center; gap: 8px; }
+.engine .name .mono { color: var(--text-3); font-weight: 400; }
+.engine .meta { color: var(--text-3); font-size: 12px; margin-top: 3px; display: flex; gap: 14px; }
+.engine .meta b { font-weight: 500; color: var(--text-2); }
+.engine .ctrl { display: flex; align-items: center; gap: 10px; }
 
-  select, textarea { font: inherit; font-size: 12.5px; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; outline: none; transition: border-color .2s; }
-  select:focus, textarea:focus, input:focus { border-color: var(--accent); }
-  textarea { width: 100%; box-sizing: border-box; font-family: ui-monospace, Menlo, Consolas, monospace; resize: vertical; }
-  code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px; background: var(--surface-2); padding: 1px 5px; border-radius: 4px; }
+/* ---------- 表单 ---------- */
+.field { display: grid; grid-template-columns: 110px 1fr; gap: 12px; align-items: center; padding: 10px 16px; border-top: 1px solid var(--line); }
+.field:first-child { border-top: 0; }
+.field label { color: var(--text-2); font-size: 13px; }
+.field .ctl { display: flex; align-items: center; gap: 8px; }
+input[type=text], select, input[type=time] {
+  height: 30px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--surface);
+  font-size: 13px; outline: none; transition: border-color .12s; min-width: 0;
+}
+input[type=text]:focus, select:focus, input[type=time]:focus { border-color: var(--accent); }
+input[type=checkbox] { accent-color: var(--accent); width: 14px; height: 14px; }
+select { padding-right: 24px; appearance: none; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238a929c' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 8px center; }
+.hint { color: var(--text-3); font-size: 12px; }
 
-  .pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 99px; font-size: 11px; font-weight: 600; background: var(--surface-2); color: var(--muted); white-space: nowrap; }
-  .pill.ok { background: var(--ok-soft); color: var(--ok); }
-  .pill.warn { background: var(--warn-soft); color: var(--warn); }
-  .pill.err { background: var(--danger-soft); color: var(--danger); }
-  .pill.off { background: var(--surface-2); color: var(--muted); }
-  .pill.high { background: var(--danger-soft); color: var(--danger); }
-  .pill.medium { background: var(--warn-soft); color: var(--warn); }
+/* ---------- 目录树 ---------- */
+.tree { max-height: 320px; overflow-y: auto; }
+.tree-node { display: flex; align-items: center; gap: 6px; padding: 5px 8px; font-size: 12.5px; cursor: default; }
+.tree-node:hover { background: var(--surface-2); }
+.tree-node .tw { width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; color: var(--text-3); cursor: pointer; flex: none; }
+.tree-node .tw svg { width: 12px; height: 12px; transition: transform .12s; }
+.tree-node .tw.open svg { transform: rotate(90deg); }
+.tree-node .tw.leaf { visibility: hidden; }
+.tree-node.sel { background: var(--accent-soft); }
 
-  .find { display: flex; align-items: flex-start; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
-  .find:last-child { border-bottom: none; }
-  .find .f-ico { width: 30px; height: 30px; border-radius: 8px; background: var(--warn-soft); color: var(--warn); display: flex; align-items: center; justify-content: center; flex: none; }
-  .find .f-ico .ico { width: 15px; height: 15px; }
-  .find.high .f-ico { background: var(--danger-soft); color: var(--danger); }
-  .find-t { font-size: 13px; font-weight: 600; color: var(--ink); word-break: break-all; }
-  .find-d { font-size: 11.5px; color: var(--muted); margin-top: 2px; line-height: 1.55; word-break: break-all; }
+/* ---------- 弹层 ---------- */
+.mask { position: fixed; inset: 0; background: rgba(0, 0, 0, .35); z-index: 100; display: flex; align-items: center; justify-content: center; animation: fade .12s; }
+.mask > .dialog { max-height: calc(100vh - 48px); }
+@keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+.dialog { background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow-pop); width: 520px; max-width: calc(100vw - 32px); max-height: calc(100vh - 48px); display: flex; flex-direction: column; animation: rise .12s; }
+@keyframes rise { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: none; } }
+.dialog header { display: flex; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); font-weight: 600; font-size: 14px; }
+.dialog header .iconbtn { margin-left: auto; }
+.dialog .body { padding: 16px; overflow-y: auto; display: block; height: auto; }
+.dialog footer { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--line); }
 
-  .boundary-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; font-size: 12px; }
-  .boundary-grid div { display: flex; align-items: center; gap: 7px; color: var(--ink-2); }
-  .boundary-grid .ico { width: 14px; height: 14px; color: var(--ok); flex: none; }
-  .boundary-grid .no .ico { color: var(--danger); }
+/* ---------- 下拉菜单 ---------- */
+.menu { position: fixed; background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow-pop); z-index: 110; min-width: 160px; padding: 4px; animation: fade .12s; }
+.menu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; border-radius: 4px; font-size: 13px; text-align: left; }
+.menu button:hover { background: var(--surface-2); }
+.menu button svg { width: 14px; height: 14px; color: var(--text-2); }
+.menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
 
-  .mini-btn {
-    display: inline-flex; align-items: center; gap: 6px;
-    border: 1px solid var(--line); background: var(--surface); color: var(--ink-2);
-    border-radius: 8px; padding: 6px 12px; cursor: pointer; font-size: 12px; font-weight: 500;
-    transition: border-color .2s var(--ease), color .2s var(--ease), transform .1s var(--ease), box-shadow .2s, background .2s;
-  }
-  .mini-btn:hover { border-color: var(--accent); color: var(--accent); }
-  .mini-btn:active { transform: scale(.97); }
-  .mini-btn:disabled { opacity: .5; cursor: not-allowed; }
-  .mini-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .mini-btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); color: #fff; }
-  .mini-btn .ico { width: 13px; height: 13px; }
+/* ---------- toast ---------- */
+.toasts { position: fixed; top: 52px; right: 16px; z-index: 200; display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
+.toast {
+  display: flex; align-items: center; gap: 10px; padding: 9px 14px; background: var(--surface);
+  border: 1px solid var(--line); border-left: 3px solid var(--accent); box-shadow: var(--shadow-pop);
+  font-size: 13px; min-width: 240px; max-width: 400px; animation: fade .12s; pointer-events: auto;
+}
+.toast.ok { border-left-color: var(--ok); }
+.toast svg { width: 14px; height: 14px; flex: none; }
+.toast span { flex: 1; }
+.toast.warn { border-left-color: var(--warn); }
+.toast.err { border-left-color: var(--danger); }
+.toast.out { opacity: 0; transition: opacity .12s; }
 
-  .empty { padding: 30px 16px; text-align: center; color: var(--muted); font-size: 12.5px; }
-  .empty .ico { width: 30px; height: 30px; display: block; margin: 0 auto 8px; opacity: .4; }
+/* ---------- 设置页 ---------- */
+.kv { display: grid; grid-template-columns: 110px 1fr; gap: 8px 12px; padding: 12px 16px; font-size: 12.5px; border-top: 1px solid var(--line); }
+.kv:first-child { border-top: 0; }
+.kv dt { color: var(--text-3); }
+.kv dd { color: var(--text-2); }
 
-  /* ===== 授权目录树对话框（补齐缺失的遮罩/卡片样式） ===== */
-  .fld-mask {
-    position: fixed; inset: 0; z-index: 180; background: rgba(10, 14, 22, .45);
-    display: flex; align-items: center; justify-content: center;
-    opacity: 0; transition: opacity .2s var(--ease);
-  }
-  .fld-mask.show { opacity: 1; }
-  .fld-dlg {
-    width: min(520px, 94vw); max-height: 84vh; display: flex; flex-direction: column;
-    background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
-    padding: 18px 20px; box-shadow: 0 18px 50px rgba(10, 14, 22, .25);
-  }
-  .fld-dlg .t { font-size: 15.5px; font-weight: 700; margin-bottom: 4px; }
-  .fld-dlg .d { font-size: 12px; color: var(--muted); margin-bottom: 12px; line-height: 1.6; }
-  .fld-tree { flex: 1; min-height: 180px; max-height: 320px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; padding: 6px; margin-bottom: 8px; background: var(--surface); }
-  .fld-row { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 8px; cursor: pointer; user-select: none; }
-  .fld-row:hover { background: var(--surface-2); }
-  .fld-row input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; flex: none; }
-  .fld-tw { width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); flex: none; transition: transform .15s var(--ease); }
-  .fld-tw .ico { width: 14px; height: 14px; stroke-width: 2.2; }
-  .fld-row.open > .fld-tw { transform: rotate(90deg); }
-  .fld-ico { color: var(--accent); flex: none; }
-  .fld-label { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
-  .fld-tag { font-size: 10.5px; padding: 2px 7px; border-radius: 99px; background: var(--accent-soft); color: var(--accent); flex: none; }
-  .fld-hint { font-size: 12px; color: var(--muted); margin-bottom: 10px; display: flex; justify-content: space-between; }
-  .fld-hint a { color: var(--accent); cursor: pointer; }
-  .fld-err { font-size: 11.5px; color: var(--danger); padding: 6px 8px; }
-  .fld-empty { padding: 26px 14px; text-align: center; color: var(--muted); font-size: 12px; line-height: 1.7; }
-  .fld-empty .ico { width: 28px; height: 28px; display: block; margin: 0 auto 8px; opacity: .4; }
-  .fld-actions { display: flex; gap: 8px; justify-content: flex-end; }
-
-  /* ===== 页面切换 / 窄屏 tabbar / toast ===== */
-  .page { display: none; }
-  .page.active { display: block; animation: pageIn .24s var(--ease); }
-  @keyframes pageIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
-
-  .tabbar {
-    position: fixed; bottom: 0; left: 0; right: 0; z-index: 50;
-    background: var(--surface); border-top: 1px solid var(--line);
-    display: none; justify-content: center; padding: 6px 0;
-  }
-  .tab {
-    display: flex; flex-direction: column; align-items: center; gap: 2px;
-    padding: 7px 24px; cursor: pointer; font-size: 11px; color: var(--muted);
-    border-radius: 10px; font-weight: 600;
-    transition: color .2s var(--ease), background .2s var(--ease);
-  }
-  .tab .ico { width: 20px; height: 20px; }
-  .tab.active { color: var(--accent); background: var(--accent-soft); }
-  .tab:hover:not(.active) { color: var(--ink-2); }
-
-  .toast {
-    position: fixed; bottom: 72px; left: 50%; transform: translateX(-50%) translateY(20px);
-    background: var(--ink); color: var(--surface); padding: 10px 18px; border-radius: 10px;
-    font-size: 12.5px; opacity: 0; pointer-events: none; transition: all .25s var(--ease);
-    z-index: 99; display: flex; align-items: center; gap: 8px;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, .25);
-  }
-  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
-  .toast .ico { width: 15px; height: 15px; }
-  .toast.ok .ico { color: var(--ok); }
-  .toast.err .ico { color: var(--danger); }
-
-  @media (max-width: 900px) {
-    .sidenav { display: none; }
-    .tabbar { display: flex; }
-    .statusbar { display: none; }
-    .content { padding: 12px 16px 92px; }
-    .topbar { padding: 0 16px; }
-    .banner-t { font-size: 18px; }
-    .scan-area { justify-content: center; }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .ring-wrap::before, .page.active, .scan-progress.show, .more-menu { animation: none; }
-  }
+/* ---------- 窄屏 ---------- */
+@media (max-width: 720px) {
+  .body { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
+  .sidebar { flex-direction: row; border-right: 0; border-top: 1px solid var(--line); padding: 6px 8px; overflow-x: auto; order: 2; }
+  .sidebar .foot { display: none; }
+  .navitem { flex-direction: column; gap: 3px; padding: 6px 10px; font-size: 11px; min-width: 64px; justify-content: center; }
+  .navitem .badge { display: none; }
+  .main { order: 1; }
+  .scan-hero { grid-template-columns: 1fr; }
+  .scan-actions { grid-template-columns: 1fr; }
+  .field, .kv { grid-template-columns: 1fr; }
+  .engine { grid-template-columns: 1fr; gap: 10px; }
+  .engine .ctrl { justify-content: space-between; }
+  .page { padding: 14px 14px 24px; }
+}
 </style>
 </head>
 <body>
-
-<!-- ============ 自绘图标库（线性 1.9 / 24 网格 / 圆角端点） ============ -->
-<svg width="0" height="0" style="position:absolute">
-  <defs>
-    <symbol id="i-shield" viewBox="0 0 24 24">
-      <path d="M12 2 L20 5.5 V11 C20 16.5 16.9 20.4 12 22 C7.1 20.4 4 16.5 4 11 V5.5 Z"/>
-      <path d="M8.5 11.5 L11 14 L15.5 9"/>
-    </symbol>
-    <symbol id="i-shield-alert" viewBox="0 0 24 24">
-      <path d="M12 2 L20 5.5 V11 C20 16.5 16.9 20.4 12 22 C7.1 20.4 4 16.5 4 11 V5.5 Z"/>
-      <path d="M12 7.5 V12.5"/><path d="M12 16 V16.01"/>
-    </symbol>
-    <symbol id="i-layers" viewBox="0 0 24 24">
-      <path d="M12 3 L21 7.5 L12 12 L3 7.5 Z"/>
-      <path d="M3 12 L12 16.5 L21 12"/>
-      <path d="M3 16.5 L12 21 L21 16.5"/>
-    </symbol>
-    <symbol id="i-alert" viewBox="0 0 24 24">
-      <path d="M12 3 L22 20 H2 Z"/><path d="M12 9.5 V14"/><path d="M12 17 V17.01"/>
-    </symbol>
-    <symbol id="i-gear" viewBox="0 0 24 24">
-      <circle cx="12" cy="12" r="3.2"/>
-      <path d="M12 2.5 V5 M12 19 V21.5 M2.5 12 H5 M19 12 H21.5 M5.3 5.3 L7 7 M17 17 L18.7 18.7 M18.7 5.3 L17 7 M7 17 L5.3 18.7"/>
-    </symbol>
-    <symbol id="i-sun" viewBox="0 0 24 24">
-      <circle cx="12" cy="12" r="4"/>
-      <path d="M12 2.5 V4.5 M12 19.5 V21.5 M2.5 12 H4.5 M19.5 12 H21.5 M5.6 5.6 L7 7 M17 17 L18.4 18.4 M18.4 5.6 L17 7 M7 17 L5.6 18.4"/>
-    </symbol>
-    <symbol id="i-moon" viewBox="0 0 24 24">
-      <path d="M20 14.5 A8.5 8.5 0 1 1 9.5 4 A7 7 0 0 0 20 14.5 Z"/>
-    </symbol>
-    <symbol id="i-refresh" viewBox="0 0 24 24">
-      <path d="M20 12 A8 8 0 1 1 12 4 A8 8 0 0 1 18.5 7.5"/><path d="M19 3.5 V8 H14.5"/>
-    </symbol>
-    <symbol id="i-db" viewBox="0 0 24 24">
-      <ellipse cx="12" cy="5.5" rx="7.5" ry="2.8"/>
-      <path d="M4.5 5.5 V12 C4.5 13.6 7.9 14.8 12 14.8 C16.1 14.8 19.5 13.6 19.5 12 V5.5"/>
-      <path d="M4.5 12 V18.5 C4.5 20.1 7.9 21.3 12 21.3 C16.1 21.3 19.5 20.1 19.5 18.5 V12"/>
-    </symbol>
-    <symbol id="i-scan" viewBox="0 0 24 24">
-      <path d="M4 8 V5.5 A1.5 1.5 0 0 1 5.5 4 H8 M16 4 H18.5 A1.5 1.5 0 0 1 20 5.5 V8 M20 16 V18.5 A1.5 1.5 0 0 1 18.5 20 H16 M8 20 H5.5 A1.5 1.5 0 0 1 4 18.5 V16"/><path d="M4 12 H20"/>
-    </symbol>
-    <symbol id="i-check" viewBox="0 0 24 24">
-      <circle cx="12" cy="12" r="9"/><path d="M8 12.5 L11 15.5 L16.5 9"/>
-    </symbol>
-    <symbol id="i-x" viewBox="0 0 24 24">
-      <circle cx="12" cy="12" r="9"/><path d="M9 9 L15 15 M15 9 L9 15"/>
-    </symbol>
-    <symbol id="i-bug" viewBox="0 0 24 24">
-      <path d="M8 9 A4 4 0 0 1 16 9 V13 A4 4 0 0 1 8 13 Z"/>
-      <path d="M12 5 V3.5 M5 9.5 H8 M16 9.5 H19 M5 15 H8 M16 15 H19 M6.5 6.5 L8.5 8.5 M17.5 6.5 L15.5 8.5 M6.5 17.5 L8.5 15.5 M17.5 17.5 L15.5 15.5"/>
-    </symbol>
-    <symbol id="i-undo" viewBox="0 0 24 24">
-      <path d="M8 5 L3.5 9.5 L8 14"/><path d="M3.5 9.5 H15 A5.5 5.5 0 0 1 15 20.5 H8"/>
-    </symbol>
-    <symbol id="i-trust" viewBox="0 0 24 24">
-      <path d="M12 2 L20 5.5 V11 C20 16.5 16.9 20.4 12 22 C7.1 20.4 4 16.5 4 11 V5.5 Z"/>
-      <path d="M12 8 V15 M8.5 11.5 H15.5"/>
-    </symbol>
-    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7 A2 2 0 0 1 5 5 H9 L11 7 H19 A2 2 0 0 1 21 9 V17 A2 2 0 0 1 19 19 H5 A2 2 0 0 1 3 17 Z"/></symbol>
-    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 6 L15 12 L9 18"/></symbol>
-    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7 V12 L15.5 14"/></symbol>
-    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12 C5 6.5 9 4.5 12 4.5 C15 4.5 19 6.5 22 12 C19 17.5 15 19.5 12 19.5 C9 19.5 5 17.5 2 12 Z"/><circle cx="12" cy="12" r="3.2"/></symbol>
-    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5 V19 M5 12 H19"/></symbol>
-    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11 V16.5 M12 7.6 V7.8"/></symbol>
-    <symbol id="i-hdd" viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="9" rx="2"/><path d="M3 13 H8 L10 15.5 H14 L16 13 H21"/></symbol>
-    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5 V19 M16 5 V19"/></symbol>
-    <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 5 L19 12 L7 19 Z"/></symbol>
-    <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12 H7 L10 5 L14 19 L17 12 H21"/></symbol>
-  </defs>
+<svg style="display:none" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-scan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-disk" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-shield-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-shield-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/><path d="m3 3 18 18"/></symbol>
+  <symbol id="i-db" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.9 4.9 1.4 1.4"/><path d="m17.7 17.7 1.4 1.4"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.3 17.7-1.4 1.4"/><path d="m19.1 4.9-1.4 1.4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></symbol>
+  <symbol id="i-chev-r" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-chev-d" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M10 11v6"/><path d="M14 11v6"/></symbol>
+  <symbol id="i-bug" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2l1.9 1.9"/><path d="M14.1 3.9 16 2"/><path d="M9 7.1V6a3 3 0 1 1 6 0v1.1"/><path d="M12 20a6 6 0 0 0 6-6v-3a4 4 0 0 0-4-4h-4a4 4 0 0 0-4 4v3a6 6 0 0 0 6 6z"/><path d="M12 20v-9"/><path d="M6.5 12H2"/><path d="M22 12h-4.5"/><path d="M3 21c0-2.1 1.7-3.9 3.8-4"/><path d="M21 21c0-2.1-1.7-3.9-3.8-4"/><path d="M6 13l-1.7 2.5"/><path d="M18 13l1.7 2.5"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m6 4 14 8-14 8z"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="1"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5L20 7"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
 </svg>
 
-<div class="shell">
-  <!-- ===== 侧栏（桌面 ≥900px） ===== -->
-  <aside class="sidenav">
-    <div class="side-brand">
-      <svg class="logo" viewBox="0 0 64 64"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0" stop-color="#2BB673"/><stop offset="1" stop-color="#157A43"/></linearGradient></defs>
-        <path d="M32 4 L56 13 V32 C56 47 45 56 32 60 C19 56 8 47 8 32 V13 Z" fill="url(#lg)"/>
-        <path d="M22 32 L29 39 L43 24" stroke="#fff" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
-      <div>
-        <div class="bn">飞牛安全中心</div>
-        <div class="bv">V3.3 · 双引擎</div>
-      </div>
-    </div>
-    <div class="nav-item active" data-page="page-home"><svg class="ico"><use href="#i-shield"/></svg>总览</div>
-    <div class="nav-item" data-page="page-protect"><svg class="ico"><use href="#i-eye"/></svg>防护</div>
-    <div class="nav-item" data-page="page-virus"><svg class="ico"><use href="#i-db"/></svg>病毒库</div>
-    <div class="nav-item" data-page="page-schedule"><svg class="ico"><use href="#i-clock"/></svg>定时扫描</div>
-    <div class="side-spacer"></div>
-    <div class="side-foot">
-      非 root 运行<br>
-      仅监听本机 · 不碰防火墙<br>
-      数据只写应用目录
-    </div>
-  </aside>
+<div class="app">
+  <header class="topbar">
+    <div class="brand"><svg><use href="#i-shield"/></svg>飞牛安全中心</div>
+    <span class="ver num" id="ver"></span>
+    <div class="spacer"></div>
+    <button class="iconbtn" id="themeBtn" title="切换深色/浅色"><svg><use href="#i-moon"/></svg></button>
+  </header>
 
-  <!-- ===== 主列 ===== -->
-  <div class="maincol">
-    <header class="topbar">
-      <h1 id="pageTitle">总览</h1>
-      <div class="spacer"></div>
-      <span class="mode-chip" id="modeChip">检测中…</span>
-      <button class="iconbtn" id="themeBtn"><svg class="ico"><use href="#i-moon"/></svg>深色模式</button>
-    </header>
+  <div class="body">
+    <nav class="sidebar">
+      <button class="navitem active" data-page="home"><svg><use href="#i-scan"/></svg>查杀</button>
+      <button class="navitem" data-page="protect"><svg><use href="#i-shield-check"/></svg>防护<span class="badge" id="navBadge" style="display:none">0</span></button>
+      <button class="navitem" data-page="virus"><svg><use href="#i-bug"/></svg>威胁</button>
+      <button class="navitem" data-page="db"><svg><use href="#i-db"/></svg>病毒库</button>
+      <button class="navitem" data-page="schedule"><svg><use href="#i-clock"/></svg>定时</button>
+      <button class="navitem" data-page="logs"><svg><use href="#i-list"/></svg>日志</button>
+      <button class="navitem" data-page="settings"><svg><use href="#i-settings"/></svg>设置</button>
+      <div class="foot" id="foot"></div>
+    </nav>
 
-    <main class="content">
-      <!-- ============ 总览 ============ -->
-      <div class="page active" id="page-home">
-        <div class="banner ok" id="statusBanner">
-          <div class="banner-ico">
-            <svg class="ico ico-ok"><use href="#i-check"/></svg>
-            <svg class="ico ico-warn"><use href="#i-alert"/></svg>
-          </div>
-          <div class="banner-main">
-            <div class="banner-t" id="verdict">正在检测…</div>
-            <div class="banner-sub" id="verdictSub">连接本地引擎中</div>
-          </div>
-          <div class="banner-side" id="bannerSide"></div>
+    <main class="main">
+      <!-- 查杀 -->
+      <section class="page active" id="page-home">
+        <div class="statusbar" id="statusbar">
+          <span class="dot"></span>
+          <span class="title" id="statusTitle">受保护</span>
+          <span class="desc" id="statusDesc"></span>
+          <span class="right num" id="statusRight"></span>
         </div>
 
-        <div class="scan-area" id="scanArea">
-          <div class="ring-box">
-            <div class="ring-wrap">
-              <div class="scan-ring" id="scanRingMain" role="button" tabindex="0" aria-label="开始快速扫描">
-                <svg viewBox="0 0 120 120">
-                  <circle class="ring-bg" cx="60" cy="60" r="54" fill="none" stroke-width="8"/>
-                  <circle class="ring-arc" id="ringArcMain" cx="60" cy="60" r="54" fill="none" stroke-width="8"
-                    stroke-linecap="round" stroke-dasharray="339.292" stroke-dashoffset="0"/>
-                </svg>
-                <div class="ring-center">
-                  <span class="rt">扫描</span>
-                  <span class="rs" id="ringSub">点击开始快速扫描</span>
-                  <span class="rp" id="ringPct">0%</span>
-                </div>
+        <div class="card scan-hero">
+          <div class="ring">
+            <svg viewBox="0 0 160 160">
+              <circle class="track" cx="80" cy="80" r="70" fill="none" stroke-width="6"/>
+              <circle class="bar" id="ringBar" cx="80" cy="80" r="70" fill="none" stroke-width="6" stroke-dasharray="439.8" stroke-dashoffset="439.8" stroke-linecap="butt"/>
+            </svg>
+            <div class="center">
+              <div class="pct num" id="ringPct">—</div>
+              <div class="state" id="ringState">就绪</div>
+            </div>
+          </div>
+          <div class="grow">
+            <div class="scan-actions">
+              <button class="scan-btn" data-mode="quick"><svg><use href="#i-play"/></svg><div><div class="t">快速扫描</div><div class="d">系统目录与常用路径</div></div></button>
+              <button class="scan-btn" data-mode="custom"><svg><use href="#i-folder"/></svg><div><div class="t">指定目录</div><div class="d">飞牛授权的共享文件夹</div></div></button>
+              <button class="scan-btn" data-mode="full"><svg><use href="#i-disk"/></svg><div><div class="t">全盘扫描</div><div class="d">所有授权目录</div></div></button>
+              <button class="scan-btn" data-mode="schedule"><svg><use href="#i-clock"/></svg><div><div class="t">定时扫描</div><div class="d">每天 / 每周自动运行</div></div></button>
+            </div>
+            <div class="progress" id="progress"><div class="bar" id="progressBar"></div></div>
+            <div class="scan-meta" id="scanMeta">
+              <span>已扫描 <b class="num" id="mScanned">0</b></span>
+              <span>威胁 <b class="num" id="mFound">0</b></span>
+              <span>用时 <b class="num" id="mTime">0s</b></span>
+              <span class="grow"></span>
+              <button class="btn sm" id="cancelBtn" style="display:none"><svg><use href="#i-stop"/></svg>停止</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="section" id="lastScanSection" style="display:none">
+          <div class="section-head">
+            <h2>上次扫描</h2>
+            <span class="hint" id="lastScanHint"></span>
+            <div class="actions"><button class="btn sm" id="viewLastBtn">查看结果<svg><use href="#i-chev-r"/></svg></button></div>
+          </div>
+          <div class="card" id="lastScanSummary"></div>
+        </div>
+      </section>
+
+      <!-- 防护 -->
+      <section class="page" id="page-protect">
+        <div class="section">
+          <div class="section-head"><h2>实时防护</h2><span class="hint">文件落地时自动扫描（仅授权目录）</span></div>
+          <div class="card">
+            <div class="row">
+              <div class="grow">
+                <div class="label">落地监控</div>
+                <div class="sub" id="watchDesc">监控授权目录中新写入的文件，发现威胁立即记录</div>
               </div>
+              <button class="toggle" id="watchToggle" aria-label="落地监控开关"></button>
             </div>
-            <div class="scan-more" id="scanMore">
-              <button class="more-btn" id="scanMoreBtn" aria-label="更多扫描方式"><svg class="ico"><use href="#i-chevron"/></svg></button>
-              <div class="more-menu" id="scanMoreMenu">
-                <div class="more-item" data-scan="quick"><svg class="ico"><use href="#i-scan"/></svg>快速扫描<span class="mi-sub">常用目录</span></div>
-                <div class="more-item" data-scan="full"><svg class="ico"><use href="#i-hdd"/></svg>全盘扫描<span class="mi-sub">全部存储卷</span></div>
-                <div class="more-item" data-scan="custom"><svg class="ico"><use href="#i-folder"/></svg>指定目录<span class="mi-sub">授权目录</span></div>
-                <div class="more-item" data-scan="sched"><svg class="ico"><use href="#i-clock"/></svg>定时扫描<span class="mi-sub" id="schedSub">未设置</span></div>
+            <div class="row">
+              <div class="grow">
+                <div class="label">发现威胁时</div>
+                <div class="sub">记录到威胁列表（本应用不做删除/隔离，避免误伤）</div>
               </div>
-            </div>
-          </div>
-          <div class="qcards">
-            <div class="qcard" id="qcardUpdate">
-              <div class="qico"><svg class="ico"><use href="#i-refresh"/></svg></div>
-              <div class="qt">更新病毒库</div>
-              <div class="qs" id="qcardUpdateSub">ClamAV + YARA 规则</div>
-            </div>
-            <div class="qcard" id="qcardSched">
-              <div class="qico"><svg class="ico"><use href="#i-clock"/></svg></div>
-              <div class="qt">定时任务</div>
-              <div class="qs" id="qcardSchedSub">自动定期扫描</div>
-            </div>
-            <div class="qcard" id="qcardFind">
-              <div class="qico"><svg class="ico"><use href="#i-bug"/></svg></div>
-              <div class="qt">查看发现</div>
-              <div class="qs">可疑文件与处理建议</div>
+              <span class="tag gray">仅记录</span>
             </div>
           </div>
         </div>
 
-        <!-- 行为锚点：app.js 绑定保持不变，视觉入口为扫描环 + 菜单 -->
-        <div class="scan-zone scan-anchor">
-          <button class="scan-btn" id="scanQuick">快速扫描</button>
-          <button class="scan-btn" id="scanFull">全盘扫描</button>
-          <button class="scan-btn" id="scanCustom">指定目录</button>
-          <button class="scan-btn" id="scanSchedBtn">定时扫描</button>
+        <div class="section">
+          <div class="section-head"><h2>引擎</h2><span class="hint">两个引擎独立开关，可同时启用</span></div>
+          <div class="card" id="engineList"></div>
         </div>
+      </section>
 
-        <div class="scan-progress" id="scanProg">
-          <div class="prog-head"><span id="progLabel">扫描中…</span><span class="prog-ctrl" id="progCtrl"></span></div>
-          <div class="progress-track"><div class="progress-fill" id="progFill"></div></div>
-          <div class="prog-meta" id="progMeta"></div>
-        </div>
-
-        <div class="section-title"><svg class="ico"><use href="#i-bug"/></svg>发现项 <span class="count" id="findCount"></span></div>
-        <div class="panel" id="findList"><div class="empty">暂无发现</div></div>
-
-        <div class="section-title"><svg class="ico"><use href="#i-pulse"/></svg>扫描记录</div>
-        <div class="panel" id="lastScanPanel"><div class="empty">暂无扫描记录</div></div>
-      </div>
-
-      <!-- ============ 防护 ============ -->
-      <div class="page" id="page-protect">
-        <div class="section-title"><svg class="ico"><use href="#i-layers"/></svg>检测引擎 <span class="count" id="enginesSummary">加载中</span></div>
-        <div class="panel" id="enginesPanel">
-          <div class="row"><div>
-            <div class="row-t">ClamAV 病毒库引擎 <span class="pill" id="engAvPill">—</span></div>
-            <div class="row-d" id="engAvDesc">签名库（400 万+ 特征），可查压缩包内部；需常驻进程，空闲 30 分钟自动退出</div>
-            <div class="row-d" id="engAvDb">库版本：—</div>
-          </div><label class="switch"><input type="checkbox" id="engAvToggle"><span></span></label></div>
-          <div class="row"><div>
-            <div class="row-t">YARA-X 行为规则引擎 <span class="pill" id="engYaraPill">—</span></div>
-            <div class="row-d" id="engYaraDesc">按家族/行为特征匹配，不依赖样本哈希，对新变种更敏感；无常驻进程，扫描时才启动</div>
-            <div class="row-d" id="engYaraDb">规则版本：—</div>
-          </div><label class="switch"><input type="checkbox" id="engYaraToggle"><span></span></label></div>
-          <div class="row"><div class="row-d" style="margin:0">两个引擎可独立开关，至少开一个。关掉的引擎不运行、不下载、不占内存。</div></div>
-        </div>
-
-        <div class="section-title"><svg class="ico"><use href="#i-shield"/></svg>落地监控 <span class="count" id="watchState">检测中</span></div>
-        <div class="panel">
-          <div class="row"><div><div class="row-t">文件落地即扫描</div><div class="row-d" id="watchDesc">只监控飞牛授权给本应用的目录；文件写入/移入时用内置规则即时检查</div></div><label class="switch"><input type="checkbox" id="watchToggle"><span></span></label></div>
-          <div class="row"><div><div class="row-t">参与监控的目录</div><div class="row-d" id="watchRoots">—</div></div><button class="mini-btn" id="watchSync">重新同步</button></div>
-          <div class="row"><div><div class="row-t">落地检测引擎</div><div class="row-d" id="watchAvDesc">启发式 + 哈希黑名单 + ClamAV 病毒库</div></div><span class="pill" id="watchAvPill">—</span></div>
-        </div>
-
-        <div class="section-title"><svg class="ico"><use href="#i-gear"/></svg>扫描策略</div>
-        <div class="panel">
-          <div class="row"><div><div class="row-t">读取限速</div><div class="row-d">限制扫描时的磁盘读取速度，避免影响 NAS 其他服务</div></div>
-            <select id="setBps"><option value="20971520">20 MB/s（最轻）</option><option value="52428800">50 MB/s（默认）</option><option value="104857600">100 MB/s</option><option value="0">不限速</option></select></div>
-          <div class="row"><div><div class="row-t">单文件大小上限</div><div class="row-d">超过此大小的文件跳过，不计算哈希</div></div>
-            <select id="setMaxSize"><option value="67108864">64 MB</option><option value="268435456">256 MB（默认）</option><option value="1073741824">1 GB</option></select></div>
-          <div class="row"><div><div class="row-t">快速扫描深度</div><div class="row-d">快速扫描只下钻到第 N 层子目录</div></div>
-            <select id="setDepth"><option value="3">3 层</option><option value="6">6 层（默认）</option><option value="10">10 层</option></select></div>
-        </div>
-
-        <div class="section-title"><svg class="ico"><use href="#i-trust"/></svg>哈希黑名单 <span class="count" id="ruleCount"></span></div>
-        <div class="panel pad">
-          <div class="row-d" style="margin-bottom:8px">每行一个 SHA-256（可带 <code>哈希,说明</code>）。仅保存在本机，不上传。</div>
-          <textarea id="ruleText" rows="4" placeholder="e3b0c442…（64 位十六进制），示例标签"></textarea>
-          <div style="display:flex;gap:8px;margin-top:8px"><button class="mini-btn primary" id="ruleImport">导入</button></div>
-        </div>
-
-        <div class="section-title"><svg class="ico"><use href="#i-info"/></svg>运行边界</div>
-        <div class="panel" id="boundary"></div>
-      </div>
-
-      <!-- ============ 定时 ============ -->
-      <div class="page" id="page-schedule">
-        <div class="section-title"><svg class="ico"><use href="#i-clock"/></svg>定时任务</div>
-        <div class="panel" id="schedList"><div class="empty">暂无定时任务</div></div>
-        <div class="section-title"><svg class="ico"><use href="#i-plus"/></svg>新建</div>
-        <div class="panel pad">
-          <div class="row" style="padding:10px 0"><div class="row-t">频率</div><select id="schedCron"></select></div>
-          <div class="row" style="padding:10px 0"><div class="row-t">扫描范围</div><select id="schedMode"><option value="quick">快速扫描</option><option value="full">全盘扫描</option><option value="custom">已授权目录</option></select></div>
-          <div style="display:flex;gap:8px;margin-top:10px"><button class="mini-btn primary" id="schedAdd">添加任务</button></div>
-          <div class="row-d" id="schedNext" style="margin-top:8px"></div>
-        </div>
-      </div>
-
-      <!-- ============ 病毒库 ============ -->
-      <div class="page" id="page-virus">
-        <div class="section-title"><svg class="ico"><use href="#i-db"/></svg>ClamAV 病毒库 <span class="count" id="avEngineState">检测中</span></div>
-        <div class="panel">
-          <div class="row"><div><div class="row-t" id="avDbVer">ClamAV 引擎</div><div class="row-d" id="avDbSub">正在读取本地病毒库版本…</div></div><span class="pill" id="avDbPill">—</span></div>
-          <div class="row"><div><div class="row-t">本地签名数</div><div class="row-d" id="avSigsSub">—</div></div><div class="row-t" id="avSigs">—</div></div>
-          <div class="row"><div><div class="row-t">引擎内存占用</div><div class="row-d">按需启动，空闲 30 分钟自动退出释放内存</div></div><div class="row-t" id="avMem">—</div></div>
-          <div style="display:flex;gap:8px;padding:12px 16px;flex-wrap:wrap">
-            <button class="mini-btn primary" id="avUpdateBtn"><svg class="ico"><use href="#i-refresh"/></svg>立即更新</button>
-            <button class="mini-btn" id="avCtlBtn">停止引擎</button>
-          </div>
-          <div class="scan-progress" id="avProg" style="display:none;padding:0 16px 14px">
-            <div class="prog-head"><span id="avProgLabel">正在连接 database.clamav.net…</span></div>
-            <div class="progress-track"><div class="progress-fill indeterminate" id="avProgFill"></div></div>
-            <div class="prog-meta" id="avProgMeta"></div>
+      <!-- 威胁 -->
+      <section class="page" id="page-virus">
+        <div class="section-head" style="margin-bottom:10px">
+          <h2>威胁</h2><span class="hint" id="virusHint"></span>
+          <div class="actions">
+            <button class="btn sm" id="rescanBtn"><svg><use href="#i-refresh"/></svg>重新扫描全部</button>
+            <button class="btn sm danger" id="clearVirusBtn"><svg><use href="#i-trash"/></svg>清空记录</button>
           </div>
         </div>
-        <div class="section-title"><svg class="ico"><use href="#i-layers"/></svg>YARA-X 规则库 <span class="count" id="yaraEngineState">检测中</span></div>
-        <div class="panel">
-          <div class="row"><div><div class="row-t" id="yaraDbVer">yara-forge 规则集</div><div class="row-d" id="yaraDbSub">正在读取本地规则版本…</div></div><span class="pill" id="yaraDbPill">—</span></div>
-          <div class="row"><div><div class="row-t">本地规则数</div><div class="row-d">聚合 Elastic / Trellix / ESET / FireEye / Sekoia 等 20+ 厂商公开规则，去重并验证</div></div><div class="row-t" id="yaraRules">—</div></div>
-          <div class="row"><div><div class="row-t">运行方式</div><div class="row-d">无常驻进程：扫描时按批启动，扫完即退；内存占用 ≈ 0</div></div><div class="row-t" id="yaraMem">0 MB</div></div>
-          <div style="display:flex;gap:8px;padding:12px 16px;flex-wrap:wrap">
-            <button class="mini-btn primary" id="yaraUpdateBtn"><svg class="ico"><use href="#i-refresh"/></svg>立即更新规则</button>
-          </div>
-          <div class="scan-progress" id="yaraProg" style="display:none;padding:0 16px 14px">
-            <div class="prog-head"><span id="yaraProgLabel">正在连接 github.com/YARAHQ/yara-forge…</span></div>
-            <div class="progress-track"><div class="progress-fill indeterminate" id="yaraProgFill"></div></div>
-            <div class="prog-meta" id="yaraProgMeta"></div>
+        <div class="card">
+          <table>
+            <thead><tr><th>文件</th><th>引擎</th><th>威胁名</th><th>时间</th></tr></thead>
+            <tbody id="virusBody"></tbody>
+          </table>
+          <div class="empty" id="virusEmpty" style="display:none">没有发现威胁</div>
+        </div>
+      </section>
+
+      <!-- 病毒库 -->
+      <section class="page" id="page-db">
+        <div class="section">
+          <div class="section-head"><h2>病毒库与规则</h2><span class="hint" id="dbHint"></span><div class="actions"><button class="btn sm" id="dbRefreshBtn"><svg><use href="#i-refresh"/></svg>刷新状态</button></div></div>
+          <div class="card" id="dbList"></div>
+        </div>
+        <div class="section">
+          <div class="section-head"><h2>更新历史</h2></div>
+          <div class="card"><table><thead><tr><th>时间</th><th>引擎</th><th>结果</th><th class="num">条目</th></tr></thead><tbody id="dbHistBody"></tbody></table></div>
+        </div>
+      </section>
+
+      <!-- 定时 -->
+      <section class="page" id="page-schedule">
+        <div class="section-head" style="margin-bottom:10px">
+          <h2>定时扫描</h2><span class="hint" id="schedHint"></span>
+          <div class="actions"><button class="btn sm primary" id="schedAddBtn"><svg><use href="#i-clock"/></svg>新建</button></div>
+        </div>
+        <div class="card">
+          <table>
+            <thead><tr><th style="width:40px">启用</th><th>时间</th><th>范围</th><th>目录</th><th>下次运行</th><th></th></tr></thead>
+            <tbody id="schedBody"></tbody>
+          </table>
+          <div class="empty" id="schedEmpty">没有定时任务。点右上角「新建」创建。</div>
+        </div>
+      </section>
+
+      <!-- 日志 -->
+      <section class="page" id="page-logs">
+        <div class="section-head" style="margin-bottom:10px">
+          <h2>日志</h2><span class="hint" id="logHint"></span>
+          <div class="actions"><button class="btn sm" id="logRefreshBtn"><svg><use href="#i-refresh"/></svg>刷新</button><button class="btn sm" id="logClearBtn"><svg><use href="#i-trash"/></svg>清空</button></div>
+        </div>
+        <div class="card"><table><thead><tr><th style="width:150px">时间</th><th style="width:70px">类型</th><th>内容</th></tr></thead><tbody id="logBody"></tbody></table><div class="empty" id="logEmpty" style="display:none">暂无日志</div></div>
+      </section>
+
+      <!-- 设置 -->
+      <section class="page" id="page-settings">
+        <div class="section">
+          <div class="section-head"><h2>病毒库自动更新</h2><span class="hint">到点自动拉取，失败自动重试</span></div>
+          <div class="card">
+            <div class="field"><label>ClamAV 自动更新</label><div class="ctl"><button class="toggle" id="setAvAuto"></button><input type="time" id="setAvTime" value="03:30"></div></div>
+            <div class="field"><label>YARA-X 自动更新</label><div class="ctl"><button class="toggle" id="setYaraAuto"></button><input type="time" id="setYaraTime" value="03:45"></div></div>
           </div>
         </div>
-        <div class="section-title"><svg class="ico"><use href="#i-clock"/></svg>自动更新</div>
-        <div class="panel">
-          <div class="row"><div><div class="row-t">每日自动更新 ClamAV 病毒库</div><div class="row-d">仅访问 ClamAV 官方源 database.clamav.net，不联网上传任何文件</div></div><label class="switch"><input type="checkbox" id="avAutoToggle"><span></span></label></div>
-          <div class="row"><div class="row-t">ClamAV 更新时间</div><select id="avUpdateTime"></select></div>
-          <div class="row"><div><div class="row-t">每日自动更新 YARA 规则</div><div class="row-d">仅访问 github.com 下载 yara-forge 发布包并本地编译；约 15 MB/次</div></div><label class="switch"><input type="checkbox" id="yaraAutoToggle"><span></span></label></div>
-          <div class="row"><div class="row-t">YARA 更新时间</div><select id="yaraUpdateTime"></select></div>
-          <div class="row"><div><div class="row-t">ClamAV 引擎空闲自动退出</div><div class="row-d">无扫描任务时释放内存</div></div>
-            <select id="avIdleStop"><option value="10">10 分钟</option><option value="30">30 分钟（默认）</option><option value="120">2 小时</option><option value="0">不退出（常驻）</option></select></div>
+        <div class="section">
+          <div class="section-head"><h2>扫描</h2></div>
+          <div class="card">
+            <div class="field"><label>单文件上限</label><div class="ctl"><input type="text" id="setMaxSize" placeholder="256" style="width:90px"><span class="hint">MB，超过跳过；留空用默认 256</span></div></div>
+            <div class="field"><label>ClamAV 空闲回收</label><div class="ctl"><input type="text" id="setIdle" placeholder="30" style="width:90px"><span class="hint">分钟；ClamAV 空闲超过该时间后停止释放内存，扫描时自动拉起</span></div></div>
+            <div class="field"><label></label><div class="ctl"><button class="btn primary" id="saveSettingsBtn">保存</button></div></div>
+          </div>
         </div>
-        <div class="section-title"><svg class="ico"><use href="#i-info"/></svg>最近更新记录</div>
-        <div class="panel pad" id="avLog"><div class="empty">暂无更新记录</div></div>
-      </div>
+        <div class="section">
+          <div class="section-head"><h2>外观</h2></div>
+          <div class="card"><div class="row"><div class="grow"><div class="label">深色模式</div><div class="sub">本地保存</div></div><button class="toggle" id="themeToggle"></button></div></div>
+        </div>
+        <div class="section">
+          <div class="section-head"><h2>关于</h2></div>
+          <div class="card"><dl class="kv" id="aboutKv"></dl></div>
+        </div>
+      </section>
     </main>
-
-    <footer class="statusbar">
-      <span class="sb-dot" id="sbDot"></span>
-      <span id="sbEngine">引擎检测中…</span>
-      <span>·</span>
-      <span>非 root</span>
-      <span class="spacer"></span>
-      <span id="sbHost">飞牛 NAS</span>
-    </footer>
   </div>
 </div>
 
-<!-- 窄屏 tabbar -->
-<div class="tabbar">
-  <div class="tab active" data-page="page-home"><svg class="ico"><use href="#i-shield"/></svg>总览</div>
-  <div class="tab" data-page="page-protect"><svg class="ico"><use href="#i-eye"/></svg>防护</div>
-  <div class="tab" data-page="page-virus"><svg class="ico"><use href="#i-db"/></svg>病毒库</div>
-  <div class="tab" data-page="page-schedule"><svg class="ico"><use href="#i-clock"/></svg>定时</div>
-</div>
+<div class="toasts" id="toasts"></div>
 
-<div class="toast" id="toast"></div>
-
-<script>
-/* API 基址：应用挂在飞牛网关子路径（/app/elastic-defend/）下，绝对路径 /api 会打到 fnOS 根导致 404。
-   取当前页面目录作为前缀，兼容直接访问与网关访问。 */
-const API = (() => {
-  let p = location.pathname || '/';
-  if (!p.endsWith('/')) p = p.replace(/\/[^/]*$/, '/');
-  return p.replace(/\/$/, '');
-})();
-const $ = (id) => document.getElementById(id);
-
-/* DOM helpers — no innerHTML for dynamic content */
-function el(tag, cls, text) {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text !== undefined) n.textContent = text;
-  return n;
-}
-/* 自绘图标元素: icon('i-shield', '18px') → <svg> use 引用 symbol */
-function icon(name, size) {
-  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  s.setAttribute('class', 'ico');
-  if (size) { s.style.width = size; s.style.height = size; }
-  const u = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-  u.setAttribute('href', '#' + name);
-  s.appendChild(u);
-  return s;
-}
-function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
-function fmtTime(iso) {
-  try { return new Date(iso).toLocaleString('zh-CN'); } catch (e) { return iso || ''; }
-}
-
-function toast(msg, type) {
-  const t = $('toast');
-  clear(t);
-  t.appendChild(icon(type === 'err' ? 'i-x' : 'i-check'));
-  t.appendChild(document.createTextNode(msg));
-  t.className = 'toast show ' + (type === 'err' ? 'err' : 'ok');
-  setTimeout(() => { t.classList.remove('show'); }, 2200);
-}
-
-async function api(path, opts) {
-  try {
-    const o = Object.assign({ cache: 'no-store', credentials: 'same-origin' }, opts || {});
-    const r = await fetch(API + path, o);
-    const txt = await r.text();
-    let data = null;
-    try { data = JSON.parse(txt); } catch (_) { data = null; }
-    if (!r.ok || data === null) {
-      console.warn('[api]', path, r.status, txt.slice(0, 120));
-      return data && typeof data === 'object' ? Object.assign({ _httpError: r.status }, data) : null;
-    }
-    return data;
-  } catch (e) { console.warn('[api]', path, e); return null; }
-}
-
-/* JSON POST 便捷封装：post(path, body) → 解析后的 JSON（失败返回 null，与 api() 一致） */
-function post(path, body) {
-  return api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
-}
-
-/* ---------- 主题 ---------- */
-$('themeBtn').addEventListener('click', () => {
-  const dark = document.body.classList.toggle('dark');
-  const btn = $('themeBtn');
-  clear(btn);
-  btn.appendChild(icon(dark ? 'i-sun' : 'i-moon'));
-  btn.appendChild(document.createTextNode(dark ? '浅色模式' : '深色模式'));
-});
-
-/* ---------- 导航（侧栏项 → 代理到 app.js 绑定的 tab，保持 loadSchedule 逻辑单源） ---------- */
-const PAGE_TITLES = { 'page-home': '总览', 'page-protect': '防护', 'page-virus': '病毒库', 'page-schedule': '定时扫描' };
-function syncNav(page) {
-  document.querySelectorAll('.nav-item').forEach((x) => x.classList.toggle('active', x.dataset.page === page));
-  const t = PAGE_TITLES[page] || '';
-  $('pageTitle').textContent = t;
-  document.title = t + ' · 飞牛安全中心';
-}
-document.querySelectorAll('.nav-item[data-page]').forEach((n) => {
-  n.addEventListener('click', () => {
-    const tab = document.querySelector('.tab[data-page="' + n.dataset.page + '"]');
-    if (tab) tab.click();
-    syncNav(n.dataset.page);
-  });
-});
-document.querySelectorAll('.tab').forEach((tab) => {
-  tab.addEventListener('click', () => syncNav(tab.dataset.page));
-});
-
-/* ---------- 扫描环 / 更多菜单 / 快捷卡 ---------- */
-$('scanRingMain').addEventListener('click', () => $('scanQuick').click());
-$('scanRingMain').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('scanQuick').click(); } });
-(function () {
-  const box = $('scanMore');
-  $('scanMoreBtn').addEventListener('click', (e) => { e.stopPropagation(); box.classList.toggle('open'); });
-  document.addEventListener('click', () => box.classList.remove('open'));
-  $('scanMoreMenu').addEventListener('click', (e) => e.stopPropagation());
-  document.querySelectorAll('.more-item').forEach((mi) => {
-    mi.addEventListener('click', () => {
-      box.classList.remove('open');
-      const k = mi.dataset.scan;
-      const target = { quick: 'scanQuick', full: 'scanFull', custom: 'scanCustom', sched: 'scanSchedBtn' }[k];
-      const b = target && $(target);
-      if (b && !b.disabled) b.click();
-    });
-  });
-})();
-$('qcardUpdate').addEventListener('click', () => document.querySelector('.tab[data-page="page-virus"]').click());
-$('qcardSched').addEventListener('click', () => document.querySelector('.tab[data-page="page-schedule"]').click());
-$('qcardFind').addEventListener('click', () => $('findList').scrollIntoView({ behavior: 'smooth', block: 'start' }));
-</script>
 <script src="app.js"></script>
 </body>
 </html>
