@@ -1,0 +1,531 @@
+#!/usr/bin/env python3
+"""飞牛安全中心 V3 · 本地恶意文件扫描引擎（纯标准库，无出站，无特权）。
+
+设计约束（见 docs/V3-轻量化改造方案.md）：
+- 只读文件：永不修改/删除用户文件；处置由用户在 UI 确认后执行
+- 流式哈希：单文件分块读取，内存占用与文件大小无关
+- 限速：令牌桶控制每秒读取字节数 + 可选 ionice idle，不抢 NAS IO
+- 可取消/可暂停：scan() 每 N 个文件检查一次事件
+- 规则库：随 fpk 内置的可验证启发式特征 + 管理员导入的哈希清单；不伪造哈希
+"""
+import hashlib
+import json
+import os
+import re
+import stat
+import threading
+import time
+
+import clamd
+
+try:
+    import ctypes
+    import ctypes.util
+    _libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
+    _has_ionice = hasattr(_libc, "syscall")
+except Exception:  # pragma: no cover
+    _libc = None
+    _has_ionice = False
+
+IOPRIO_CLASS_IDLE = 3
+SYS_ioprio_set = 251 if os.uname().machine == "x86_64" else (135 if os.uname().machine == "aarch64" else 0)
+
+# 哈希分块大小：1 MiB，与 openssl/sha256sum 行为无关，仅控制内存
+CHUNK = 1024 * 1024
+
+# 文件类型判定用扩展名（小写）
+ARCHIVE_EXT = {".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz"}
+EXE_EXT = {".exe", ".scr", ".com", ".bat", ".cmd", ".msi", ".dll", ".ps1", ".vbs", ".js", ".jse", ".wsf", ".hta", ".lnk", ".iso", ".img"}
+DOC_EXT = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt", ".rtf", ".jpg", ".jpeg", ".png"}
+MAC_EXT = {".app", ".dmg", ".pkg", ".command", ".workflow"}
+LINUX_EXT = {".sh", ".bin", ".elf", ".ko", ".so"}
+SCRIPT_EXT = {".py", ".pl", ".rb", ".php"}
+
+# ---- 规则库 ----
+# 启发式：可解释、可验证。每条规则有 id / 说明 / 严重度 / 判定函数
+# 说明文字会直接展示给用户，禁止夸大
+
+def _name(path):
+    return os.path.basename(path).lower()
+
+
+def _ext(path):
+    i = path.rfind(".")
+    return path[i:] if i >= 0 else ""
+
+
+def r_double_ext(path):
+    """双扩展名伪装：发票.pdf.exe / 简历.docx.scr —— 最后一段是可执行，倒数第二段是文档"""
+    parts = _name(path).split(".")
+    if len(parts) >= 3:
+        last = "." + parts[-1]
+        prev = "." + parts[-2]
+        if last in EXE_EXT and prev in DOC_EXT:
+            return True, f"双扩展名伪装：伪装为 {prev} 文档，实为 {last} 可执行文件"
+    return False, ""
+
+
+def _read_head(path, n=4096):
+    try:
+        with open(path, "rb") as f:
+            return f.read(n)
+    except OSError:
+        return b""
+
+
+RANSOM_NOTE_NAMES = re.compile(
+    r"^(read_?me|how_to_(decrypt|recover|restore)|!!!_?restore|recover_?files|decrypt_?files|"
+    r"ransom|您的文件|解密说明|恢复文件|!!!all_?your_?files|!!_?readme|help_?decrypt)[^/]*\.(txt|html|htm|md)$",
+    re.I,
+)
+AUTORUN = re.compile(r"^\s*(open|shellexec|exec)=.*\.(exe|scr|com|bat|cmd|vbs|js|ps1)", re.I | re.M)
+
+
+RANSOM_NOTE_BODY = re.compile(
+    r"(bitcoin|btc|xmr|monero|wallet|tor browser|onion|decrypt|encrypted|rsa|aes|payment|pay|"
+    r"比特币|门罗币|钱包|解密|加密|赎金|付款|洋葱|泄漏|泄露|您的文件|重要文件)", re.I,
+)
+
+
+def r_ransom_note(path):
+    """勒索信：文件名匹配已知勒索家族的落地说明文件，且正文含勒索关键词（避免对普通 readme 误报）"""
+    if not RANSOM_NOTE_NAMES.match(_name(path)):
+        return False, ""
+    if os.path.getsize(path) > 64 * 1024:
+        return True, "勒索信文件名特征：此类文件通常由勒索软件在加密后投放"
+    body = _read_head(path, 64 * 1024).decode("utf-8", "ignore")
+    hits = len(set(m.group(0).lower() for m in RANSOM_NOTE_BODY.finditer(body)))
+    if hits >= 2:
+        return True, "勒索信特征：文件名匹配已知勒索家族说明文件，且正文含 " + str(hits) + " 个勒索关键词（解密/付款/钱包等）"
+    return False, ""
+
+
+def r_autorun(path):
+    """autorun.inf / .desktop 自启动脚本指向可执行"""
+    if _name(path) == "autorun.inf":
+        head = _read_head(path, 4096).decode("utf-8", "ignore")
+        if AUTORUN.search(head):
+            return True, "autorun.inf 内含 open/exec 自启动指令，常被 U 盘蠕虫利用"
+    if _name(path).endswith(".desktop") and _ext(path) == ".desktop":
+        head = _read_head(path, 4096).decode("utf-8", "ignore")
+        m = re.search(r"^\s*Exec\s*=\s*(.+)$", head, re.M)
+        if m and ("curl" in m.group(1) or "wget" in m.group(1) or "| sh" in m.group(1) or "| bash" in m.group(1)):
+            return True, ".desktop 启动器直接执行远程下载脚本"
+    return False, ""
+
+
+def r_hidden_exe_in_share(path, ctx):
+    """共享目录里的隐藏可执行文件（以 . 开头，且非 .htaccess 之类常规文件）"""
+    n = _name(path)
+    if ctx.get("shared") and n.startswith(".") and _ext(path) in (EXE_EXT | SCRIPT_EXT) and n not in (".profile", ".bashrc"):
+        return True, "共享目录内隐藏的可执行/脚本文件"
+    return False, ""
+
+
+BENIGN_EXT = {".txt", ".md", ".nfo"}
+
+
+def r_script_downloader(path):
+    """脚本内容直接拉取远程载荷：powershell -enc / curl|sh / certutil urlcache"""
+    if _ext(path) not in (SCRIPT_EXT | {".ps1", ".vbs", ".js", ".bat", ".cmd", ".sh"}):
+        return False, ""
+    if os.path.getsize(path) > 2 * CHUNK:
+        return False, ""
+    head = _read_head(path, 256 * 1024).decode("utf-8", "ignore")
+    for pat, desc in (
+        (r"-enc(odedcommand)?\s+[A-Za-z0-9+/=]{40,}", "PowerShell 编码命令（常见于无文件攻击载荷）"),
+        (r"(curl|wget)\s+[^|]*\|\s*(ba)?sh", "脚本内 curl/wget 直接管道执行远程内容"),
+        (r"certutil\s+-urlcache\s+-split\s+-f", "certutil 远程下载（常见于载荷投放）"),
+        (r"mshta\s+(https?|ftp)://", "mshta 执行远程 HTA"),
+        (r"\b[a-z0-9_-]+\.(exe|scr|com|vbs|ps1)\b[^\n]*\s-w\s+(hidden|0)\b", "脚本隐藏窗口启动可执行文件"),
+    ):
+        if re.search(pat, head, re.I):
+            return True, desc
+    return False, ""
+
+
+def r_windows_binary(path):
+    """Windows 可执行落在 NAS 共享目录：PE/MSI 头校验。NAS 本身不会运行它们，但常经共享目录传播。仅提示。"""
+    if _ext(path) not in EXE_EXT:
+        return False, ""
+    head = _read_head(path, 64)
+    if head[:2] == b"MZ":
+        return True, "Windows 可执行文件（PE 头）。NAS 不会运行它，但经共享目录传播是勒索/蠕虫常见途径，建议确认来源"
+    if head[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" and _ext(path) == ".msi":
+        return True, "Windows 安装包（MSI/OLE2 头）。建议确认来源"
+    return False, ""
+
+
+def r_malformed_office(path):
+    """OLE2 文档（doc/xls/ppt/msi）内嵌宏启动标记：'VBA ThisDocument' + AutoOpen/AutoExec"""
+    if _ext(path) not in {".doc", ".xls", ".ppt", ".msi", ".rtf"}:
+        return False, ""
+    if os.path.getsize(path) > 32 * CHUNK:
+        return False, ""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(512 * 1024)
+    except OSError:
+        return False, ""
+    if b"\xd0\xcf\x11\xe0" not in head[:8] and _ext(path) != ".rtf":
+        return False, ""
+    body = head
+    if b"AutoOpen" in body or b"AutoExec" in body or b"Auto_Close" in body or b"Document_Open" in body:
+        return True, "Office 文档内含自动执行的宏（AutoOpen/AutoExec）"
+    if _ext(path) == ".rtf" and (b"objdata" in body.lower() and b"http" in body.lower()):
+        return True, "RTF 内嵌 OLE 对象并引用远程地址（CVE-2017-0199 类利用特征）"
+    return False, ""
+
+
+def r_linux_persistence(path):
+    """Linux 侧持久化脚本：/etc 下不该出现的可执行、或 rc.local 里拉远程"""
+    if _ext(path) in (".sh", ".service") or _name(path) in ("rc.local",):
+        head = _read_head(path, 64 * 1024).decode("utf-8", "ignore")
+        if re.search(r"(curl|wget)\s+[^|]*\|\s*(ba)?sh", head, re.I) or re.search(r"/dev/tcp/\d+\.\d+\.\d+\.\d+/\d+", head):
+            return True, "脚本内含远程载荷拉取或反弹 shell 特征"
+    return False, ""
+
+
+HEURISTICS = [r_double_ext, r_ransom_note, r_autorun, r_hidden_exe_in_share, r_script_downloader, r_windows_binary, r_malformed_office, r_linux_persistence]
+# 严重度：命中即高危的规则；其余默认 medium，r_windows_binary 单独降为 low（仅提示）
+HIGH_RULES = (r_ransom_note, r_script_downloader, r_double_ext)
+LOW_RULES = (r_windows_binary,)
+
+
+class Rules:
+    """规则库：内置启发式 + 管理员导入的哈希清单（SHA-256，小写）。"""
+
+    def __init__(self, data_dir):
+        self.data_dir = data_dir
+        self.hash_file = os.path.join(data_dir, "hash_blocklist.json")
+        self.hashes = {}      # sha256 -> label
+        self.lock = threading.Lock()
+        self.load()
+
+    def load(self):
+        try:
+            with open(self.hash_file, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            if isinstance(d, dict):
+                self.hashes = {k.lower(): str(v) for k, v in d.items() if re.fullmatch(r"[0-9a-f]{64}", k.lower())}
+        except (OSError, ValueError):
+            self.hashes = {}
+
+    def import_list(self, text):
+        """导入格式：每行 `sha256` 或 `sha256,label`；`#` 开头为注释。返回导入条数（持久化失败返回 -n）。"""
+        n = 0
+        with self.lock:
+            for line in text.splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                h, _, label = line.partition(",")
+                h = h.strip().lower()
+                if re.fullmatch(r"[0-9a-f]{64}", h):
+                    self.hashes[h] = label.strip() or "管理员导入的黑名单"
+                    n += 1
+            tmp = self.hash_file + ".tmp"
+            try:
+                os.makedirs(self.data_dir, exist_ok=True)
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(self.hashes, f, ensure_ascii=False, indent=1)
+                os.replace(tmp, self.hash_file)
+            except OSError:
+                return -n  # 内存生效但未持久化：调用方据此提示
+        return n
+
+    def count(self):
+        return len(self.hashes)
+
+
+class TokenBucket:
+    """字节级令牌桶：限制每秒读取量。rate=0 表示不限。"""
+
+    def __init__(self, bytes_per_sec):
+        self.rate = max(0, int(bytes_per_sec))
+        self.capacity = max(self.rate, 1)
+        self.tokens = float(self.capacity)
+        self.ts = time.monotonic()
+        self.lock = threading.Lock()
+
+    def take(self, n):
+        if not self.rate:
+            return
+        with self.lock:
+            now = time.monotonic()
+            self.tokens = min(self.capacity, self.tokens + (now - self.ts) * self.rate)
+            self.ts = now
+            if self.tokens >= n:
+                self.tokens -= n
+                return
+            need = (n - self.tokens) / self.rate
+        time.sleep(min(need, 5.0))
+        with self.lock:
+            self.tokens = max(0.0, self.tokens - n)
+
+
+def set_io_idle():
+    """把当前进程 IO 优先级设为 idle（ioprio_set 对自身进程允许，无需特权）。失败静默。"""
+    if _libc is None or not _has_ionice or not SYS_ioprio_set:
+        return False
+    try:
+        who = 1  # IOPRIO_WHO_PROCESS
+        pid = 0  # 当前进程
+        _libc.syscall(SYS_ioprio_set, who, pid, IOPRIO_CLASS_IDLE << 13)
+        return True
+    except Exception:
+        return False
+
+
+def sha256_file(path, bucket=None):
+    """流式 SHA-256。文件在扫描过程中被删除/无权读取时抛 OSError，调用方必须捕获。"""
+    h = hashlib.sha256()
+    total = 0
+    try:
+        f = open(path, "rb")
+    except OSError:
+        raise
+    with f:
+        while True:
+            b = f.read(CHUNK)
+            if not b:
+                break
+            if bucket:
+                bucket.take(len(b))
+            h.update(b)
+            total += len(b)
+    return h.hexdigest(), total
+
+
+class ScanAbort(Exception):
+    pass
+
+
+class Engine:
+    def __init__(self, data_dir):
+        self.rules = Rules(data_dir)
+        self.active = None     # 当前扫描的 Control
+        self.lock = threading.Lock()
+        self.av_unavailable = ""   # ClamAV 不可用原因（展示给用户，不夸大）
+
+    def ensure_av(self):
+        """扫描前确认 clamd 就绪。返回 (ok, 原因)。不可用不阻塞扫描（降级到启发式+哈希）。"""
+        if not clamd.available():
+            self.av_unavailable = "ClamAV 引擎未安装（应用包内缺少 clamd/freshclam）"
+            return False, self.av_unavailable
+        if not clamd.db_ready():
+            self.av_unavailable = "病毒库未下载：请先在「病毒库」页更新"
+            return False, self.av_unavailable
+        if clamd.ping():
+            self.av_unavailable = ""
+            return True, ""
+        ok, msg = clamd.start()
+        self.av_unavailable = "" if ok else ("ClamAV 启动失败：" + msg)
+        return ok, self.av_unavailable
+
+    def start(self, roots, opts, on_progress=None, on_finding=None):
+        """启动扫描（非阻塞）。返回 Control。同时间只允许一个扫描。"""
+        with self.lock:
+            if self.active and not self.active.done:
+                return None
+            ctl = Control(roots, opts, on_progress, on_finding)
+            self.active = ctl
+        threading.Thread(target=self._run, args=(ctl,), daemon=True, name="scan").start()
+        return ctl
+
+    def _run(self, ctl):
+        set_io_idle()
+        try:
+            if ctl.opts.get("use_av", True):
+                ctl.phase = "loading"
+                self._report(ctl)
+                self.ensure_av()
+            ctl.phase = "scanning"
+            self._scan(ctl)
+        except ScanAbort:
+            ctl.aborted = True
+        except Exception as e:  # 引擎内部错误不能让线程死掉
+            ctl.error = repr(e)
+        finally:
+            ctl.done = True
+            ctl.finished = time.time()
+            if ctl.on_progress:
+                try:
+                    ctl.on_progress(ctl.snapshot())
+                except Exception:
+                    pass
+            with self.lock:
+                self.active = None
+
+    def _scan(self, ctl):
+        opts = ctl.opts
+        bucket = TokenBucket(opts.get("max_read_bps", 0))
+        max_size = int(opts.get("max_file_size", 256 * 1024 * 1024))
+        follow = bool(opts.get("follow_symlinks", False))
+        seen_dev_ino = set()
+        n = 0
+        last_report: float = time.monotonic()
+        for root in ctl.roots:
+            root = os.path.realpath(root)
+            if not os.path.isdir(root):
+                continue
+            for dirpath, dirnames, filenames in os.walk(root, followlinks=follow):
+                ctl.check()
+                # 不进入特殊目录：@appcenter/@docker 等系统目录、快照、回收站
+                dirnames[:] = [d for d in dirnames if not d.startswith("@") and d not in ("#recycle", ".snapshot", "@tmp")]
+                # 同步目录树过滤规则（防止 os.walk 在 check 之前下钻太深）
+                if opts.get("max_depth") is not None:
+                    depth = dirpath[len(root):].count(os.sep)
+                    if depth >= int(opts["max_depth"]):
+                        dirnames[:] = []
+                for fn in filenames:
+                    ctl.check()
+                    p = os.path.join(dirpath, fn)
+                    n += 1
+                    if n % 32 == 0:
+                        ctl.check()
+                        if time.monotonic() - last_report > 0.5:
+                            self._report(ctl)
+                            last_report = time.monotonic()
+                    try:
+                        st = os.lstat(p)
+                    except OSError:
+                        ctl.skipped += 1
+                        continue
+                    if not stat.S_ISREG(st.st_mode):
+                        continue
+                    if stat.S_ISLNK(st.st_mode) and not follow:
+                        continue
+                    if st.st_size > max_size:
+                        ctl.skipped += 1
+                        continue
+                    key = (st.st_dev, st.st_ino)
+                    if key in seen_dev_ino:
+                        continue
+                    seen_dev_ino.add(key)
+                    ctl.bytes_total += st.st_size
+                    ctl.check()
+                    hit = self._inspect(p, st, bucket, opts, ctl)
+                    if hit:
+                        ctl.findings.append(hit)
+                        if ctl.on_finding:
+                            try:
+                                ctl.on_finding(hit)
+                            except Exception:
+                                pass
+                        if opts.get("stop_on_first"):
+                            raise ScanAbort()
+        self._report(ctl)
+
+    def _inspect(self, p, st, bucket, opts, ctl):
+        ctx = {"shared": "/共享" in p or "shared" in p.lower() or bool(opts.get("treat_as_shared"))}
+        use_av = bool(opts.get("use_av", True)) and not self.av_unavailable
+        # 1) ClamAV（权威：Elastic Defend 同款引擎，3.6M 签名 + 勒索/蠕虫/木马家族 + 压缩包内部）
+        if use_av and clamd.ping():
+            try:
+                bucket.take(min(st.st_size, 4 * CHUNK))
+            except ScanAbort:
+                raise
+            verdict, sig = clamd.scan_file(p)
+            ctl.av_checked += 1
+            if verdict == "infected":
+                try:
+                    digest, _ = sha256_file(p, bucket)
+                except OSError:
+                    digest = ""
+                return self._finding(p, st, digest, "clamav", "ClamAV 检出：" + sig, "high")
+            if verdict == "error":
+                ctl.av_errors += 1
+            ctl.check()
+        # 2) 启发式（便宜，对 ClamAV 覆盖弱的 NAS 场景：勒索信 / 脚本下载器 / 双扩展名）
+        for rule in HEURISTICS:
+            try:
+                res = rule(p) if rule.__code__.co_argcount == 1 else rule(p, ctx)
+            except OSError:
+                continue
+            if res and res[0]:
+                try:
+                    digest, _ = sha256_file(p, bucket)
+                except OSError:
+                    digest = ""
+                return self._finding(p, st, digest, rule.__name__, res[1], "high" if rule in HIGH_RULES else "low" if rule in LOW_RULES else "medium")
+            ctl.check()
+        # 3) 哈希黑名单（管理员导入；只对可执行/文档/脚本/压缩包类型做，避免给媒体算哈希）
+        if self.rules.hashes and _ext(p) in (EXE_EXT | DOC_EXT | ARCHIVE_EXT | MAC_EXT | LINUX_EXT | SCRIPT_EXT):
+            try:
+                digest, _ = sha256_file(p, bucket)
+            except OSError:
+                return None
+            if digest in self.rules.hashes:
+                return self._finding(p, st, digest, "hash_blocklist", self.rules.hashes[digest], "high")
+        ctl.files_scanned += 1
+        return None
+
+    def _finding(self, p, st, digest, rule, desc, sev):
+        return {
+            "path": p, "name": os.path.basename(p), "size": st.st_size, "mtime": int(st.st_mtime),
+            "sha256": digest, "rule": rule, "desc": desc, "severity": sev, "ts": int(time.time()),
+        }
+
+    def _report(self, ctl):
+        if ctl.on_progress:
+            try:
+                ctl.on_progress(ctl.snapshot())
+            except Exception:
+                pass
+
+
+class Control:
+    STATE_RUNNING, STATE_PAUSED, STATE_CANCELLED, STATE_DONE = "running", "paused", "cancelled", "done"
+
+    def __init__(self, roots, opts, on_progress, on_finding):
+        self.roots = list(roots)
+        self.opts = dict(opts or {})
+        self.on_progress = on_progress
+        self.on_finding = on_finding
+        self.pause_ev = threading.Event()
+        self.cancel_ev = threading.Event()
+        self.done = False
+        self.aborted = False
+        self.error = None
+        self.files_scanned = 0
+        self.skipped = 0
+        self.bytes_total = 0
+        self.findings = []
+        self.current = ""
+        self.started = time.time()
+        self.finished = None
+        self.phase = "scanning"      # loading（等待 clamd 就绪）/ scanning
+        self.av_checked = 0           # 经 ClamAV 检查的文件数
+        self.av_errors = 0
+
+    def check(self):
+        while self.pause_ev.is_set() and not self.cancel_ev.is_set():
+            time.sleep(0.2)
+        if self.cancel_ev.is_set():
+            raise ScanAbort()
+
+    def pause(self):
+        self.pause_ev.set()
+
+    def resume(self):
+        self.pause_ev.clear()
+
+    def cancel(self):
+        self.cancel_ev.set()
+        self.pause_ev.clear()
+
+    def is_paused(self):
+        return self.pause_ev.is_set() and not self.done
+
+    def snapshot(self):
+        files = self.files_scanned + len(self.findings)
+        return {
+            "state": "cancelled" if (self.cancel_ev.is_set() or self.aborted) and self.done else ("done" if self.done else ("paused" if self.is_paused() else "running")),
+            "phase": self.phase,
+            "files": files, "skipped": self.skipped, "bytes": self.bytes_total,
+            "findings": len(self.findings), "current": self.current,
+            "av_checked": self.av_checked, "av_errors": self.av_errors,
+            "elapsed": int((self.finished or time.time()) - self.started), "error": self.error,
+            "roots": self.roots,
+        }

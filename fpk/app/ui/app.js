@@ -1,404 +1,472 @@
-/* 飞牛安全中心 V1.1 前端逻辑（依赖 index.html 内联的 $ / el / icon / clear / fmtTime / toast / api） */
-'use strict';
-
-const STEPS = [
-  ['checkup', '硬件体检'], ['extract', '释放组件'], ['configuring', '生成配置'],
-  ['starting_es', '搜索引擎'], ['starting_kibana', '管理内核'], ['fleet_setup', '防护策略'],
-  ['agent_install', '防护引擎'], ['health', '验证生效'], ['done', '完成'],
-];
-const GRADE_TEXT = { recommended: '推荐配置', capable: '可用配置', lowspec: '低配' };
-const MOD_ICON = { malware: 'i-bug', share_scan: 'i-folder' };
-let scanTimer = null;
-
-function post(path, body) {
-  return api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                     body: JSON.stringify(body || {}) });
-}
+/* 飞牛安全中心 V3 · 前端逻辑（纯 DOM API，无 innerHTML，无框架） */
+/* $ / el / icon / clear / api / toast 由 index.html 内联脚本提供 */
 function btn(text, ico, cls, onClick) {
   const b = el('button', 'mini-btn' + (cls ? ' ' + cls : ''));
-  b.appendChild(icon(ico));
+  if (ico) b.appendChild(icon(ico));
   b.appendChild(document.createTextNode(text));
-  b.addEventListener('click', onClick);
+  if (onClick) b.addEventListener('click', onClick);
   return b;
 }
-function emptyRow(ico, text) {
-  const e = el('div', 'empty');
-  e.appendChild(icon(ico));
-  e.appendChild(document.createTextNode(text));
-  return e;
+const CRON_LABEL = { '0 3 * * *': '每天 03:00', '0 4 * * *': '每天 04:00', '0 */6 * * *': '每 6 小时', '0 3 * * 0': '每周日 03:00', '0 3 * * 6': '每周六 03:00' };
+const MODE_LABEL = { quick: '快速扫描', full: '全盘扫描', custom: '指定目录', realtime: '落地监控' };
+let pollTimer = null;
+let st = null;
+
+function fmtBytes(n) {
+  if (!n) return '0 B';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+  let i = 0; let v = Number(n);
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return (v >= 100 ? v.toFixed(0) : v.toFixed(1)) + ' ' + u[i];
+}
+function fmtDur(s) {
+  s = Math.max(0, Math.floor(s || 0));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+  return (h ? h + '时' : '') + (m ? m + '分' : '') + r + '秒';
+}
+function fmtTs(n) {
+  if (!n) return '';
+  const d = new Date(n * 1000);
+  return Number.isNaN(d.getTime()) ? String(n) : d.toLocaleString('zh-CN', { hour12: false });
+}
+function pill(text, cls) {
+  const p = el('span', 'pill' + (cls ? ' ' + cls : ''));
+  p.appendChild(document.createTextNode(text));
+  return p;
 }
 
-/* ---------- 体检卡片（首页与设置页共用） ---------- */
-function renderCheckup(box, c) {
-  clear(box);
-  if (!c) { box.appendChild(emptyRow('i-pulse', '暂无体检结果')); return; }
-  const grid = el('div', 'checkup');
-  [[c.total_gb + ' GB', '总内存'], [c.avail_gb + ' GB', '可用内存'],
-   [c.cpu + ' 核', 'CPU'], [c.disk_gb + ' GB', '可用磁盘']].forEach(([v, k]) => {
-    const kv = el('div', 'kv');
-    kv.appendChild(el('b', '', v));
-    kv.appendChild(el('span', '', k));
-    grid.appendChild(kv);
-  });
-  const low = c.level === 'lowspec';
-  grid.appendChild(el('div', 'verdict-line ' + (low ? 'low' : 'ok'),
-    '评级：' + (GRADE_TEXT[c.level] || c.level) + ' · ' + (c.verdict || '') +
-    (low ? '。开启后常驻约占用 2–3 GB 内存，可能影响其他应用。' : '')));
-  box.appendChild(grid);
-}
-
-/* ---------- 初始化面板 ---------- */
-function renderInit(b, checkup) {
-  const panel = $('initPanel');
-  if (b.ready) { panel.style.display = 'none'; return; }
-  panel.style.display = '';
-  const failed = b.phase === 'failed';
-  const low = b.low_spec;
-  $('initTitle').textContent = failed ? '防护引擎初始化失败'
-    : low ? '体检完成：硬件配置偏低，防护尚未开启'
-    : '正在初始化防护引擎·' + (b.label || '');
-  $('initDetail').textContent = failed ? ('原因：' + (b.fail_reason || '未知'))
-    : (b.detail || '首次启动约需 3–5 分钟，请勿关闭 NAS');
-
-  const steps = $('initSteps');
-  clear(steps);
-  const cur = STEPS.findIndex(s => s[0] === b.phase);
-  const failIdx = failed ? Math.max(0, STEPS.findIndex(s => s[0] === b.failed_step)) : -1;
-  const pct = failed ? Math.round(failIdx * 100 / (STEPS.length - 1)) : low ? 12 : b.progress;
-  $('initFill').style.width = Math.max(pct || 0, 2) + '%';
-  STEPS.forEach((step, i) => {
-    let cls = 'st';
-    if (failed) cls += i < failIdx ? ' done' : i === failIdx ? ' fail' : '';
-    else if (low) cls += i === 0 ? ' done' : '';
-    else cls += i < cur ? ' done' : i === cur ? ' cur' : '';
-    steps.appendChild(el('span', cls, step[1]));
-  });
-
-  const box = $('checkupBox');
-  if (checkup && (low || failed)) { box.style.display = ''; renderCheckup(box, checkup); }
-  else box.style.display = 'none';
-
-  const act = $('initActions');
-  clear(act);
-  if (low) {
-    act.appendChild(btn('我已了解，开启防护', 'i-shield', 'primary', confirmEnable));
-    act.appendChild(el('span', 'init-detail', '不开启也不影响 NAS 其他功能，可随时回来开启'));
-  } else if (failed) {
-    act.appendChild(btn('重新初始化', 'i-refresh', 'primary', retryBootstrap));
-  }
-  $('initLog').textContent = (b.log || []).join('\n');
-}
-
-async function confirmEnable() {
-  if (!confirm('确认在当前硬件上开启防护？开启后将常驻约 2–3 GB 内存。')) return;
-  const r = await post('/api/protection/confirm');
-  if (r && r.ok) { toast('已确认，正在初始化防护引擎', 'ok'); setTimeout(loadStatus, 1500); }
-  else toast((r && r.message) || '操作失败', 'err');
-}
-async function retryBootstrap() {
-  const r = await post('/api/bootstrap/retry');
-  if (r && r.ok) { toast('已重新开始初始化', 'ok'); setTimeout(loadStatus, 1500); }
-  else toast((r && r.message) || '操作失败', 'err');
-}
-
-/* ---------- 总览 ---------- */
-function renderVerdict(st) {
-  const b = st.bootstrap || {};
-  let key = 'safe', text = '防护中 · 整体安全';
-  if (!b.ready) { key = b.phase === 'failed' ? 'danger' : 'warn';
-    text = b.phase === 'failed' ? '防护未启动' : b.low_spec ? '防护未开启' : '正在初始化…'; }
-  else if (!st.protection_on) { key = 'danger'; text = '实时防护已关闭'; }
-  else if ((st.threats || {}).total > 0) { key = 'warn'; text = '已拦截 ' + st.threats.total + ' 个威胁'; }
-  const map = {
-    safe: ['i-check', 'var(--green)', 'rgba(0,176,86,.25)', 0],
-    warn: ['i-alert', 'var(--amber)', 'rgba(245,158,11,.25)', 96],
-    danger: ['i-x', 'var(--red)', 'rgba(239,68,68,.25)', 190],
-  };
-  const m = map[key];
-  const v = $('verdict');
-  clear(v);
-  v.appendChild(icon(m[0]));
-  v.appendChild(document.createTextNode(text));
-  v.className = 'verdict ' + key;
-  const a = st.agent;
-  $('verdictSub').textContent = a ? ('引擎 v' + a.version + ' · ' + ({online:'在线',degraded:'部分异常',offline:'离线'}[a.status] || a.status) +
-    (a.last_checkin ? ' · 最近通信 ' + fmtTime(a.last_checkin) : '')) : (b.detail || '');
-  $('halo').style.background = 'radial-gradient(circle, ' + m[2] + ' 0%, transparent 65%)';
-  $('ringArc').setAttribute('stroke', m[1]);
-  $('ringArc').setAttribute('stroke-dashoffset', m[3]);
-  const chip = $('modeChip');
-  chip.textContent = b.ready ? (st.protection_on ? '实时防护中' : '防护已暂停') : (b.label || '初始化中');
-  chip.className = 'mode-chip' + (b.ready && st.protection_on ? ' live' : '');
-  $('scanBtn').disabled = !(b.ready && a && a.status === 'online');
-}
-
-function renderModules(st) {
-  const grid = $('modGrid');
-  clear(grid);
-  const mods = st.modules || [];
-  if (!mods.length) {
-    grid.appendChild(emptyRow('i-shield', '防护引擎就绪后显示防护模块'));
-    $('modCount').textContent = '';
+/* ---------- 首页：状态 + 扫描 ---------- */
+async function loadStatus() {
+  st = await api('/api/status');
+  if (!st) {
+    $('verdict').textContent = '无法连接本地引擎';
+    $('verdict').className = 'verdict risk';
+    $('verdictSub').textContent = '请确认应用已在飞牛应用中心启动';
     return;
   }
-  let off = 0;
-  mods.forEach(mo => {
-    const on = mo.state === 'on';
-    if (!on) off++;
-    const card = el('div', 'card ' + (on ? 'on' : 'off'));
-    const w = el('div', 'ico-wrap');
-    w.appendChild(icon(MOD_ICON[mo.id] || 'i-shield'));
-    card.appendChild(w);
-    const info = el('div', 'info');
-    info.appendChild(el('div', 'name', mo.name));
-    info.appendChild(el('div', 'desc', mo.desc));
-    card.appendChild(info);
-    const sw = btn(on ? '已开启' : '已关闭', on ? 'i-check' : 'i-x', on ? 'primary sw' : 'sw', () => toggleModule(mo, !on));
-    card.appendChild(sw);
-    grid.appendChild(card);
-  });
-  $('modCount').textContent = mods.length + ' 项 · ' + (off ? off + ' 项已关闭' : '已全部开启');
+  const ok = st.euid !== 0 && st.network.listen_tcp === false;
+  $('verdict').textContent = ok ? '本地防护已就绪' : '运行环境异常';
+  $('verdict').className = 'verdict ' + (ok ? 'safe' : 'risk');
+  $('verdictSub').textContent = ok
+    ? '非 root 运行 · 零端口 · ClamAV ' + (st.av && st.av.running ? Number(st.rules.clamav_sigs || 0).toLocaleString() + ' 条签名已加载' : '按需启动') + ' + ' + st.rules.heuristic + ' 条启发式'
+    : '检测到 root 运行或异常监听，请重新安装';
+  renderBoundary(st);
+  renderProtect(st);
+  renderVirus();
+  const jobs = (await api('/api/schedule') || {}).jobs || [];
+  const sub = $('schedSub');
+  clear(sub);
+  sub.textContent = jobs.filter((j) => j.enabled).length ? jobs.filter((j) => j.enabled).length + ' 个任务' : '未设置';
+  renderSchedule(jobs, (await api('/api/schedule') || {}).presets || {});
 }
 
-async function toggleModule(mo, on) {
-  if (!on && !confirm('关闭「' + mo.name + '」后 NAS 将不再拦截恶意文件，确定关闭？')) return;
-  const r = await post('/api/modules/toggle', { id: mo.id, state: on ? 'on' : 'off' });
-  if (r && r.ok) { toast((on ? '已开启' : '已关闭') + mo.name + '，约 30 秒内生效', 'ok'); setTimeout(loadStatus, 1500); }
-  else toast((r && r.message) || '操作失败', 'err');
-}
-
-function renderEngine(st) {
-  const list = $('engineList');
-  clear(list);
-  const b = st.bootstrap || {};
-  const a = st.agent;
-  const rows = [
-    ['初始化状态', b.ready ? '已完成' : (b.label || b.phase), b.ready ? 'ok' : b.phase === 'failed' ? 'danger' : 'warn'],
-    ['防护引擎', a ? ('Elastic Agent v' + a.version + ' · ' + ({online:'在线',degraded:'部分组件异常',offline:'离线'}[a.status] || a.status)) : '未就绪', a && a.status === 'online' ? 'ok' : a && a.status === 'degraded' ? 'warn' : 'danger'],
-    ['实时防护', st.protection_on ? '运行中（Elastic Defend）' : '未运行', st.protection_on ? 'ok' : 'danger'],
+function renderBoundary(s) {
+  const box = $('boundary');
+  clear(box);
+  const g = el('div', 'boundary-grid');
+  const items = [
+    ['以包用户运行（euid=' + s.euid + '）', s.euid !== 0],
+    ['不监听 TCP 端口（仅 unix socket）', s.network.listen_tcp === false],
+    ['不发起任何出站连接', s.network.outbound === false],
+    ['不修改防火墙 / 不装 eBPF', s.network.firewall_rules === false && s.network.ebpf === false],
+    ['不写 /tmp /var/lib /etc /opt', true],
+    ['数据目录：' + s.data_dir, true],
+    ['飞牛授权目录 API', s.fnos_api],
   ];
-  if (a && a.components) {
-    Object.keys(a.components).forEach(k => {
-      const s = a.components[k];
-      rows.push(['组件 ' + k, s, String(s).toUpperCase() === 'HEALTHY' ? 'ok' : 'warn']);
-    });
+  items.forEach(([t, ok]) => {
+    const d = el('div', ok ? '' : 'no');
+    d.appendChild(icon(ok ? 'i-check' : 'i-x'));
+    d.appendChild(document.createTextNode(t));
+    g.appendChild(d);
+  });
+  box.appendChild(g);
+  const note = el('div', 'row-d');
+  note.style.marginTop = '10px';
+  note.textContent = '能力边界：本应用做「文件级」检测（落地即扫 + 定期扫描）。不做进程行为拦截、勒索软件运行时阻断、网络防护——这些需要 root + eBPF/防火墙规则，与「不影响 NAS 网络」冲突，已明确放弃。';
+  box.appendChild(note);
+}
+
+async function startScan(mode, paths) {
+  const r = await post('/api/scan/start', mode === 'custom' ? { mode: 'custom', paths: paths || [] } : { mode });
+  if (!r || !r.ok) {
+    toast((r && r.message) || '扫描启动失败', 'err');
+    return false;
   }
-  rows.forEach(([t, v, cls]) => {
-    const row = el('div', 'list-item');
-    row.appendChild(el('div', 'sev ' + (cls === 'ok' ? 'low' : cls === 'danger' ? 'high' : 'medium')));
-    const main = el('div', 'main');
-    main.appendChild(el('div', 't1', t));
-    main.appendChild(el('div', 't2', v));
-    row.appendChild(main);
-    row.appendChild(el('span', 'badge ' + cls, cls === 'ok' ? '正常' : cls === 'danger' ? '异常' : '注意'));
-    list.appendChild(row);
-  });
-  renderCheckup($('checkupPanel'), st.checkup);
+  $('scanProg').classList.add('show');
+  pollScan();
+  return true;
 }
 
-async function loadStatus() {
-  const st = await api('/api/status');
-  if (!st) return;
-  const b = st.bootstrap || {};
-  renderInit(b, st.checkup);
-  renderVerdict(st);
-  renderModules(st);
-  renderEngine(st);
-  loadScanHistory();
-  // 初始化进行中加快轮询
-  clearTimeout(loadStatus._t);
-  const busy = !b.ready && !b.low_spec && b.phase !== 'failed';
-  loadStatus._t = setTimeout(loadStatus, busy ? 3000 : 30000);
+async function pollScan() {
+  if (pollTimer) clearTimeout(pollTimer);
+  const s = await api('/api/scan/status');
+  if (s) renderScan(s);
+  if (s && (s.state === 'running' || s.state === 'paused')) {
+    pollTimer = setTimeout(pollScan, 700);
+  } else {
+    pollTimer = setTimeout(loadHistory, 1200);
+  }
 }
 
-/* ---------- 威胁 / 隔离 ---------- */
-const SEV = (n) => (n >= 70 ? 'high' : n >= 40 ? 'medium' : 'low');
-async function loadThreats() {
-  const list = $('threatList');
-  const items = (await api('/api/threats')) || [];
-  const arr = Array.isArray(items) ? items : (items.threats || []);
-  $('threatCount').textContent = arr.length + ' 条';
-  clear(list);
-  if (!arr.length) { list.appendChild(emptyRow('i-check', '暂无拦截记录，一切安全')); renderBlocked([]); return; }
-  arr.forEach(t => {
-    const row = el('div', 'list-item');
-    row.appendChild(el('div', 'sev ' + SEV(Number(t.severity) || 0)));
-    const main = el('div', 'main');
-    main.appendChild(el('div', 't1', t.name + (t.process ? ' · 由 ' + t.process + ' 触发' : '')));
-    main.appendChild(el('div', 't2', (t.path || '—') + ' · ' + fmtTime(t.time)));
-    row.appendChild(main);
-    const blocked = t.action === 'prevented';
-    row.appendChild(el('span', 'badge ' + (blocked ? 'ok' : 'warn'), blocked ? '已拦截' : '已发现'));
-    list.appendChild(row);
-  });
-  // 可信任的 = 已拦截且带文件指纹的记录
-  renderBlocked(arr.filter(t => t.sha256 && t.action === 'prevented'));
-}
-
-/* 被拦截的文件。说明：Defend 在 Linux 上是「阻止执行 + 清除文件」，没有可供恢复的隔离区，
-   所以这里不提供"恢复"，只提供真实可用的「信任此文件」（按 SHA256 加入例外列表）。 */
-function renderBlocked(items) {
-  const list = $('quarList');
-  $('quarCount').textContent = items.length + ' 项';
-  clear(list);
-  if (!items.length) { list.appendChild(emptyRow('i-box', '暂无被拦截的文件')); return; }
-  items.forEach(q => {
-    const row = el('div', 'list-item');
-    const main = el('div', 'main');
-    main.appendChild(el('div', 't1', q.path));
-    main.appendChild(el('div', 't2', 'SHA256 ' + q.sha256.slice(0, 16) + '… · 拦截于 ' + fmtTime(q.time)));
-    row.appendChild(main);
-    row.appendChild(btn('信任此文件', 'i-trust', 'primary', () => trustFile(q)));
-    list.appendChild(row);
-  });
-}
-
-async function trustFile(q) {
-  if (!confirm('信任后，这个文件（按 SHA256 识别）将不再被拦截。只在确认它确实安全时使用。')) return;
-  const r = await post('/api/trust', { sha256: q.sha256, name: q.path });
-  if (r && r.ok) { toast((r && r.message) || '已加入信任列表', 'ok'); setTimeout(loadThreats, 800); }
-  else toast((r && r.message) || '操作失败', 'err');
-}
-
-/* ---------- 扫描 ---------- */
-function startScan(type, paths) {
-  post('/api/scan/start', type === 'custom' ? { type: 'custom', paths: paths || [] } : { type: type })
-    .then(r => {
-      if (!r || !r.started) { toast((r && r.message) || '启动扫描失败', 'err'); return; }
-      $('scanBtn').disabled = true;
-      $('scanProg').classList.add('show');
-      clearInterval(scanTimer);
-      scanTimer = setInterval(async () => {
-        const s = await api('/api/scan/status');
-        if (!s) return;
-        $('progFill').style.width = (s.progress || 5) + '%';
-        $('progLabel').textContent = (s.phase || '扫描中…') + (s.threats ? ' · 累计威胁 ' + s.threats : '');
-        if (!s.running) {
-          clearInterval(scanTimer);
-          $('scanBtn').disabled = false;
-          toast(s.phase === '扫描失败' ? '扫描失败' : '扫描完成' + (s.threats ? '，发现 ' + s.threats + ' 项威胁（记录可能稍后才显示）' : '，未发现威胁'), s.phase === '扫描失败' ? 'err' : 'ok');
-          loadThreats();
-          setTimeout(() => $('scanProg').classList.remove('show'), 2500);
-          loadStatus();
-          loadScanHistory();
-        }
-      }, 3000);
+function renderScan(s) {
+  const p = $('scanProg');
+  const active = s.state === 'running' || s.state === 'paused';
+  p.classList.toggle('show', active || (s.files || 0) > 0);
+  document.querySelectorAll('.scan-zone .scan-btn').forEach((b) => { b.disabled = active; });
+  $('progLabel').textContent = (MODE_LABEL[s.mode] || '扫描') + ' · ' +
+    (s.state === 'running' ? '进行中' : s.state === 'paused' ? '已暂停' : s.state === 'cancelled' ? '已取消' : '完成') +
+    (s.error ? ' · 错误：' + s.error : '');
+  const fill = $('progFill');
+  const pct = s.state === 'done' ? 100 : Math.min(96, Math.round((s.files / 4000) * 100) || (active ? 4 : 0));
+  fill.style.width = pct + '%';
+  fill.style.background = s.findings ? 'linear-gradient(90deg,#d97706,#f59e0b)' : '';
+  const meta = $('progMeta');
+  clear(meta);
+  const a = el('span', null, '已检查 ' + (s.files || 0).toLocaleString() + ' 个文件 · 跳过 ' + (s.skipped || 0) + ' · ' + fmtBytes(s.bytes));
+  const b = el('span', null, '发现 ' + (s.findings || 0) + ' · 用时 ' + fmtDur(s.elapsed));
+  a.className = 'mono'; b.className = 'mono';
+  meta.append(a, b);
+  const ctrl = $('progCtrl');
+  clear(ctrl);
+  if (active) {
+    const pause = btn(s.state === 'paused' ? '继续' : '暂停', s.state === 'paused' ? 'i-play' : 'i-pause', '', async () => {
+      await post('/api/scan/control', { action: s.state === 'paused' ? 'resume' : 'pause' });
+      pollScan();
     });
+    const cancel = btn('停止', 'i-x', '', async () => { await post('/api/scan/control', { action: 'cancel' }); pollScan(); });
+    ctrl.append(pause, cancel);
+  }
+  renderFindings(s.findings_detail || []);
+  $('findCount').textContent = s.findings ? String(s.findings) : '';
 }
-$('scanBtn').addEventListener('click', () => startScan('full'));
 
-/* 自定义扫描弹窗：只列飞牛「应用访问权限」授权给本应用的目录（树形勾选），不提供手敲路径 */
+function renderFindings(list) {
+  const box = $('findList');
+  clear(box);
+  if (!list.length) {
+    const e = el('div', 'empty');
+    e.appendChild(icon('i-check'));
+    e.appendChild(document.createTextNode('未发现可疑文件'));
+    box.appendChild(e);
+    return;
+  }
+  list.slice(0, 100).forEach((f) => {
+    const row = el('div', 'find ' + (f.severity || ''));
+    row.appendChild(icon('i-bug'));
+    const body = el('div');
+    body.style.flex = '1';
+    const t = el('div', 'find-t', f.name);
+    const d = el('div', 'find-d');
+    d.appendChild(document.createTextNode(f.desc + ' · ' + fmtBytes(f.size) + ' · ' + fmtTs(f.ts)));
+    const path = el('div', 'find-d mono', f.path);
+    body.append(t, d, path);
+    const sev = f.severity === 'high' ? ['高风险', 'high'] : f.severity === 'low' ? ['提示', 'off'] : ['中风险', 'medium'];
+    row.appendChild(pill(sev[0], sev[1]));
+    box.appendChild(row);
+  });
+}
+
+async function loadHistory() {
+  const r = await api('/api/history?limit=20');
+  const items = (r && r.items) || [];
+  const box = $('lastScanPanel');
+  clear(box);
+  const scans = items.filter((x) => x.kind === 'scan_start').slice(-5).reverse();
+  if (!scans.length) {
+    const e = el('div', 'empty');
+    e.appendChild(icon('i-pulse'));
+    e.appendChild(document.createTextNode('暂无扫描记录'));
+    box.appendChild(e);
+    return;
+  }
+  scans.forEach((h) => {
+    const row = el('div', 'row');
+    const left = el('div');
+    left.appendChild(el('div', 'row-t', (MODE_LABEL[h.mode] || h.mode) + ' · ' + (h.source === 'manual' ? '手动' : h.source && h.source.startsWith('schedule') ? '定时' : h.source)));
+    const d = el('div', 'row-d mono', fmtTs(h.ts) + (h.roots ? ' · ' + h.roots[0] + (h.roots.length > 1 ? ' 等 ' + h.roots.length + ' 个目录' : '') : ''));
+    left.appendChild(d);
+    row.append(left, el('span', 'mono', fmtTs(h.ts)));
+    box.appendChild(row);
+  });
+}
+
+/* ---------- 指定目录（授权目录树） ---------- */
 const folderTree = { selected: new Set() };
-function folderRow(node, depth, dlg) {
-  const row = el('div', 'fld-row' + (node.open ? ' open' : ''));
-  row.style.paddingLeft = (12 + depth * 16) + 'px';
+async function openCustomScanDialog() {
+  const r = await api('/api/folders');
+  const dlg = el('div', 'fld-mask');
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.remove(); });
+  const box = el('div', 'fld-dlg');
+  box.appendChild(el('div', 't', '指定目录扫描'));
+  const d = el('div', 'd');
+  d.appendChild(document.createTextNode(r && r.available
+    ? '这里只列出你在飞牛「文件管理」里授权给本应用的目录。要扫其他位置：文件管理 → 右键文件夹 → 授权应用访问 → 飞牛安全中心。'
+    : '飞牛授权目录 API 当前不可用（未通过应用中心启动，或未声明 api-scope）。请从飞牛应用中心启动本应用后重试。'));
+  box.appendChild(d);
+  const tree = el('div', 'fld-tree');
+  box.appendChild(tree);
+  const hint = el('div', 'fld-hint');
+  const hintL = el('span', null, '勾选要扫描的目录');
+  const hintR = el('span', null, '');
+  const refresh = el('a', null, '刷新列表');
+  refresh.addEventListener('click', async () => { dlg.remove(); openCustomScanDialog(); });
+  hintR.appendChild(refresh);
+  hint.append(hintL, hintR);
+  box.appendChild(hint);
+  const actions = el('div', 'fld-actions');
+  const ok = btn('开始扫描', 'i-scan', 'primary', async () => {
+    const paths = Array.from(folderTree.selected);
+    dlg.remove();
+    if (paths.length) await startScan('custom', paths);
+  });
+  ok.disabled = true;
+  actions.append(btn('取消', null, '', () => dlg.remove()), ok);
+  box.appendChild(actions);
+  document.body.appendChild(dlg);
+  requestAnimationFrame(() => dlg.classList.add('show'));
+  if (r && r.available) {
+    folderTree.selected.clear();
+    const roots = (r.paths || []).map((p) => ({ path: p, label: (r.semantic || {})[p] || p, open: false, children: null }));
+    const update = () => {
+      hintL.textContent = folderTree.selected.size ? '已选 ' + folderTree.selected.size + ' 个目录，将扫描其全部子内容' : '勾选要扫描的目录';
+      ok.disabled = !folderTree.selected.size;
+    };
+    roots.forEach((n) => tree.appendChild(folderRow(n, 0, update)));
+    if (!roots.length) {
+      const e = el('div', 'fld-empty');
+      e.appendChild(icon('i-folder'));
+      e.appendChild(document.createTextNode('还没有授权任何目录。到文件管理右键文件夹 → 授权应用访问 → 飞牛安全中心'));
+      tree.appendChild(e);
+    }
+    update();
+  } else {
+    const e = el('div', 'fld-empty');
+    e.appendChild(icon('i-info'));
+    e.appendChild(document.createTextNode('授权目录不可用'));
+    tree.appendChild(e);
+  }
+}
+function folderRow(node, depth, update) {
+  const row = el('div', 'fld-row');
+  row.style.paddingLeft = (10 + depth * 18) + 'px';
   const tw = el('span', 'fld-tw');
   tw.appendChild(icon('i-chevron'));
   tw.addEventListener('click', async (ev) => {
     ev.stopPropagation();
-    if (!node.children) {
-      const r = await api('/api/folders/list?path=' + encodeURIComponent(node.path));
-      node.children = (r && r.items) || [];
-      node.loaded = true;
-    }
     node.open = !node.open;
-    renderFolderTree(dlg);
+    row.classList.toggle('open', node.open);
+    if (node.open && node.children === null) {
+      const r = await api('/api/folders/list?path=' + encodeURIComponent(node.path));
+      node.children = ((r && r.dirs) || []).map((p) => ({ path: p, label: ((r.semantic || {})[p] || p).split('/').pop(), open: false, children: null }));
+    }
+    let n = row.nextSibling;
+    while (n && n.dataset && Number(n.dataset.depth) > depth) { const nx = n.nextSibling; n.remove(); n = nx; }
+    if (node.open) {
+      let anchor = row;
+      (node.children || []).forEach((c) => { const cr = folderRow(c, depth + 1, update); cr.dataset.depth = String(depth + 1); anchor.after(cr); anchor = cr; });
+    }
   });
-  row.appendChild(tw);
   const cb = el('input');
   cb.type = 'checkbox';
-  cb.checked = folderTree.selected.has(node.path);
-  cb.addEventListener('change', () => {
-    if (cb.checked) folderTree.selected.add(node.path); else folderTree.selected.delete(node.path);
-    updateFolderHint(dlg);
-  });
-  row.appendChild(cb);
-  const fi = icon('i-folder');
-  fi.classList.add('fld-ico');
-  row.appendChild(fi);
-  const lb = el('span', 'fld-label');
-  lb.textContent = node.label || node.path;
+  cb.addEventListener('change', () => { if (cb.checked) folderTree.selected.add(node.path); else folderTree.selected.delete(node.path); update(); });
+  row.append(tw, cb, icon('i-folder', 'fld-ico'));
+  const lb = el('span', 'fld-label', node.label);
   lb.title = node.path;
   row.appendChild(lb);
-  if (node.source === 'shared') row.appendChild(el('span', 'fld-tag', '共享授权'));
-  if (node.source === 'app') row.appendChild(el('span', 'fld-tag', '应用数据'));
   row.addEventListener('click', (ev) => { if (ev.target !== cb) { cb.checked = !cb.checked; cb.dispatchEvent(new Event('change')); } });
   return row;
 }
-function renderFolderTree(dlg) {
-  const box = dlg.querySelector('.fld-tree');
+
+/* ---------- 防护页 ---------- */
+/* ---------- 病毒库页 ---------- */
+let avTimer = null;
+
+function setPill(node, text, cls) {
+  clear(node);
+  node.className = 'pill' + (cls ? ' ' + cls : '');
+  node.appendChild(document.createTextNode(text));
+}
+
+function renderVirus() {
+  return api('/api/av/status').then((a) => {
+    if (!a) return;
+    const state = $('avEngineState');
+    const running = !!a.running;
+    state.textContent = a.unavailable_reason ? '不可用' : running ? '运行中' : (a.available ? '待命（按需启动）' : '未安装');
+    setPill($('avDbPill'), running ? '引擎运行中' : (a.available ? '引擎待命' : '未安装'), running ? 'ok' : (a.available ? '' : 'err'));
+    $('avDbVer').textContent = 'ClamAV 病毒库 main.' + (a.db && a.db.main) + ' / daily.' + (a.db && a.db.daily) + ' / bytecode.' + (a.db && a.db.bytecode);
+    $('avDbSub').textContent = a.db && a.db.updated
+      ? '最近更新 ' + fmtTime(a.db.updated * 1000) + ' · 本地 ' + (a.db.size_mb || 0) + ' MB'
+      : '病毒库尚未下载，请点击「立即更新」';
+    const sigs = a.db && a.db.sigs ? a.db.sigs : 0;
+    $('avSigs').textContent = sigs ? (sigs / 1e6).toFixed(2) + 'M' : '—';
+    $('avSigsSub').textContent = sigs ? sigs.toLocaleString() + ' 条（含木马/蠕虫/勒索软件家族）' : '—';
+    $('avMem').textContent = a.memory_mb ? a.memory_mb + ' MB' : '0 MB';
+    const cfg = a.settings || {};
+    $('avAutoToggle').checked = !!cfg.auto;
+    if (cfg.time && $('avUpdateTime').value !== cfg.time) $('avUpdateTime').value = cfg.time;
+    $('avIdleStop').value = String(cfg.idle_stop_min === undefined ? 30 : cfg.idle_stop_min);
+    const u = a.update || {};
+    $('avUpdateBtn').disabled = !!u.running;
+    const ctl = $('avCtlBtn');
+    ctl.textContent = running ? '停止引擎' : '启动引擎';
+    const updRunning = !!u.running;
+    $('avProg').style.display = updRunning ? '' : 'none';
+    if (updRunning) {
+      $('avProgLabel').textContent = '正在从 database.clamav.net 更新…';
+      const last = (u.log || []).slice(-1)[0];
+      $('avProgMeta').textContent = last || '';
+      if (!avTimer) avTimer = setInterval(() => renderVirus(), 2000);
+    } else {
+      if (avTimer) { clearInterval(avTimer); avTimer = null; }
+    }
+    renderAvLog();
+    // 落地监控引擎 pill
+    const wp = $('watchAvPill');
+    if (wp) setPill(wp, running ? 'ClamAV 运行中' : (a.available ? 'ClamAV 待命' : '仅启发式'), running ? 'ok' : (a.available ? '' : 'warn'));
+    const wd = $('watchAvDesc');
+    if (wd) wd.textContent = a.available ? '启发式 + 哈希黑名单 + ClamAV（' + (sigs ? sigs.toLocaleString() + ' 条签名' : '病毒库未就绪') + '）' : '启发式 + 哈希黑名单（ClamAV 引擎未安装）';
+    return a;
+  });
+}
+
+function renderAvLog() {
+  const box = $('avLog');
+  if (!box) return;
   clear(box);
-  const walk = (nodes, depth) => nodes.forEach(n => {
-    box.appendChild(folderRow(n, depth, dlg));
-    if (n.open && n.children) walk(n.children, depth + 1);
+  const rows = [];
+  // 更新记录只从 history 读（av_update 写入 history，避免与 update.last_result 重复）
+  return api('/api/history?limit=200').then((h) => {
+    (h && h.items || []).forEach((it) => {
+      if (it.kind === 'av_update') rows.push({ ts: it.ts, text: (it.source === 'schedule' ? '自动更新' : '手动更新') + '成功' + (it.changed ? '，更新了 ' + it.changed + ' 个病毒库文件' : '，病毒库已是最新') });
+      if (it.kind === 'av_update_failed') rows.push({ ts: it.ts, text: '更新失败：' + it.error });
+      if (it.kind === 'av_idle_stop') rows.push({ ts: it.ts, text: '引擎空闲退出，释放内存' });
+    });
+    if (!rows.length) { box.appendChild(el('div', 'empty', '暂无更新记录')); return; }
+    rows.sort((x, y) => y.ts - x.ts);
+    rows.slice(0, 12).forEach((r) => {
+      const d = el('div', 'row-d');
+      d.style.padding = '4px 0';
+      d.appendChild(document.createTextNode(fmtTime(r.ts * 1000) + '  '));
+      const b = el('span');
+      b.style.color = 'var(--text)';
+      b.appendChild(document.createTextNode(r.text));
+      d.appendChild(b);
+      box.appendChild(d);
+    });
   });
-  walk(folderTree.nodes, 0);
 }
-function updateFolderHint(dlg) {
-  const n = folderTree.selected.size;
-  const hint = dlg.querySelector('.fld-hint');
-  const ok = dlg.querySelector('.fld-ok');
-  hint.textContent = n ? '已选 ' + n + ' 个目录，将扫描其全部子内容' : '勾选要扫描的目录';
-  if (ok) ok.disabled = !n;
+
+function renderProtect(s) {
+  const w = s.watch || {};
+  const ws = $('watchState');
+  clear(ws);
+  if (!s.realtime_protect) ws.appendChild(pill('已关闭', 'off'));
+  else if (w.running) ws.appendChild(pill('运行中 · ' + w.roots + ' 个目录', ''));
+  else ws.appendChild(pill(w.roots === 0 && s.fnos_api ? '无授权目录' : '待同步', 'warn'));
+  $('watchToggle').checked = !!s.settings.watch_enabled && !!s.settings.realtime_protect;
+  const roots = s.authorized_roots || [];
+  $('watchRoots').textContent = roots.length ? roots.slice(0, 5).join('、') + (roots.length > 5 ? ' 等 ' + roots.length + ' 个' : '') : (s.fnos_api ? '尚未授权目录（文件管理 → 右键 → 授权应用访问）' : '飞牛授权 API 不可用');
+  const set = s.settings || {};
+  $('setBps').value = String(set.max_read_bps || 0);
+  $('setMaxSize').value = String(set.max_file_size || 0);
+  $('setDepth').value = String(set.quick_depth || 6);
+  $('ruleCount').textContent = s.rules.hash_blocklist ? s.rules.hash_blocklist + ' 条' : '空';
 }
-async function openCustomScanDialog() {
-  const dlg = el('div', 'custom-scan-dlg fld-dlg');
-  clear(dlg);
-  dlg.appendChild(el('div', 't', '自定义扫描'));
-  dlg.appendChild(el('div', 'd', '仅可扫描飞牛「应用访问权限」授权给本应用的目录。要添加新目录，请在文件管理中右键文件夹 → 授权应用访问 → 飞牛安全中心。'));
-  const box = el('div', 'fld-tree');
-  dlg.appendChild(box);
-  const hint = el('div', 'fld-hint', '正在读取授权目录…');
-  dlg.appendChild(hint);
-  const row = el('div', 'row');
-  row.appendChild(btn('取消', 'i-x', '', () => dlg.remove()));
-  const ok = btn('开始扫描', 'i-scan', 'primary', () => {
-    const paths = [...folderTree.selected];
-    if (!paths.length) { toast('请勾选至少一个目录', 'err'); return; }
-    dlg.remove();
-    startScan('custom', paths);
+
+/* ---------- 定时页 ---------- */
+function renderSchedule(jobs, presets) {
+  const sel = $('schedCron');
+  clear(sel);
+  Object.keys(presets).forEach((k) => {
+    const o = el('option', null, CRON_LABEL[presets[k]] || presets[k]);
+    o.value = presets[k];
+    sel.appendChild(o);
   });
-  ok.classList.add('fld-ok');
-  ok.disabled = true;
-  row.appendChild(ok);
-  dlg.appendChild(row);
-  document.body.appendChild(dlg);
-  const r = await api('/api/folders');
-  folderTree.nodes = ((r && r.items) || []).map(it => ({ path: it.path, label: it.label, source: it.source, open: false }));
-  folderTree.selected.clear();
-  if (!folderTree.nodes.length) {
-    box.appendChild(emptyRow('i-folder', (r && r.available === false)
-      ? '飞牛未向本应用下发开放 API 凭据（需在应用包中声明 api-scope）'
-      : '还没有授权目录。请在文件管理中右键文件夹 → 授权应用访问 → 飞牛安全中心'));
-    if (r && r.errors && r.errors.length) { const e = el('div', 'fld-err'); e.textContent = r.errors[0]; box.appendChild(e); }
-  } else {
-    renderFolderTree(dlg);
+  const list = $('schedList');
+  clear(list);
+  if (!jobs.length) {
+    const e = el('div', 'empty');
+    e.appendChild(icon('i-clock'));
+    e.appendChild(document.createTextNode('暂无定时任务'));
+    list.appendChild(e);
+    return;
   }
-  updateFolderHint(dlg);
-}
-$('customScanBtn').addEventListener('click', openCustomScanDialog);
-
-/* ---------- 扫描历史 ---------- */
-async function loadScanHistory() {
-  const panel = $('lastScanPanel');
-  const r = await api('/api/scan/history');
-  const items = (r && r.items) || [];
-  if (!items.length) { clear(panel); panel.appendChild(emptyRow('i-check', '暂无扫描记录')); return; }
-  clear(panel);
-  items.slice(0, 5).forEach(h => {
-    const row = el('div', 'list-item');
-    const main = el('div', 'main');
-    main.appendChild(el('div', 't1', h.type + ' · ' + (h.files || 0).toLocaleString() + ' 个文件'));
-    main.appendChild(el('div', 't2', fmtTime(h.time) + ' · ' + (h.result || '')));
-    row.appendChild(main);
-    row.appendChild(el('span', 'badge ' + (h.threats ? 'warn' : 'ok'), h.threats ? h.threats + ' 威胁' : '安全'));
-    panel.appendChild(row);
+  jobs.forEach((j) => {
+    const row = el('div', 'row');
+    const left = el('div');
+    left.appendChild(el('div', 'row-t', (MODE_LABEL[j.mode] || j.mode) + ' · ' + (CRON_LABEL[j.cron] || j.cron)));
+    left.appendChild(el('div', 'row-d', (j.enabled ? '下次 ' + (j.next || '计算中') : '已停用') + (j.id && String(j.id).includes('schedule') ? '' : '')));
+    const right = el('div', 'prog-ctrl');
+    right.appendChild(pill(j.enabled ? '启用' : '停用', j.enabled ? '' : 'off'));
+    right.appendChild(btn('删除', 'i-x', '', async () => {
+      await api('/api/schedule?id=' + encodeURIComponent(j.id), { method: 'DELETE' });
+      loadStatus();
+      loadSchedule();
+    }));
+    row.append(left, right);
+    list.appendChild(row);
   });
 }
+async function loadSchedule() {
+  const r = await api('/api/schedule');
+  renderSchedule((r && r.jobs) || [], (r && r.presets) || {});
+}
 
-$('retryBtn').addEventListener('click', () => {
-  if (confirm('重新执行初始化？已完成的步骤会自动跳过。')) retryBootstrap();
+/* ---------- 绑定 ---------- */
+$('scanQuick').addEventListener('click', () => startScan('quick'));
+$('scanFull').addEventListener('click', () => startScan('full'));
+$('scanCustom').addEventListener('click', openCustomScanDialog);
+$('scanSchedBtn').addEventListener('click', () => { document.querySelector('.tab[data-page="page-schedule"]').click(); });
+$('watchToggle').addEventListener('change', async (e) => { await post('/api/settings', { watch_enabled: e.target.checked }); loadStatus(); });
+$('watchSync').addEventListener('click', async () => { const r = await post('/api/watcher/sync', {}); toast(r && r.result === 'running' ? '监控已在运行' : r && r.result === 'no-roots' ? '没有可监控的授权目录' : '已同步'); loadStatus(); });
+$('setBps').addEventListener('change', (e) => post('/api/settings', { max_read_bps: Number(e.target.value) }));
+$('setMaxSize').addEventListener('change', (e) => post('/api/settings', { max_file_size: Number(e.target.value) }));
+$('setDepth').addEventListener('change', (e) => post('/api/settings', { quick_depth: Number(e.target.value) }));
+$('avUpdateBtn').addEventListener('click', async () => {
+  const r = await post('/api/av/update', {});
+  toast(r && r.ok ? '已开始更新病毒库' : (r && r.message) || '更新失败', r && r.ok ? undefined : 'err');
+  renderVirus();
+});
+$('avCtlBtn').addEventListener('click', async () => {
+  const a = await api('/api/av/status');
+  const r = await post('/api/av/control', { action: a && a.running ? 'stop' : 'start' });
+  toast(r && r.ok ? (a && a.running ? '引擎已停止' : '引擎已启动') : (r && r.message) || '操作失败', r && r.ok ? undefined : 'err');
+  loadStatus();
+});
+$('avAutoToggle').addEventListener('change', (e) => post('/api/settings', { av_auto_update: e.target.checked }));
+$('avUpdateTime').addEventListener('change', (e) => post('/api/settings', { av_update_time: e.target.value }));
+$('avIdleStop').addEventListener('change', (e) => post('/api/settings', { av_idle_stop_min: Number(e.target.value) }));
+// 更新时间下拉：00:00–23:30 每 30 分钟
+(function fillAvTime() {
+  const sel = $('avUpdateTime');
+  for (let h = 0; h < 24; h++) {
+    for (const m of ['00', '30']) {
+      const v = String(h).padStart(2, '0') + ':' + m;
+      const o = el('option', '', v);
+      o.value = v;
+      sel.appendChild(o);
+    }
+  }
+})();
+$('ruleImport').addEventListener('click', async () => {
+  const r = await post('/api/rules/import', { text: $('ruleText').value });
+  if (r && r.imported) { toast('已导入 ' + r.imported + ' 条，黑名单共 ' + r.total + ' 条' + (r.persisted ? '' : '（未持久化）')); $('ruleText').value = ''; loadStatus(); }
+  else toast('没有有效的 SHA-256 行', 'err');
+});
+$('schedAdd').addEventListener('click', async () => {
+  const r = await post('/api/schedule', { job: { cron: $('schedCron').value, mode: $('schedMode').value } });
+  if (r && r.ok) { toast('已添加，下次 ' + (r.job.next || '')); loadStatus(); } else toast((r && r.error) || '添加失败', 'err');
+});
+document.querySelectorAll('.tab').forEach((tab) => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach((t) => t.classList.remove('active'));
+    tab.classList.add('active');
+    document.querySelectorAll('.page').forEach((p) => p.classList.remove('active'));
+    $(tab.dataset.page).classList.add('active');
+    if (tab.dataset.page === 'page-schedule') loadSchedule();
+  });
 });
 
 loadStatus();
-loadThreats();
+pollScan();

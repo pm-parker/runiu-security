@@ -149,10 +149,69 @@
   .fld-hint { font-size: 12px; color: var(--muted); margin-bottom: 10px; }
   .fld-err { font-size: 11.5px; color: var(--red, #dc2626); padding: 6px 8px; }
   .mini-btn:disabled { opacity: .5; cursor: not-allowed; }
+  /* ---- V3 ---- */
+  .scan-zone.four { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; width: min(760px, 100%); margin: 18px auto 6px; }
+  .scan-zone.four .scan-btn { flex-direction: column; gap: 3px; padding: 12px 8px; font-size: 13.5px; border-radius: 14px; }
+  .scan-zone.four .scan-btn .sub { font-size: 10.5px; font-weight: 500; opacity: .78; }
+  .scan-btn.secondary .sub { color: var(--muted); opacity: 1; }
+  .prog-head { display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; color: var(--ink-2); }
+  .prog-ctrl { display: flex; gap: 6px; }
+  .prog-meta { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 2px; border-bottom: 1px solid var(--line); }
+  .row:last-child { border-bottom: none; }
+  .row-t { font-size: 13.5px; font-weight: 650; color: var(--ink); }
+  .row-d { font-size: 12px; color: var(--muted); line-height: 1.6; margin-top: 2px; }
+  .switch { position: relative; width: 40px; height: 22px; flex: none; }
+  .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
+  .switch span { position: absolute; inset: 0; background: #cbd5e1; border-radius: 999px; transition: .2s; cursor: pointer; }
+  .switch span::before { content: ''; position: absolute; width: 18px; height: 18px; left: 2px; top: 2px; background: #fff; border-radius: 50%; transition: .2s; box-shadow: 0 1px 3px rgba(0,0,0,.25); }
+  .switch input:checked + span { background: var(--green); }
+  .switch input:checked + span::before { transform: translateX(18px); }
+  select, textarea { font: inherit; font-size: 12.5px; color: var(--ink); background: var(--surface-solid); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; outline: none; }
+  select:focus, textarea:focus { border-color: var(--blue); }
+  textarea { width: 100%; box-sizing: border-box; font-family: ui-monospace, Menlo, Consolas, monospace; resize: vertical; }
+  code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px; background: var(--ring-track); padding: 1px 5px; border-radius: 4px; }
+  .pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 99px; font-size: 11px; font-weight: 600; background: var(--green-soft); color: var(--green); }
+  .pill.warn { background: #fff4e5; color: #b45309; }
+  .pill.off { background: var(--ring-track); color: var(--muted); }
+  .pill.high { background: #fee2e2; color: #b91c1c; }
+  .pill.medium { background: #fef3c7; color: #b45309; }
+  .find { display: flex; align-items: flex-start; gap: 10px; padding: 10px 2px; border-bottom: 1px solid var(--line); }
+  .find:last-child { border-bottom: none; }
+  .find .ico { width: 16px; height: 16px; color: #b45309; flex: none; margin-top: 2px; }
+  .find.high .ico { color: #b91c1c; }
+  .find-t { font-size: 13px; font-weight: 600; color: var(--ink); word-break: break-all; }
+  .find-d { font-size: 11.5px; color: var(--muted); margin-top: 2px; line-height: 1.55; word-break: break-all; }
+  .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; }
+  .boundary-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; font-size: 12px; }
+  .boundary-grid div { display: flex; align-items: center; gap: 6px; color: var(--ink-2); }
+  .boundary-grid .ico { width: 14px; height: 14px; color: var(--green); flex: none; }
+  .boundary-grid .no .ico { color: var(--muted); }
+  @media (max-width: 560px) { .scan-zone.four { grid-template-columns: repeat(2, 1fr); } .boundary-grid { grid-template-columns: 1fr; } }
   .scan-progress { width: min(520px, 90%); margin: 10px auto 0; display: none; }
   .scan-progress.show { display: block; animation: fadeSlide .3s var(--ease); }
   @keyframes fadeSlide { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
   .progress-track { height: 8px; border-radius: 999px; background: var(--ring-track); overflow: hidden; }
+  .progress-fill.indeterminate {
+    animation: ind 1.4s ease-in-out infinite;
+  }
+  @keyframes ind {
+    0% { margin-left: 0; width: 30%; }
+    50% { margin-left: 35%; width: 30%; }
+    100% { margin-left: 70%; width: 30%; }
+  }
+  .pill {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 99px;
+    background: var(--bg2);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .pill.ok { background: rgba(34, 197, 94, .14); color: var(--green); }
+  .pill.warn { background: rgba(245, 158, 11, .14); color: #d97706; }
+  .pill.err { background: rgba(239, 68, 68, .14); color: var(--red); }
+
   .progress-fill {
     height: 100%; width: 0%; border-radius: 999px;
     background: linear-gradient(90deg, var(--blue), #60A5FA);
@@ -411,7 +470,14 @@
     <!-- activity 状态 -->
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7 A2 2 0 0 1 5 5 H9 L11 7 H19 A2 2 0 0 1 21 9 V17 A2 2 0 0 1 19 19 H5 A2 2 0 0 1 3 17 Z"/></symbol>
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 6 L15 12 L9 18" fill="none"/></symbol>
-<symbol id="i-pulse" viewBox="0 0 24 24">
+<symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none"/><path d="M12 7 V12 L15.5 14" fill="none"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12 C5 6.5 9 4.5 12 4.5 C15 4.5 19 6.5 22 12 C19 17.5 15 19.5 12 19.5 C9 19.5 5 17.5 2 12 Z" fill="none"/><circle cx="12" cy="12" r="3.2" fill="none"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5 V19 M5 12 H19" fill="none"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none"/><path d="M12 11 V16.5 M12 7.6 V7.8" fill="none"/></symbol>
+  <symbol id="i-hdd" viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="9" rx="2" fill="none"/><path d="M3 13 H8 L10 15.5 H14 L16 13 H21" fill="none"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5 V19 M16 5 V19" fill="none"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 5 L19 12 L7 19 Z" fill="none"/></symbol>
+  <symbol id="i-pulse" viewBox="0 0 24 24">
       <path d="M3 12 H7 L10 5 L14 19 L17 12 H21"/>
     </symbol>
   </defs>
@@ -453,74 +519,108 @@
           <path d="M22 32 L29 39 L43 24" stroke="var(--green)" stroke-width="4.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </div>
       </div>
-      <div class="verdict safe" id="verdict">正在检测防护状态…</div>
-      <div class="verdict-sub" id="verdictSub">连接防护引擎中</div>
+      <div class="verdict safe" id="verdict">正在检测…</div>
+      <div class="verdict-sub" id="verdictSub">连接本地引擎中</div>
     </div>
 
-    <div class="panel init-panel" id="initPanel" style="display:none">
-      <div class="init-head">
-        <div class="init-title" id="initTitle">正在初始化防护引擎</div>
-        <div class="init-detail" id="initDetail">首次启动约需 3–5 分钟，请勿关闭 NAS</div>
-      </div>
-      <div class="progress-track"><div class="progress-fill" id="initFill"></div></div>
-      <div class="init-steps" id="initSteps"></div>
-      <div class="checkup" id="checkupBox" style="display:none"></div>
-      <div class="init-actions" id="initActions"></div>
-      <details class="init-log"><summary>查看初始化日志</summary><pre id="initLog"></pre></details>
-    </div>
-
-    <div class="scan-zone">
-      <button class="scan-btn" id="scanBtn"><svg class="ico"><use href="#i-scan"/></svg>一键扫描</button>
-      <button class="scan-btn secondary" id="customScanBtn"><svg class="ico"><use href="#i-folder"/></svg>自定义扫描</button>
+    <div class="scan-zone four">
+      <button class="scan-btn" id="scanQuick"><svg class="ico"><use href="#i-scan"/></svg>快速扫描<span class="sub">常用目录</span></button>
+      <button class="scan-btn" id="scanFull"><svg class="ico"><use href="#i-hdd"/></svg>全盘扫描<span class="sub">全部存储卷</span></button>
+      <button class="scan-btn secondary" id="scanCustom"><svg class="ico"><use href="#i-folder"/></svg>指定目录<span class="sub">授权目录</span></button>
+      <button class="scan-btn secondary" id="scanSchedBtn"><svg class="ico"><use href="#i-clock"/></svg>定时扫描<span class="sub" id="schedSub">未设置</span></button>
     </div>
     <div class="scan-progress" id="scanProg">
+      <div class="prog-head"><span id="progLabel">扫描中…</span><span class="prog-ctrl" id="progCtrl"></span></div>
       <div class="progress-track"><div class="progress-fill" id="progFill"></div></div>
-      <div class="progress-label" id="progLabel">扫描中…</div>
+      <div class="prog-meta" id="progMeta"></div>
     </div>
 
-    <div class="section-title"><svg class="ico"><use href="#i-shield"/></svg>防护模块 <span class="count" id="modCount"></span></div>
-    <div class="grid" id="modGrid"></div>
+    <div class="section-title"><svg class="ico"><use href="#i-bug"/></svg>发现项 <span class="count" id="findCount"></span></div>
+    <div class="panel" id="findList"><div class="empty">暂无发现</div></div>
 
-    <div class="section-title"><svg class="ico"><use href="#i-pulse"/></svg>最近扫描</div>
+    <div class="section-title"><svg class="ico"><use href="#i-pulse"/></svg>扫描记录</div>
     <div class="panel" id="lastScanPanel"><div class="empty">暂无扫描记录</div></div>
   </div>
 
-  <!-- ============ 威胁与处置 ============ -->
-  <div class="page" id="page-threats">
-    <div class="section-title"><svg class="ico"><use href="#i-bug"/></svg>威胁列表 <span class="count" id="threatCount"></span></div>
-    <div class="hint">拦截是即时生效的；记录写入列表可能有最多几分钟的延迟，刚刚拦截的威胁稍后才会出现在这里。</div>
-    <div class="panel" id="threatList"><div class="empty">加载中…</div></div>
+  <!-- ============ 防护 ============ -->
+  <div class="page" id="page-protect">
+    <div class="section-title"><svg class="ico"><use href="#i-shield"/></svg>落地监控 <span class="count" id="watchState">检测中</span></div>
+    <div class="panel">
+      <div class="row"><div><div class="row-t">文件落地即扫描</div><div class="row-d" id="watchDesc">只监控飞牛授权给本应用的目录；文件写入/移入时用内置规则即时检查</div></div><label class="switch"><input type="checkbox" id="watchToggle"><span></span></label></div>
+      <div class="row"><div><div class="row-t">参与监控的目录</div><div class="row-d" id="watchRoots">—</div></div><button class="mini-btn" id="watchSync">重新同步</button></div>
+      <div class="row"><div><div class="row-t">落地检测引擎</div><div class="row-d" id="watchAvDesc">启发式 + 哈希黑名单 + ClamAV 病毒库</div></div><span class="pill" id="watchAvPill">—</span></div>
+    </div>
 
-    <div class="section-title"><svg class="ico"><use href="#i-trust"/></svg>被拦截的文件 <span class="count" id="quarCount"></span></div>
-    <div class="panel" id="quarList"><div class="empty">加载中…</div></div>
+    <div class="section-title"><svg class="ico"><use href="#i-gear"/></svg>扫描策略</div>
+    <div class="panel">
+      <div class="row"><div><div class="row-t">读取限速</div><div class="row-d">限制扫描时的磁盘读取速度，避免影响 NAS 其他服务</div></div>
+        <select id="setBps"><option value="20971520">20 MB/s（最轻）</option><option value="52428800">50 MB/s（默认）</option><option value="104857600">100 MB/s</option><option value="0">不限速</option></select></div>
+      <div class="row"><div><div class="row-t">单文件大小上限</div><div class="row-d">超过此大小的文件跳过，不计算哈希</div></div>
+        <select id="setMaxSize"><option value="67108864">64 MB</option><option value="268435456">256 MB（默认）</option><option value="1073741824">1 GB</option></select></div>
+      <div class="row"><div><div class="row-t">快速扫描深度</div><div class="row-d">快速扫描只下钻到第 N 层子目录</div></div>
+        <select id="setDepth"><option value="3">3 层</option><option value="6">6 层（默认）</option><option value="10">10 层</option></select></div>
+    </div>
+
+    <div class="section-title"><svg class="ico"><use href="#i-trust"/></svg>哈希黑名单 <span class="count" id="ruleCount"></span></div>
+    <div class="panel">
+      <div class="row-d" style="margin-bottom:8px">每行一个 SHA-256（可带 <code>哈希,说明</code>）。仅保存在本机，不上传。</div>
+      <textarea id="ruleText" rows="4" placeholder="e3b0c442…（64 位十六进制），示例标签"></textarea>
+      <div style="display:flex;gap:8px;margin-top:8px"><button class="mini-btn primary" id="ruleImport">导入</button></div>
+    </div>
+
+    <div class="section-title"><svg class="ico"><use href="#i-info"/></svg>运行边界</div>
+    <div class="panel" id="boundary"></div>
   </div>
 
-  <!-- ============ 设置 ============ -->
-  <div class="page" id="page-setup">
-    <div class="section-title"><svg class="ico"><use href="#i-shield"/></svg>防护引擎 <span class="count">内置 · 免配置</span></div>
-    <div class="panel" id="engineList"><div class="empty">检测中…</div></div>
-
-    <div class="section-title"><svg class="ico"><use href="#i-pulse"/></svg>硬件体检</div>
-    <div class="panel" id="checkupPanel"><div class="empty">暂无体检结果</div></div>
-
-    <div class="section-title"><svg class="ico"><use href="#i-gear"/></svg>维护</div>
-    <div class="panel setup-box">
-      <div style="display:flex;gap:10px;flex-wrap:wrap">
-        <button class="mini-btn" id="retryBtn"><svg class="ico"><use href="#i-refresh"/></svg>重新初始化</button>
-      </div>
-      <div style="margin-top:10px;font-size:12px;color:var(--muted);line-height:1.7">
-        全部组件随应用内置，仅监听本机 127.0.0.1，不对外暴露端口；卸载应用将一并清除防护引擎与数据。<br>
-        全部防护能力免费提供，不依赖任何第三方付费授权。
-      </div>
+  <!-- ============ 定时 ============ -->
+  <div class="page" id="page-schedule">
+    <div class="section-title"><svg class="ico"><use href="#i-clock"/></svg>定时任务</div>
+    <div class="panel" id="schedList"><div class="empty">暂无定时任务</div></div>
+    <div class="section-title"><svg class="ico"><use href="#i-plus"/></svg>新建</div>
+    <div class="panel">
+      <div class="row"><div class="row-t">频率</div><select id="schedCron"></select></div>
+      <div class="row"><div class="row-t">扫描范围</div><select id="schedMode"><option value="quick">快速扫描</option><option value="full">全盘扫描</option><option value="custom">已授权目录</option></select></div>
+      <div style="display:flex;gap:8px;margin-top:10px"><button class="mini-btn primary" id="schedAdd">添加任务</button></div>
+      <div class="row-d" id="schedNext" style="margin-top:8px"></div>
     </div>
   </div>
+
+  <!-- ============ 病毒库 ============ -->
+  <div class="page" id="page-virus">
+    <div class="section-title"><svg class="ico"><use href="#i-db"/></svg>病毒库 <span class="count" id="avEngineState">检测中</span></div>
+    <div class="panel">
+      <div class="row"><div><div class="row-t" id="avDbVer">ClamAV 引擎</div><div class="row-d" id="avDbSub">正在读取本地病毒库版本…</div></div><span class="pill" id="avDbPill">—</span></div>
+      <div class="row"><div><div class="row-t">本地签名数</div><div class="row-d" id="avSigsSub">—</div></div><div class="row-t" id="avSigs">—</div></div>
+      <div class="row"><div><div class="row-t">引擎内存占用</div><div class="row-d">按需启动，空闲 30 分钟自动退出释放内存</div></div><div class="row-t" id="avMem">—</div></div>
+      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+        <button class="mini-btn primary" id="avUpdateBtn"><svg class="ico"><use href="#i-refresh"/></svg>立即更新</button>
+        <button class="mini-btn" id="avCtlBtn">停止引擎</button>
+      </div>
+      <div class="scan-progress" id="avProg" style="display:none">
+        <div class="prog-head"><span id="avProgLabel">正在连接 database.clamav.net…</span></div>
+        <div class="progress-track"><div class="progress-fill indeterminate" id="avProgFill"></div></div>
+        <div class="prog-meta" id="avProgMeta"></div>
+      </div>
+    </div>
+    <div class="section-title"><svg class="ico"><use href="#i-clock"/></svg>自动更新</div>
+    <div class="panel">
+      <div class="row"><div><div class="row-t">每日自动更新病毒库</div><div class="row-d">仅访问 ClamAV 官方源 database.clamav.net，不联网上传任何文件</div></div><label class="switch"><input type="checkbox" id="avAutoToggle"><span></span></label></div>
+      <div class="row"><div class="row-t">更新时间</div><select id="avUpdateTime"></select></div>
+      <div class="row"><div><div class="row-t">引擎空闲自动退出</div><div class="row-d">无扫描任务时释放内存</div></div>
+        <select id="avIdleStop"><option value="10">10 分钟</option><option value="30">30 分钟（默认）</option><option value="120">2 小时</option><option value="0">不退出（常驻）</option></select></div>
+    </div>
+    <div class="section-title"><svg class="ico"><use href="#i-info"/></svg>最近更新记录</div>
+    <div class="panel" id="avLog"><div class="empty">暂无更新记录</div></div>
+  </div>
+
 </div>
 
 <!-- tab bar -->
 <div class="tabbar">
-  <div class="tab active" data-page="page-home"><svg class="ico"><use href="#i-shield"/></svg>防护总览</div>
-  <div class="tab" data-page="page-threats"><svg class="ico"><use href="#i-bug"/></svg>威胁处置</div>
-  <div class="tab" data-page="page-setup"><svg class="ico"><use href="#i-gear"/></svg>设置</div>
+  <div class="tab active" data-page="page-home"><svg class="ico"><use href="#i-shield"/></svg>总览</div>
+  <div class="tab" data-page="page-protect"><svg class="ico"><use href="#i-eye"/></svg>防护</div>
+  <div class="tab" data-page="page-virus"><svg class="ico"><use href="#i-db"/></svg>病毒库</div>
+  <div class="tab" data-page="page-schedule"><svg class="ico"><use href="#i-clock"/></svg>定时</div>
 </div>
 
 <div class="toast" id="toast"></div>
@@ -580,18 +680,6 @@ async function api(path, opts) {
     return data;
   } catch (e) { console.warn('[api]', path, e); return null; }
 }
-
-/* ---------- tabs ---------- */
-document.querySelectorAll('.tab').forEach(tab => {
-  tab.addEventListener('click', () => {
-    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
-    tab.classList.add('active');
-    document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
-    const page = $(tab.dataset.page);
-    page.classList.add('active');
-    if (tab.dataset.page === 'page-threats') loadThreats();
-  });
-});
 
 /* ---------- theme ---------- */
 $('themeBtn').addEventListener('click', () => {

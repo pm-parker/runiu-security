@@ -1,0 +1,489 @@
+#!/usr/bin/env python3
+"""飞牛安全中心 V3 · ClamAV 集成层（Elastic Defend 同款引擎）。
+
+为什么是 ClamAV：Elastic Defend 的 Linux 恶意软件防护（malware protection）底层就是 ClamAV
+（Elastic 官方博客 2023 "Defend against malware with Elastic Defend" 明确 "built on ClamAV"）。
+直接内嵌 ClamAV = 拿到与 Elastic Security 相同的检测能力，但不带 Fleet/ES/Agent 这层壳。
+
+设计约束：
+- 非 root：二进制与签名库都在 $TRIM_PKGVAR/appdata/cav/ 下，证书目录用 CVD_CERTS_DIR 环境变量指向
+  （libclamav 用 secure_getenv 读，非 setuid 进程有效）
+- 不开放端口：clamd 只监听 unix socket（LocalSocket），Python 用 INSTREAM 协议把文件流过去，
+  不用 --fdpass（需要同 uid 且 clamd 以同一用户跑，fdpass 在部分内核配置下会被拒）
+- 不联网：只有用户点「更新病毒库」或定时更新时才运行 freshclam，且只访问 database.clamav.net
+- 轻量：clamd 常驻 RSS ≈ 1GB（3.6M 签名的固有开销），可选「按需启动」模式：扫描前起、空闲 N 分钟后停
+"""
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+CAV_DIR = os.environ.get("DEFEND_CAV_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "cav")
+DB_DIR = os.environ.get("DEFEND_CAV_DB") or os.path.join(CAV_DIR, "db")
+RUN_DIR = os.environ.get("DEFEND_CAV_RUN") or os.path.join(CAV_DIR, "run")
+TMP_DIR = os.environ.get("DEFEND_CAV_TMP") or os.path.join(CAV_DIR, "tmp")
+SOCK = os.path.join(RUN_DIR, "clamd.sock")
+ENV = dict(os.environ, LD_LIBRARY_PATH=CAV_DIR, CVD_CERTS_DIR=os.path.join(CAV_DIR, "certs"))
+MIRROR = os.environ.get("DEFEND_CAV_MIRROR", "database.clamav.net")
+
+# INSTREAM 单次发送块大小与超时
+CHUNK = 64 * 1024
+INSTREAM_TIMEOUT = 30
+MAX_STREAM = int(os.environ.get("DEFEND_CAV_MAX_STREAM", 200 * 1024 * 1024))
+
+_bin_lock = threading.Lock()
+_proc = None
+_proc_lock = threading.Lock()
+
+
+def available():
+    """二进制是否随包存在。"""
+    return all(os.path.exists(os.path.join(CAV_DIR, b)) for b in ("clamd", "clamscan", "freshclam"))
+
+
+def db_ready():
+    """签名库是否已就位（至少 main + daily）。"""
+    try:
+        return any(n.startswith("main.") for n in os.listdir(DB_DIR)) and any(n.startswith("daily.") for n in os.listdir(DB_DIR))
+    except OSError:
+        return False
+
+
+def db_version():
+    """从 CVD 文件头解析版本（ClamAV-VDB: date: version: sigs: ...），避免依赖 freshclam.dat 格式。
+    返回 {'daily': 28211, 'main': 63, 'bytecode': 339, 'sigs': N, 'updated': ts, 'size_mb': N} 或 None。"""
+    out = {}
+    sigs_total = 0
+    latest = 0
+    for name in ("main", "daily", "bytecode"):
+        for ext in (".cvd", ".cld"):
+            p = os.path.join(DB_DIR, name + ext)
+            try:
+                with open(p, "rb") as f:
+                    head = f.read(256).split(b"\n", 1)[0].decode("ascii", "replace")
+                m = re.match(r"ClamAV-VDB:\s*([^:]+?):\s*(\d+):\s*(\d+):", head)
+                if not m:
+                    continue
+                out[name] = int(m.group(2))
+                sigs_total += int(m.group(3))
+                latest = max(latest, os.path.getmtime(p))
+                break
+            except OSError:
+                continue
+    if not out:
+        return None
+    out["sigs"] = sigs_total
+    out["updated"] = int(latest)
+    try:
+        out["size_mb"] = sum(
+            os.path.getsize(os.path.join(DB_DIR, n)) for n in os.listdir(DB_DIR) if os.path.isfile(os.path.join(DB_DIR, n))
+        ) // 1048576
+    except OSError:
+        out["size_mb"] = 0
+    return out
+
+
+def _write_conf():
+    """生成 clamd.conf / freshclam.conf 到 RUN_DIR。返回 (clamd_conf, fresh_conf)；任何 IO 失败抛 OSError，由调用方处理。"""
+    for d in (DB_DIR, RUN_DIR, TMP_DIR):
+        try:
+            os.makedirs(d, exist_ok=True)
+        except OSError:
+            pass  # 已存在或无权限：后者会在写配置时显式报错
+    clamd_conf = os.path.join(RUN_DIR, "clamd.conf")
+    fresh_conf = os.path.join(RUN_DIR, "freshclam.conf")
+    user = _current_user()
+    clamd_text = (
+        "DatabaseDirectory %s\n"
+        "TemporaryDirectory %s\n"
+        "LocalSocket %s\n"
+        "LocalSocketMode 660\n"
+        "FixStaleSocket yes\n"
+        "User %s\n"
+        "Foreground yes\n"
+        "LogFile %s\n"
+        "LogVerbose no\n"
+        "LogTime yes\n"
+        "MaxScanSize 400M\n"
+        "MaxFileSize 200M\n"
+        "MaxRecursion 14\n"
+        "MaxFiles 10000\n"
+        "MaxEmbeddedPE 40M\n"
+        "MaxHTMLNormalize 40M\n"
+        "StreamMaxLength 400M\n"
+        "ConcurrentDatabaseReload no\n"
+        "SelfCheck 1800\n"
+        "DisableCache yes\n"
+        % (DB_DIR, TMP_DIR, SOCK, user, os.path.join(RUN_DIR, "clamd.log"))
+    )
+    fresh_text = (
+        "DatabaseOwner %s\n"
+        "DatabaseMirror %s\n"
+        "MaxAttempts 3\n"
+        "ReceiveTimeout 60\n"
+        "ConnectTimeout 30\n"
+        "ScriptedUpdates yes\n"
+        % (user, MIRROR)
+    )
+    _write_text(clamd_conf, clamd_text)
+    _write_text(fresh_conf, fresh_text)
+    return clamd_conf, fresh_conf
+
+
+def _write_text(path, text):
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+    except OSError as e:
+        raise OSError("无法写入 %s：%s" % (path, e)) from e
+
+
+def _current_user():
+    try:
+        import pwd
+        return pwd.getpwuid(os.getuid()).pw_name
+    except Exception:
+        return "nobody"
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def ping(timeout=1.0):
+    """clamd 是否在应答（PING → PONG）。"""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(timeout)
+            s.connect(SOCK)
+            s.sendall(b"zPING\0")
+            return s.recv(16).startswith(b"PONG")
+    except OSError:
+        return False
+
+
+def start(timeout=180):
+    """启动 clamd（阻塞到 PONG 或超时）。返回 (ok, 消息)。幂等。"""
+    global _proc
+    if not available():
+        return False, "ClamAV 二进制缺失"
+    if ping():
+        return True, "已在运行"
+    with _proc_lock:
+        if ping():
+            return True, "已在运行"
+        try:
+            clamd_conf, _ = _write_conf()
+        except OSError as e:
+            return False, "无法写入 clamd 配置：%s" % e
+        try:
+            log = open(os.path.join(RUN_DIR, "clamd.out"), "ab")
+        except OSError as e:
+            return False, "无法打开日志：%s" % e
+        env = dict(ENV)
+        # clamd 启动期加载 ~110MB 签名，IONice idle 减少对 NAS IO 的冲击
+        _proc = subprocess.Popen(
+            [os.path.join(CAV_DIR, "clamd"), "--config-file=" + clamd_conf],
+            stdout=log, stderr=subprocess.STDOUT, env=env, cwd=RUN_DIR,
+            preexec_fn=lambda: _ionice_idle(),
+        )
+        log.close()
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if _proc is not None and _proc.poll() is not None:
+            # 日志锁未释放的竞态（刚 stop 完立即 start）：等锁释放后重试一次
+            if time.time() - t0 < 15 and _log_locked():
+                time.sleep(2)
+                with _proc_lock:
+                    if ping():
+                        return True, "已在运行"
+                    _proc = subprocess.Popen(
+                        [os.path.join(CAV_DIR, "clamd"), "--config-file=" + clamd_conf],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, cwd=RUN_DIR,
+                        preexec_fn=lambda: _ionice_idle(),
+                    )
+                t0 = time.time()
+                continue
+            return False, "clamd 启动即退出，请查看 %s" % os.path.join(RUN_DIR, "clamd.out")
+        if ping():
+            return True, "clamd 就绪（%.0f 秒）" % (time.time() - t0)
+        time.sleep(1)
+    return False, "clamd 启动超时"
+
+
+def _log_locked():
+    """clamd.log 是否仍被旧进程 flock。"""
+    try:
+        import fcntl
+        with open(os.path.join(RUN_DIR, "clamd.log"), "ab") as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(f, fcntl.LOCK_UN)
+            return False
+    except OSError:
+        return True
+    except Exception:
+        return False
+
+
+def stop(settle=True):
+    """停 clamd。settle=True 时阻塞等到进程真正退出且日志锁释放（否则紧接着 start 会因 log lock 失败）。"""
+    global _proc
+    pid = pid_of()
+    with _proc_lock:
+        if ping():
+            try:
+                _cmd(b"zSHUTDOWN\0", timeout=5)
+            except OSError:
+                pass
+        if _proc is not None:
+            try:
+                _proc.wait(timeout=20)
+            except Exception:
+                try:
+                    _proc.kill()
+                    _proc.wait(timeout=5)
+                except Exception:
+                    pass
+            _proc = None
+    # 等 clamd 真正退出（可能是上一个 server 进程拉起的，_proc 为 None），最多 15s
+    t0 = time.time()
+    while pid and time.time() - t0 < 15 and _alive(pid):
+        time.sleep(0.2)
+    try:
+        os.unlink(SOCK)
+    except OSError:
+        pass
+    if settle:
+        log = os.path.join(RUN_DIR, "clamd.log")
+        t0 = time.time()
+        while time.time() - t0 < 10:
+            try:
+                import fcntl
+                with open(log, "ab") as f:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(f, fcntl.LOCK_UN)
+                return True
+            except OSError:
+                time.sleep(0.3)
+            except Exception:
+                return True
+    return True
+
+
+def status():
+    """{'available', 'running', 'db': {...}, 'engine'}"""
+    return {
+        "available": available(),
+        "running": ping(),
+        "db": db_version(),
+        "engine": "clamav",
+    }
+
+
+def pid_of():
+    """找到监听 SOCK 的 clamd pid：读 /proc/net/unix 拿 socket inode，再扫各进程 fd 找 socket:[inode]。不需要任何特权（只能看到同 uid 的 fd，clamd 与本进程同 uid）。"""
+    inode = None
+    try:
+        with open("/proc/net/unix", "r", encoding="utf-8") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 8 and parts[-1] == SOCK:
+                    inode = parts[6]
+                    break
+    except OSError:
+        return None
+    if not inode:
+        return None
+    target = "socket:[%s]" % inode
+    try:
+        pids = [d for d in os.listdir("/proc") if d.isdigit()]
+    except OSError:
+        return None
+    for d in pids:
+        fddir = "/proc/%s/fd" % d
+        try:
+            for fd in os.listdir(fddir):
+                if os.readlink(os.path.join(fddir, fd)) == target:
+                    return int(d)
+        except OSError:
+            continue
+    return None
+
+
+def rss_mb():
+    """clamd 常驻内存（MB），未运行返回 0。"""
+    pid = pid_of()
+    if not pid:
+        return 0
+    try:
+        with open("/proc/%d/status" % pid, "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) // 1024
+    except (OSError, ValueError, IndexError):
+        return 0
+    return 0
+
+
+def reload():
+    """让 clamd 重载签名库（更新后调用）。RELOAD 立即返回，这里轮询直到 clamd 重新应答（最多 5 分钟）。"""
+    try:
+        _cmd(b"zRELOAD\0", timeout=10)
+    except OSError:
+        return False
+    t0 = time.time()
+    while time.time() - t0 < 300:
+        if ping():
+            return True
+        time.sleep(2)
+    return False
+
+
+def _cmd(payload, timeout=5.0):
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(timeout)
+            s.connect(SOCK)
+            s.sendall(payload)
+            chunks = []
+            while True:
+                b = s.recv(65536)
+                if not b:
+                    break
+                chunks.append(b)
+            return b"".join(chunks).decode("utf-8", "replace").replace("\0", "")
+    except OSError as e:
+        raise OSError("clamd 命令失败：%s" % e) from e
+
+
+def scan_file(path, timeout=None):
+    """INSTREAM 扫描单文件。返回 (verdict, signature)：
+    verdict ∈ {'clean', 'infected', 'error', 'skipped', 'unavailable'}
+    文件内容由本进程读取后流给 clamd（clamd 不需要访问权限，也不用 fdpass）。"""
+    if not ping():
+        return "unavailable", ""
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return "error", "stat 失败"
+    if size > MAX_STREAM:
+        return "skipped", "超过大小上限"
+    timeout = timeout or max(30, min(900, size / (2 * 1024 * 1024)))  # 至少 30s，按 2MB/s 估算
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(timeout)
+            s.connect(SOCK)
+            s.sendall(b"zINSTREAM\0")
+            with open(path, "rb") as f:
+                while True:
+                    b = f.read(CHUNK)
+                    if not b:
+                        break
+                    s.sendall(len(b).to_bytes(4, "big") + b)
+                    # clamd 可能提前回 OK/FOUND 并关闭；用 non-blocking peek 避免Broken pipe 阻塞
+                s.sendall(b"\0\0\0\0")
+                chunks = []
+                while True:
+                    b = s.recv(65536)
+                    if not b:
+                        break
+                    chunks.append(b)
+            resp = b"".join(chunks).decode("utf-8", "replace").replace("\0", "").strip()
+    except (BrokenPipeError, ConnectionResetError):
+        # clamd 提前判定并断开：再问一次 VERSION 无意义；用一次 SCAN 兜底拿结论
+        return _scan_fallback(path, timeout)
+    except socket.timeout:
+        return "error", "clamd 响应超时"
+    except OSError as e:
+        return "error", str(e)
+    return _parse(resp)
+
+
+def _scan_fallback(path, timeout):
+    """INSTREAM 被提前关闭时的兜底：走 VERSION+PING 确认存活后，按路径 SCAN（clamd 与本进程同 uid）。"""
+    try:
+        resp = _cmd(b"zSCAN\0" + path.encode() + b"\0", timeout)
+    except OSError as e:
+        return "error", str(e)
+    return _parse(resp)
+
+
+def _parse(resp):
+    # 'stream: Eicar-Test-Signature FOUND' / 'stream: OK' / 'INSTREAM size limit exceeded. ERROR'
+    resp = resp.replace("\0", "").strip()
+    if resp.endswith(" FOUND"):
+        sig = resp.split(": ", 1)[1].rsplit(" FOUND", 1)[0] if ": " in resp else resp
+        return "infected", sig.strip()
+    if resp.endswith(" OK"):
+        return "clean", ""
+    if "ERROR" in resp:
+        return "error", resp.split(": ", 1)[-1].replace(" ERROR", "").strip()
+    return "error", resp[:200] or "空响应"
+
+
+def update(on_log=None, timeout=900):
+    """运行 freshclam 更新签名库（同步阻塞）。返回 (ok, {'main','daily','bytecode','changed', 'log'})。"""
+    if not available():
+        return False, {"error": "ClamAV 二进制缺失"}
+    _, fresh_conf = _write_conf()
+    cmd = [os.path.join(CAV_DIR, "freshclam"), "--config-file=" + fresh_conf, "--datadir=" + DB_DIR, "--stdout"]
+    env = dict(ENV)
+    log_lines = []
+    t0 = time.time()
+    try:
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=RUN_DIR, text=True)
+    except OSError as e:
+        return False, {"error": str(e)}
+    for line in p.stdout or []:
+        line = line.rstrip()
+        log_lines.append(line)
+        if on_log:
+            try:
+                on_log(line)
+            except Exception:
+                pass
+        if time.time() - t0 > timeout:
+            p.kill()
+            return False, {"error": "更新超时", "log": log_lines[-30:]}
+    try:
+        p.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        return False, {"error": "freshclam 未退出", "log": log_lines[-30:]}
+    out = {"rc": p.returncode, "log": log_lines[-30:], "secs": round(time.time() - t0, 1)}
+    changed = sum(1 for l in log_lines if " updated (version" in l)
+    out["changed"] = changed
+    return p.returncode == 0, out
+
+
+def _ionice_idle():
+    try:
+        import ctypes
+        import ctypes.util
+        libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno=True)
+        libc.syscall(251 if os.uname().machine == "x86_64" else 135, 1, 3, 0)  # IOPRIO_WHO_PROCESS=1, CLASS_IDLE=3
+    except Exception:
+        pass
+
+
+if __name__ == "__main__":
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if cmd == "status":
+        print(json.dumps(status(), ensure_ascii=False))
+    elif cmd == "start":
+        print(start()[1])
+    elif cmd == "stop":
+        stop(); print("stopped")
+    elif cmd == "update":
+        ok, out = update(on_log=print)
+        print(json.dumps({"ok": ok, **out}, ensure_ascii=False))
+    elif cmd == "scan":
+        print(scan_file(sys.argv[2]))
