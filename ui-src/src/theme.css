@@ -93,3 +93,24 @@ body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC",
   .scan-grid { grid-template-columns: 1fr; }
   .sec-hero { flex-wrap: wrap; }
 }
+
+/* ---- 页面切换与卡片入场动效 ---- */
+.page-wrap { animation: pageIn .22s ease-out; }
+.page-wrap > .el-card { animation: cardIn .28s ease-out backwards; }
+.page-wrap > .el-card:nth-child(2) { animation-delay: .04s; }
+.page-wrap > .el-card:nth-child(3) { animation-delay: .08s; }
+@keyframes pageIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes cardIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+
+/* ---- 引擎/监控行 hover 反馈 ---- */
+.engine-row { transition: background .15s ease; border-radius: 8px; }
+.engine-row:hover { background: var(--el-fill-color-light); }
+
+/* ---- 扫描块 hover 反馈 ---- */
+.scan-tile { transition: border-color .15s ease, box-shadow .15s ease, transform .15s ease; }
+.scan-tile:hover { transform: translateY(-2px); box-shadow: var(--el-box-shadow-light); }
+.scan-tile:active { transform: translateY(0); }
+
+@media (prefers-reduced-motion: reduce) {
+  .page-wrap, .page-wrap > .el-card, .scan-tile, .engine-row { animation: none; transition: none; }
+}

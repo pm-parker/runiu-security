@@ -1,5 +1,5 @@
 appname               = elastic-defend
-version               = 3.5.0
+version               = 3.5.1
 display_name          = 飞牛安全中心
 desc                  = 飞牛安全中心：本地文件安全扫描与落地监控。ClamAV 病毒库 + YARA-X 行为规则双引擎，支持快速/全盘/指定目录/定时四种扫描，只监控飞牛授权目录，非 root 运行、不开放端口、不改系统配置
 maintainer            = pm-parker
@@ -10,4 +10,4 @@ os_min_version        = 1.1.0
 desktop_uidir         = ui
 desktop_applaunchname = elastic-defend.main
 ctl_stop              = true
-changelog             = V3.5.0: UI 全面重构为 Vue 3 + Element Plus 专业组件库（修复页面点击无反应的致命 bug：手写组件库未初始化）；新增威胁名/文件名分列与检测签名展示；设置页保存按钮真正生效；深色模式全组件适配；V3.4.0: 设计重设计+定时多任务+scan_done 历史；V3.3.2: 更新重试；V3.3.1: 网关前缀修复
+changelog             = V3.5.1: UI 换用 Element Plus 组件库重构（Vue 3 + el-card/el-table/el-tree-v2/el-dialog 全专业组件，修复无响应问题）；威胁名显示检测签名（Eicar-Test-Signature）；页面切换/卡片入场动效；V3.5.0: Vue+Element Plus 重写 UI
