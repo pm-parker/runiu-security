@@ -11,3 +11,4 @@ fpk/app/cav/db/
 fpk/dist/
 fpk/app/cav/db-seed/
 fpk/app/yara/seed.*
+test/samples/
