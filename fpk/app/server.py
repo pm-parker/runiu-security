@@ -1000,7 +1000,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store" if ctype.startswith("application/json") else "max-age=300")
+        # index.html 永不缓存（hash 文件名变了但 html 被网关/浏览器缓存 → 3.7.1 实机首刷见旧 UI）；
+        # hash 资源长期缓存（文件名变化即失效）；json 不缓存
+        if ctype.startswith("application/json"):
+            cc = "no-store"
+        elif "text/html" in ctype:
+            cc = "no-cache"
+        else:
+            cc = "public, max-age=604800, immutable"
+        self.send_header("Cache-Control", cc)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(data)
