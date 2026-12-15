@@ -53,8 +53,9 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq clamav clamav-daemon
           # YARA-X：GitHub 官方发布物（资产名以仓库实际命名为准）
-          curl -sL "https://github.com/VirusTotal/yara-x/releases/download/v1.25.0/yara-x-v1.25.0-x86_64-unknown-linux-gnu.tar.gz" \
-            | sudo tar xz -C /usr/local --strip-components=1 --wildcards '*/yr'
+          curl -sL "https://github.com/VirusTotal/yara-x/releases/download/v1.25.0/yara-x-v1.25.0-x86_64-unknown-linux-gnu.tar.gz" -o /tmp/yr.tgz
+          sudo tar xz -C /usr/local/bin -f /tmp/yr.tgz yr
+          sudo chmod 755 /usr/local/bin/yr
           /usr/local/bin/yr --version
       - name: 指向系统引擎跑隔离区全链 E2E
         run: |
