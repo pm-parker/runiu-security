@@ -253,7 +253,8 @@ def scan_action(srv, sid, action):
         err("SCAN_NOT_FOUND", "扫描任务不存在", 404, scanId=sid)
     if t.get("state") in tasks.TERMINAL:
         err("SCAN_TERMINATED", "任务已结束，无法%s" % {"pause": "暂停", "resume": "继续", "stop": "停止"}[action], 409, scanId=sid, state=t.get("state"))
-    ok, msg = srv.scan_control(action, task_id=sid)
+    # v1 对外语义是 stop；引擎内部叫 cancel（scan_control 只认 pause/resume/cancel）
+    ok, msg = srv.scan_control("cancel" if action == "stop" else action, task_id=sid)
     if not ok:
         err("SCAN_ACTION_REJECTED", msg, 409, scanId=sid, action=action)
     return serialize_scan(srv, srv._tasks.get(sid)), 202
