@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""飞牛安全中心 V3 · 文件落地监控（纯标准库）。
+"""儒牛安全中心 V3 · 文件落地监控（纯标准库）。
 
 只用 inotify（经 ctypes 调 libc）监控**已授权目录**：
 - 不用 eBPF、不装 nftables/iptables 规则、不加载内核模块、不改 sysctl
@@ -18,7 +18,7 @@ import sys
 import time
 
 # 隔离区目录名与 quarantine.QUARANTINE_DIRNAME 保持一致；历史名 .runiu-quarantine 也跳，防残留目录自激
-QUARANTINE_DIRNAMES = {"飞牛安全中心-隔离区", ".runiu-quarantine"}
+QUARANTINE_DIRNAMES = {"儒牛安全中心-隔离区", "飞牛安全中心-隔离区", ".runiu-quarantine"}
 
 IN_MODIFY = 0x00000002
 IN_CLOSE_WRITE = 0x00000008
@@ -38,7 +38,7 @@ WATCH_EXT = {
     "",  # 无扩展名也要看（Linux 可执行常无扩展名）
 }
 SKIP_DIRS = {"@appcenter", "@docker", "@tmp", "#recycle", ".snapshot", "@Recycle", "@eaDir", "@SynoDrive", ".git", "node_modules", "__pycache__"}
-QUARANTINE_DIR = "飞牛安全中心-隔离区"  # 兼容旧引用；实际判定用 QUARANTINE_DIRNAMES
+QUARANTINE_DIR = "儒牛安全中心-隔离区"  # 兼容旧引用；实际判定用 QUARANTINE_DIRNAMES
 
 
 def _write_exit(state_file, reason, code=None):

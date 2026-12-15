@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""飞牛安全中心全新安装：走 fnOS app-center 官方 API（在 NAS 本机运行）。
+"""儒牛安全中心全新安装：走 fnOS app-center 官方 API（在 NAS 本机运行）。
 
 序列（与飞牛 UI 相同，实机验证过）：
     download/task(file) → download/status 到 status==2 → 取 version/packageType
@@ -7,7 +7,7 @@
     → install/status {appName, version} 轮询 → installed 列表确认 running
 注意：已安装的应用不能走 install（要先卸载）；升级用 upgrade-fpk.py。
 
-用法：python3 install-fpk.py /tmp/elastic-defend-X.Y.Z.fpk
+用法：python3 install-fpk.py /tmp/runiu-security-X.Y.Z.fpk
 """
 import json
 import os
@@ -17,7 +17,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from fnos_rpc import Client  # noqa: E402
 
-APP = "elastic-defend"
+APP = "runiu-security"
 
 
 def main(path: str) -> int:
@@ -119,4 +119,4 @@ def main(path: str) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "/tmp/elastic-defend.fpk"))
+    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "/tmp/runiu-security.fpk"))

@@ -2,7 +2,7 @@
 """隔离区模块（V3.6.0）—— 用户 m04103 规则：
   ① 隔离区强制放在飞牛「应用访问权限」授权目录下（不碰 /tmp、系统盘、应用私有目录）；
      授权目录不可写 → need_write_permission，前端引导用户去飞牛「应用设置」给读写权限。
-  ② 隔离 = 加 .runiu 后缀后 **移动** 到 <root>/飞牛安全中心-隔离区/<相对路径>.runiu（同盘 rename，秒完成）。
+  ② 隔离 = 加 .runiu 后缀后 **移动** 到 <root>/儒牛安全中心-隔离区/<相对路径>.runiu（同盘 rename，秒完成）。
   ③ 恢复 = 去后缀移回原路径；原路径已有同名 → 拒绝（不覆盖用户文件）。
   ④ 彻底删除 = confirmed=True 才 unlink；所有动作写 quarantine.log（JSONL）。
 
@@ -19,10 +19,13 @@ import time
 # 飞牛文件管理的移动走 filestor 服务（root 权限+ACL 检查）：RPC req="file.mv", data={"files": [...], "pathTo": dir}
 # → 返回 {sysNotify:taskId}（异步任务）。app 有 apiscope trim.file.* 授权，可直调；失败再退回本地 move。
 
-QUARANTINE_DIRNAME = "飞牛安全中心-隔离区"
+QUARANTINE_DIRNAME = "儒牛安全中心-隔离区"
+# 历史目录名（改名前创建的隔离区仍要能列出/恢复/删除）
+LEGACY_QUARANTINE_DIRNAMES = ("飞牛安全中心-隔离区",)
+QUARANTINE_DIRNAMES = (QUARANTINE_DIRNAME,) + LEGACY_QUARANTINE_DIRNAMES
 SUFFIX = ".runiu"
 LOG_NAME = "quarantine.log"
-PERM_HINT = "请在飞牛「应用中心 → 飞牛安全中心 → 设置 → 应用访问权限」中把该目录权限改为读写"
+PERM_HINT = "请在飞牛「应用中心 → 儒牛安全中心 → 设置 → 应用访问权限」中把该目录权限改为读写"
 
 
 class QuarantineError(Exception):
@@ -45,6 +48,11 @@ def _perm_denied(e):
 
 def _qdir(root):
     return os.path.join(root, QUARANTINE_DIRNAME)
+
+
+def _qdirs(root):
+    """root 下所有合法隔离目录（含历史名）。边界校验与列举都用这个。"""
+    return [os.path.join(root, d) for d in QUARANTINE_DIRNAMES]
 
 
 def _append_log(data_dir, event):
@@ -136,7 +144,7 @@ def quarantine(data_dir, orig_path, roots, finding=None):
         raise QuarantineError("not_found", "文件已不存在（可能已被移动或删除）")
     if not os.path.isfile(real):
         raise QuarantineError("io_error", "只支持隔离普通文件（不支持目录/设备/链接）")
-    if real.endswith(SUFFIX) and any(_is_within(real, _qdir(r)) for r in roots):
+    if real.endswith(SUFFIX) and any(_is_within(real, q) for r in roots for q in _qdirs(r)):
         raise QuarantineError("exists", "文件已在隔离区中")
 
     # 前置校验：move 需要源目录写权（unlink 源条目）。飞牛授权是精确路径语义——
@@ -201,13 +209,13 @@ def quarantine(data_dir, orig_path, roots, finding=None):
 def list_items(roots):
     items = []
     for r in roots:
-        qdir = _qdir(r)
-        try:
-            if not os.path.isdir(qdir):
+        for qdir in _qdirs(r):
+            try:
+                if not os.path.isdir(qdir):
+                    continue
+                walk = list(os.walk(qdir))
+            except OSError:
                 continue
-            walk = list(os.walk(qdir))
-        except OSError:
-            continue
         for dp, _dns, fns in walk:
             for fn in fns:
                 if not fn.endswith(SUFFIX):
@@ -231,7 +239,7 @@ def list_items(roots):
 
 def _require_meta(qpath, roots):
     real = os.path.realpath(qpath)
-    if not any(_is_within(real, _qdir(r)) for r in roots):
+    if not any(_is_within(real, q) for r in roots for q in _qdirs(r)):
         raise QuarantineError("not_authorized", "该文件不在隔离区内")
     if not real.endswith(SUFFIX):
         raise QuarantineError("not_found", "不是隔离文件")
@@ -286,7 +294,7 @@ def delete(data_dir, qpath, roots, confirmed):
         raise QuarantineError("confirm_required", "彻底删除需要二次确认")
     real = os.path.realpath(qpath)
     # 隔离区边界校验（有无 meta 都必须在隔离区内才允许删）
-    if not any(_is_within(real, _qdir(r)) for r in roots):
+    if not any(_is_within(real, q) for r in roots for q in _qdirs(r)):
         raise QuarantineError("not_authorized", "该文件不在隔离区内")
     if not real.endswith(SUFFIX):
         raise QuarantineError("not_found", "不是隔离文件")

@@ -1,5 +1,5 @@
 #!/bin/bash
-# 飞牛安全中心 V3 · 启动/停止脚本（以包用户运行，非 root）
+# 儒牛安全中心 V3 · 启动/停止脚本（以包用户运行，非 root）
 #
 # 零特权承诺：本脚本不 systemctl、不写 /etc /opt /usr /var/lib、不碰防火墙。
 # 只做三件事：起 server.py（unix socket）、等健康检查、停 server.py + watcher。
@@ -18,7 +18,7 @@ fi
 # 按飞牛开发者 FAQ：Web/后台进程不得以 root 运行。run-as=package 下这里不会命中；
 # 若有人改了 privilege 或手动以 root 跑，直接拒绝。
 if [ "$(id -u)" = "0" ]; then
-  echo "启动失败：检测到以 root 运行。飞牛安全中心只允许以包用户运行（privilege run-as=package）。" > "${TRIM_TEMP_LOGFILE:-/dev/null}"
+  echo "启动失败：检测到以 root 运行。儒牛安全中心只允许以包用户运行（privilege run-as=package）。" > "${TRIM_TEMP_LOGFILE:-/dev/null}"
   exit 1
 fi
 

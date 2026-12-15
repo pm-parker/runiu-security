@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""飞牛安全中心 V3 · YARA-X 引擎层（第二引擎，与 ClamAV 独立开关）。
+"""儒牛安全中心 V3 · YARA-X 引擎层（第二引擎，与 ClamAV 独立开关）。
 
 为什么是 YARA-X：VirusTotal 官方 Rust 重写，静态链接单二进制（飞牛上零依赖），规则沙箱防死循环，
 Aho-Corasick 预筛极快（11873 条规则扫 4634 文件 63MB 约 0.8s，瞬时内存 ~50MB，ClamAV 同集合 46s/~1GB）。
@@ -31,7 +31,7 @@ DATA_DIR = os.environ.get("DEFEND_YARA_DATA")  # 默认 cav 同级：$PKGVAR/app
 YR_BIN = os.path.join(YARA_DIR, "yr")
 FORGE_REPO = "YARAHQ/yara-forge"
 FORGE_ASSET = "yara-forge-rules-full.zip"
-UA = "fnos-sec/3.2 (+https://github.com/pm-parker/elastic-defend)"
+UA = "fnos-sec/3.2 (+https://github.com/pm-parker/runiu-security)"
 # 单文件大小上限：YARA 规则对超大媒体文件既慢又无意义
 MAX_FILE = int(os.environ.get("DEFEND_YARA_MAX_FILE", 256 * 1024 * 1024))
 # 一批最多塞给 yr 多少文件（路径列表走 stdin --scan-list -，无 argv 长度限制；取 512 平衡进度反馈粒度）

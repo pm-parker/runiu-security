@@ -5,7 +5,7 @@ import os
 import subprocess
 import time
 
-SOCK = "/vol1/@appcenter/elastic-defend/app.sock"
+SOCK = "/vol1/@appcenter/runiu-security/app.sock"
 TMP = "/vol1/1000/safe-test/eicar-test"
 os.makedirs(TMP, exist_ok=True)
 # 包用户要能读

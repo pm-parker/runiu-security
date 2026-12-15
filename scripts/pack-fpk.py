@@ -38,7 +38,7 @@ man = re.sub(r"^checksum\s*=.*$", "checksum              = " + md5, man, count=1
 if "checksum" not in man:
     man = man.rstrip("\n") + "\nchecksum              = " + md5 + "\n"
 
-out = os.path.join(OUT_DIR, f"elastic-defend-{ver}.fpk")
+out = os.path.join(OUT_DIR, f"runiu-security-{ver}.fpk")
 with tarfile.open(out, "w:gz") as fpk:
     def add_bytes(name, b):
         ti = tarfile.TarInfo(name); ti.size = len(b); ti.mode = 0o644

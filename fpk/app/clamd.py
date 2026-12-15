@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""飞牛安全中心 V3 · ClamAV 集成层（Elastic Defend 同款引擎）。
+"""儒牛安全中心 V3 · ClamAV 集成层（Elastic Defend 同款引擎）。
 
 为什么是 ClamAV：Elastic Defend 的 Linux 恶意软件防护（malware protection）底层就是 ClamAV
 （Elastic 官方博客 2023 "Defend against malware with Elastic Defend" 明确 "built on ClamAV"）。
@@ -75,7 +75,9 @@ def ensure_db_seed():
                 shutil.copy2(e.path, os.path.join(DB_DIR, e.name))
                 n += 1
         return n > 0
-    except OSError:
+    except OSError as e:
+        # 不抛（让上层按「库未就绪」处理），但必须留痕——之前静默失败让新装机排查了很久
+        print("ensure_db_seed 失败：%r（SEED_DIR=%s DB_DIR=%s）" % (e, SEED_DIR, DB_DIR), file=sys.stderr)
         return False
 
 

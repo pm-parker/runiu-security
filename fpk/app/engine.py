@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""飞牛安全中心 V3 · 本地恶意文件扫描引擎（纯标准库，无出站，无特权）。
+"""儒牛安全中心 V3 · 本地恶意文件扫描引擎（纯标准库，无出站，无特权）。
 
 设计约束（见 docs/V3-轻量化改造方案.md）：
 - 只读文件：永不修改/删除用户文件；处置由用户在 UI 确认后执行
@@ -407,7 +407,7 @@ class Engine:
             for dirpath, dirnames, filenames in os.walk(root, followlinks=follow):
                 ctl.check()
                 # 不进入特殊目录：@appcenter/@docker 等系统目录、快照、回收站、隔离区（防隔离文件被重复扫出）
-                dirnames[:] = [d for d in dirnames if not d.startswith("@") and d not in ("#recycle", ".snapshot", "@tmp", "飞牛安全中心-隔离区", ".runiu-quarantine")]
+                dirnames[:] = [d for d in dirnames if not d.startswith("@") and d not in ("#recycle", ".snapshot", "@tmp", "儒牛安全中心-隔离区", ".runiu-quarantine")]
                 # 同步目录树过滤规则（防止 os.walk 在 check 之前下钻太深）
                 if opts.get("max_depth") is not None:
                     depth = dirpath[len(root):].count(os.sep)

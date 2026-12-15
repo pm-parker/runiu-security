@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""飞牛安全中心 V3 · 服务端（纯标准库）。
+"""儒牛安全中心 V3 · 服务端（纯标准库）。
 
 架构约束（docs/V3-轻量化改造方案.md）：
 - 只监听 unix socket（$TRIM_APPDEST/app.sock），零 TCP 端口，经飞牛统一网关访问
@@ -47,7 +47,7 @@ def _pkg_version() -> str:
         return "unknown"
 UI_DIR = os.path.join(APP_DEST, "ui")
 
-# 停止旧版默认值再被任何路径命中（server.py 曾默认 /tmp/elastic-defend*）。开发模式（guard.dev_mode）例外。
+# 停止旧版默认值再被任何路径命中（server.py 曾默认 /tmp/runiu-security*）。开发模式（guard.dev_mode）例外。
 if (SOCKET_PATH.startswith("/tmp/") or DATA_DIR.startswith("/tmp/")) and not guard.dev_mode():
     print("guard: 拒绝使用 /tmp 作为 socket/数据目录（12-12 事故根因）", file=sys.stderr)
     sys.exit(1)
@@ -937,6 +937,12 @@ def status(uid=None):
     s = settings()
     fnapi = fnos_api.available()
     roots = authorized_roots(uid) if fnapi else None
+    # 种子库就绪：首开 UI 就看到库已就绪，不用先跑一次扫描（升级/新装后 DB_DIR 为空时拷种子）。
+    # ensure_db_seed 内部吞 OSError，失败只在这里记一行 stderr，不影响 status 返回。
+    if clamd.available() and not clamd.db_ready() and not clamd.ensure_db_seed():
+        print("ensure_db_seed(clamav) 失败：SEED_DIR=%s DB_DIR=%s" % (clamd.SEED_DIR, clamd.DB_DIR), file=sys.stderr)
+    if engine_yara.available() and not engine_yara.db_ready():
+        engine_yara.ensure_db_seed()
     return {
         "version": _pkg_version(),
         "arch": "local",
@@ -969,8 +975,8 @@ class Handler(BaseHTTPRequestHandler):
     # 所以这里自己剥。UI 的 API 基址同样按带前缀的页面目录计算，两边对齐。
     _PREFIXES = tuple(
         f"/app/{n}" for n in {
-            os.environ.get("TRIM_APPNAME") or "elastic-defend",
-            "elastic-defend",
+            os.environ.get("TRIM_APPNAME") or "runiu-security",
+            "runiu-security",
         }
     )
 
@@ -1036,7 +1042,7 @@ class Handler(BaseHTTPRequestHandler):
         if not p.startswith(UI_DIR + os.sep) and p != os.path.join(UI_DIR, "index.html"):
             return self._json({"error": "forbidden"}, HTTPStatus.FORBIDDEN)
         if not os.path.isfile(p):
-            # SPA 兼底：桌面图标可能直接打开 /app/<name>/<applaunchname>（如 elastic-defend.main，带点但不是文件），
+            # SPA 兼底：桌面图标可能直接打开 /app/<name>/<applaunchname>（如 runiu-security.main，带点但不是文件），
             # 只对真正的静态资源扩展名返回 404，其它无对应文件的路径回 index.html
             _STATIC_EXT = (".js", ".mjs", ".css", ".svg", ".png", ".jpg", ".ico", ".woff", ".woff2", ".map", ".json", ".ttf")
             if rel.lower().endswith(_STATIC_EXT):
@@ -1217,7 +1223,7 @@ class Handler(BaseHTTPRequestHandler):
                 # 隔离：把威胁文件改名 .runiu 后移入授权目录下的隔离区
                 roots = _quarantine_roots(self._uid())
                 if not roots:
-                    return self._json({"ok": False, "code": "no_authorized_root", "message": "还没有飞牛授权目录。请先在飞牛「应用中心 → 飞牛安全中心 → 设置 → 应用访问权限」中添加并设为读写"}, HTTPStatus.BAD_REQUEST)
+                    return self._json({"ok": False, "code": "no_authorized_root", "message": "还没有飞牛授权目录。请先在飞牛「应用中心 → 儒牛安全中心 → 设置 → 应用访问权限」中添加并设为读写"}, HTTPStatus.BAD_REQUEST)
                 p = body.get("path") or ""
                 if not p:
                     return self._json({"ok": False, "code": "bad_request", "message": "缺少 path"}, HTTPStatus.BAD_REQUEST)

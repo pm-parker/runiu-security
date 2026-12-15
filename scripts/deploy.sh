@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# 飞牛安全中心：打包 → 传到 NAS → 走应用中心 update 链路升级 → 轮询到升级结束。
+# 儒牛安全中心：打包 → 传到 NAS → 走应用中心 update 链路升级 → 轮询到升级结束。
 # 用法：scripts/deploy.sh            # 全流程
 #       scripts/deploy.sh --build    # 只打包
 #       scripts/deploy.sh --watch    # 只看初始化日志（不升级）
-# 前提：本机能 `ssh <目标别名>` 到 NAS（ProxyJump 等在 ~/.ssh/config 里配置）；NAS 上已装过 elastic-defend（首次安装走应用中心手动装 fpk）。
+# 前提：本机能 `ssh <目标别名>` 到 NAS（ProxyJump 等在 ~/.ssh/config 里配置）；NAS 上已装过 runiu-security（首次安装走应用中心手动装 fpk）。
 #   目标别名默认 fnos-heiyu（生产机）；FNOS_TARGET=fnos-testbox 切测试机。
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FPK="$ROOT/fpk"
-NAME=elastic-defend
+NAME=runiu-security
 VER="$(grep -oP '^version\s*=\s*\K[0-9.]+' "$FPK/manifest")"
 OUT="$FPK/$NAME-$VER.fpk"
 
@@ -56,7 +56,7 @@ case "${1:-}" in
     fnpack cert status | head -3
     fnpack build
     mkdir -p "$ROOT/dist"
-    mv -f elastic-defend.fpk "$ROOT/dist/$NAME-$VER.fpk"
+    mv -f runiu-security.fpk "$ROOT/dist/$NAME-$VER.fpk"
     python3 - "$ROOT/dist/$NAME-$VER.fpk" <<'PY'
 import hashlib, io, json, sys, tarfile
 p = sys.argv[1]

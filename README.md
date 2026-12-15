@@ -1,6 +1,6 @@
-# 飞牛安全中心（elastic-defend）
+# 儒牛安全中心（runiu-security）
 
-面向飞牛 NAS（fnOS）的原生 `.fpk` 本地文件安全软件。**双引擎**（ClamAV 病毒库 + YARA-X 行为规则）、**隔离区处置闭环**、**非 root 运行**、不开放网络端口、不修改系统配置。
+面向飞牛 NAS（fnOS）的原生 `.fpk` 本地文件安全软件，儒牛（runiu）产品线成员。**双引擎**（ClamAV 病毒库 + YARA-X 行为规则）、**隔离区处置闭环**、**非 root 运行**、不开放网络端口、不修改系统配置。
 
 > 项目演进：V1 基于 Elastic Defend 全栈（1.x，已废弃）→ V2 可牛式 UI 设计（demo）→ **V3 轻量化重构（当前，3.x）**。
 > 演进动因见 [docs/V3-轻量化改造方案.md](docs/V3-轻量化改造方案.md)：1.x 的 ES+Kibana+Fleet 栈在 NAS 上产生 9GB+ 数据、曾占满系统盘并引发网络异常，V3 起彻底移除。
@@ -20,7 +20,7 @@
 |---|---|
 | 进程身份 | 非 root（飞牛 `privilege run-as=package` 包用户），启动期自检，检测到 root 直接拒绝启动 |
 | 网络 | 仅监听 unix socket（飞牛网关代为连入）；引擎更新是唯一的出站 HTTP；不碰防火墙 |
-| 文件系统 | 数据只写 `/vol1/@appdata/elastic-defend/`；写路径白名单校验，`/tmp`、`/etc`、`/opt` 等一律拒绝 |
+| 文件系统 | 数据只写 `/vol1/@appdata/runiu-security/`；写路径白名单校验，`/tmp`、`/etc`、`/opt` 等一律拒绝 |
 | 特权操作 | 无：不 Docker Socket、不 systemctl、不改系统配置 |
 
 ## 架构
@@ -54,7 +54,7 @@ docs/                     # PRD、设计系统、轻量化方案
 cd ui-src && npm install && npm run build   # 产物落到 fpk/app/ui/
 
 # 打包 fpk（含签名，需 fnpack 开发者证书）
-scripts/deploy.sh --release                 # 产出 dist/elastic-defend-<ver>.fpk
+scripts/deploy.sh --release                 # 产出 dist/runiu-security-<ver>.fpk
 
 # 部署到 NAS（走飞牛应用中心升级链路，ssh 经 ~/.ssh/config 的 ProxyJump）
 scripts/deploy.sh                           # FNOS_TARGET=fnos-testbox 可切目标机

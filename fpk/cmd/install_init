@@ -1,6 +1,6 @@
 #!/bin/bash
 # 安装完成。V3 零特权：不装任何系统组件、不写 /etc /opt /usr、不 systemctl。
 # 唯一动作：确保 app/ 下脚本可执行（应用自己的目录，包用户有权）。
-APP="${TRIM_APPDEST:-/vol1/@appcenter/elastic-defend}"
+APP="${TRIM_APPDEST:-/vol1/@appcenter/runiu-security}"
 chmod +x "$APP"/*.py "$APP"/cmd/* 2>/dev/null
 exit 0

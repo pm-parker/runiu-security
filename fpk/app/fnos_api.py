@@ -12,7 +12,7 @@ import os
 import socket
 import uuid
 
-APP_NAME = "elastic-defend"
+APP_NAME = "runiu-security"
 SOCKET = os.environ.get("TRIM_API_SOCKET", "/var/run/trim_open_gateway_apiscope.socket")
 TOKEN = os.environ.get("TRIM_API_TOKEN", "")
 

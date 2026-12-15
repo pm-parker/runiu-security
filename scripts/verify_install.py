@@ -6,7 +6,7 @@ import pwd
 import subprocess
 import time
 
-APP = "elastic-defend"
+APP = "runiu-security"
 DEST = f"/vol1/@appcenter/{APP}"
 results: list[tuple[str, bool, str]] = []
 

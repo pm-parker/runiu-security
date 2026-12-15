@@ -114,7 +114,7 @@ async function loadFindings() {
 }
 
 // ---------- 隔离区 ----------
-const quarantine = ref({ items: [], count: 0, total_size: 0, roots: [], any_writable: false, log: [], dirname: '飞牛安全中心-隔离区' })
+const quarantine = ref({ items: [], count: 0, total_size: 0, roots: [], any_writable: false, log: [], dirname: '儒牛安全中心-隔离区' })
 const qBusy = ref('')
 async function loadQuarantine() {
   const r = await get('/api/quarantine')
@@ -125,8 +125,8 @@ function permHint(code, hint, needDir) {
   // needDir（3.6.5）：飞牛授权是精确路径语义——隔离/恢复要求「威胁所在目录本身」授权读写，直接展示该路径。
   const dir = needDir ? `\n\n需要授权读写的目录：${needDir}\n（在「应用访问权限」里添加上面这个路径，权限选读写）` : ''
   const step = code === 'no_authorized_root'
-    ? '飞牛应用中心 → 飞牛安全中心 → 「设置」→ 「应用访问权限」→ 添加目录 → 权限选「读写」'
-    : '飞牛应用中心 → 飞牛安全中心 → 「设置」→ 「应用访问权限」→ 添加上面的目录并选「读写」'
+    ? '飞牛应用中心 → 儒牛安全中心 → 「设置」→ 「应用访问权限」→ 添加目录 → 权限选「读写」'
+    : '飞牛应用中心 → 儒牛安全中心 → 「设置」→ 「应用访问权限」→ 添加上面的目录并选「读写」'
   MB.alert((hint || '隔离需要移动文件，涉及目录必须已授权读写。\n\n操作路径：' + step + dir), '需要目录读写权限', { confirmButtonText: '我知道了', type: 'warning' })
 }
 async function quarantineOne(row) {
@@ -469,7 +469,7 @@ void Box; void RefreshLeft; void CircleCheck
         </el-menu>
         <div class="spacer"></div>
         <div class="side-foot">
-          <div class="side-ver">飞牛安全中心 <b>v{{ status ? status.version : '—' }}</b></div>
+          <div class="side-ver">儒牛安全中心 <b>v{{ status ? status.version : '—' }}</b></div>
         </div>
       </aside>
 
@@ -708,11 +708,11 @@ void Box; void RefreshLeft; void CircleCheck
           <template v-if="page === 'quarantine'">
             <el-alert v-if="quarantine.roots && quarantine.roots.length && !quarantine.any_writable" type="warning" :closable="false" show-icon style="margin-bottom:16px">
               <template #title>授权目录当前不可写，无法隔离文件</template>
-              请到 飞牛应用中心 → 飞牛安全中心 → 设置 → 应用访问权限，把目录权限改为「读写」。
+              请到 飞牛应用中心 → 儒牛安全中心 → 设置 → 应用访问权限，把目录权限改为「读写」。
             </el-alert>
             <el-alert v-else-if="quarantine.roots && !quarantine.roots.length" type="info" :closable="false" show-icon style="margin-bottom:16px">
               <template #title>还没有飞牛授权目录</template>
-              隔离区只放在授权目录下（{{ quarantine.dirname }}/），不会占用系统盘。请到 飞牛应用中心 → 飞牛安全中心 → 设置 → 应用访问权限 添加目录并设为「读写」。
+              隔离区只放在授权目录下（{{ quarantine.dirname }}/），不会占用系统盘。请到 飞牛应用中心 → 儒牛安全中心 → 设置 → 应用访问权限 添加目录并设为「读写」。
             </el-alert>
             <el-card shadow="never" style="margin-bottom:20px">
               <template #header>
@@ -911,7 +911,7 @@ void Box; void RefreshLeft; void CircleCheck
 
             <el-dialog v-model="schedTreeVisible" title="选择要扫描的目录" width="540px">
               <el-alert v-if="!treeLoading && !treeRoots.length" type="warning" :closable="false"
-                title="没有可扫描的目录" description="请在飞牛「设置 → 应用访问权限」中给「飞牛安全中心」授权共享文件夹" />
+                title="没有可扫描的目录" description="请在飞牛「设置 → 应用访问权限」中给「儒牛安全中心」授权共享文件夹" />
               <el-tree-v2 v-else v-loading="treeLoading" :data="treeRoots" :props="treeProps" lazy :load="loadTreeNode"
                 show-checkbox node-key="path" :height="320" @check="(_d, c) => schedTreeChecked = c.checkedNodes" style="width:100%" />
               <template #footer>
@@ -1001,7 +1001,7 @@ void Box; void RefreshLeft; void CircleCheck
     <!-- 指定目录扫描弹窗（首页） -->
     <el-dialog v-model="treeVisible" title="选择要扫描的目录" width="540px" @open="openTree">
       <el-alert v-if="!treeLoading && !treeRoots.length" type="warning" :closable="false"
-        title="没有可扫描的目录" description="请在飞牛「设置 → 应用访问权限」中给「飞牛安全中心」授权共享文件夹" />
+        title="没有可扫描的目录" description="请在飞牛「设置 → 应用访问权限」中给「儒牛安全中心」授权共享文件夹" />
       <el-tree-v2 v-else v-loading="treeLoading" :data="treeRoots" :props="treeProps" lazy :load="loadTreeNode"
         show-checkbox node-key="path" :height="320" @check="(_d, c) => treeChecked = c.checkedNodes" style="width:100%" />
       <template #footer>
