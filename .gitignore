@@ -24,3 +24,7 @@ fpk/app/ui/assets/
 ui-src/node_modules/
 ui-src/dist/
 .test-ui/
+
+# 旧版设计存档只在本地（截图+对齐文档，历史价值低体积大）
+docs/shots-v3/
+docs/*V2*.md
