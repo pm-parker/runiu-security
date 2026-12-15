@@ -1,69 +1,91 @@
-# 飞牛安全中心（Elastic Defend for fnOS）
+# 飞牛安全中心（elastic-defend）
 
-面向飞牛 NAS（fnOS）用户的原生 `.fpk` 安全软件。底层为 **Elastic Defend**（Elastic Agent + endpoint_security 集成），上层为飞牛原生可视化控制台——火绒式极简体验，卡巴斯基式处置闭环，全中文界面。
+面向飞牛 NAS（fnOS）的原生 `.fpk` 本地文件安全软件。**双引擎**（ClamAV 病毒库 + YARA-X 行为规则）、**隔离区处置闭环**、**非 root 运行**、不开放网络端口、不修改系统配置。
 
-## 核心特性（V1.0.0）
+> 项目演进：V1 基于 Elastic Defend 全栈（1.x，已废弃）→ V2 可牛式 UI 设计（demo）→ **V3 轻量化重构（当前，3.x）**。
+> 演进动因见 [docs/V3-轻量化改造方案.md](docs/V3-轻量化改造方案.md)：1.x 的 ES+Kibana+Fleet 栈在 NAS 上产生 9GB+ 数据、曾占满系统盘并引发网络异常，V3 起彻底移除。
 
-- **一块盾牌看清全局**：首页大盾牌 + 呼吸光晕动画，三态评级（安全/需注意/危险），防护模块状态卡片化（恶意软件/勒索/行为/内存/设备控制/防篡改/策略 ×7）。
-- **一键扫描优先**：首页胶囊大按钮发起扫描，实时进度条 + 已扫描文件计数，完成即出结果摘要。
-- **处置闭环不出门**：威胁列表（严重度/规则/路径/处置结果）+ 隔离区（按路径合并、SHA256、文件存在状态），一键找回 / 加白。
-- **零配置可体验**：未配置 Elasticsearch 时自动进入**演示模式**（模拟数据渲染全部页面）；设置页三步连接向导（地址+凭据/API Key → 测试 → 保存）。
-- **深浅双主题**：默认浅色（火绒感），一键切换深色（卡巴感）。
-- **零外部依赖**：Python 3.11 纯标准库，Unix Socket（`app.sock`）走飞牛原生网关，`platform = all` 通吃 x86/ARM。
+## 功能（v3.7.2）
 
-## 目录结构
+- **四种扫描**：快速 / 指定目录（飞牛应用授权目录树）/ 全盘（= 全部授权条目）/ 定时（多任务，每天/每周 + 时间点）
+- **双引擎独立开关**：ClamAV（病毒特征码）与 YARA-X（行为规则）可在防护设置中单独启停；统一「检查更新」按钮，更新后提示更新了什么
+- **隔离区**：威胁可隔离（`11.exe` → `11.exe.runiu` 移入授权目录下的隔离文件夹）、可恢复原位、可彻底删除（二次确认）；完整操作日志
+- **落地监控**：inotify 监控授权目录，新落地文件实时扫描；守护自愈（崩溃 2s 拉起、指数退避、熔断）
+- **病毒库在线更新**：freshclam（ClamAV 官方源）+ yara-forge 规则集，瞬态 TLS 失败自动重试；支持定时自动更新
+- **日志与威胁记录**：扫描历史、威胁明细、更新记录全量可查
 
-```text
-elastic-defend/
-├── docs/PRD-V1.0.md            # 产品方案（定位/原则/功能/API/视觉规范）
-├── fpk/                          # 原生 FPK 打包源码
-│   ├── manifest                    # appname/版本/入口声明
-│   ├── ICON.PNG / ICON_256.PNG     # 盾牌图标（生成脚本见下）
-│   ├── config/privilege            # run-as: root
-│   ├── config/resource
-│   ├── cmd/                         # main + 生命周期钩子（fnpack 规范）
-│   └── app/
-│       ├── server.py               # 零依赖后端（状态聚合/威胁/扫描/隔离/设置/演示模式）
-│       └── ui/
-│           ├── config               # 飞牛网关入口配置
-│           ├── index.html            # 单页前端（无构建依赖）
-│           └── images/               # 入口图标 64/256
-└── dist/elastic-defend.fpk       # 打包产物
+## 安全模型（零特权承诺）
+
+| 项 | 承诺 |
+|---|---|
+| 进程身份 | 非 root（飞牛 `privilege run-as=package` 包用户），启动期自检，检测到 root 直接拒绝启动 |
+| 网络 | 仅监听 unix socket（飞牛网关代为连入）；引擎更新是唯一的出站 HTTP；不碰防火墙 |
+| 文件系统 | 数据只写 `/vol1/@appdata/elastic-defend/`；写路径白名单校验，`/tmp`、`/etc`、`/opt` 等一律拒绝 |
+| 特权操作 | 无：不 Docker Socket、不 systemctl、不改系统配置 |
+
+## 架构
+
+```
+fpk/
+├── manifest              # fpk 包描述（version/desc/changelog）
+├── cmd/                  # 飞牛应用生命周期钩子（main 启动 server，全部 exit 0 空壳或最小逻辑）
+└── app/
+    ├── server.py         # HTTP over unix socket：API + UI 静态服务 + watcher/scheduler 守护
+    ├── engine.py         # 扫描流水线：枚举→ClamAV→YARA→哈希黑名单→启发式；取消/进度/两阶段计数
+    ├── engine_yara.py    # YARA-X (yr CLI) 封装：--scan-list 批量、规则集更新、yr compile 原子替换
+    ├── clamd.py          # clamd 守护管理：空闲自动回收（省内存）、扫描时拉起、EICAR 自检
+    ├── quarantine.py     # 隔离区：move 进授权目录隔离文件夹、恢复、彻底删除、日志
+    ├── watcher.py        # inotify 落地监控
+    ├── scheduler.py      # 定时扫描/定时更新
+    ├── fnos_api.py       # 飞牛开放 API：授权目录、convertPath、网关 RPC
+    └── guard.py          # 零特权启动期校验（非 root / 数据目录 / 无遗留路径）
+ui-src/                   # Vue 3 + Element Plus 前端源码（构建产物输出到 fpk/app/ui/）
+scripts/                  # deploy.sh（打包+应用中心升级链路）、pack-fpk.py、uishot*.py（playwright 冒烟）
+tests/                    # UI 组件测试
+docs/                     # PRD、设计系统、轻量化方案
 ```
 
-## 构建与安装
+引擎二进制（clamd/yr，约 70MB）与病毒库种子（main/daily.cvd + 预编译 yarc，约 130MB）**不进 git**（GitHub 单文件 100MB 硬限），由 `scripts/deploy.sh` 打包时从本地 `fpk/app/cav/`、`fpk/app/yara/` 组装进 fpk，或首次启动在线拉取。
+
+## 开发
 
 ```bash
-# 本地调试打包（免签名）
-fnpack build --nosign --directory fpk
-mv elastic-defend.fpk dist/
+# 前端（Vue 3 + Element Plus + vite）
+cd ui-src && npm install && npm run build   # 产物落到 fpk/app/ui/
 
-# 飞牛 NAS 安装
-sudo appcenter-cli install-fpk elastic-defend.fpk -v 1
-sudo appcenter-cli start elastic-defend
+# 打包 fpk（含签名，需 fnpack 开发者证书）
+scripts/deploy.sh --release                 # 产出 dist/elastic-defend-<ver>.fpk
+
+# 部署到 NAS（走飞牛应用中心升级链路，ssh 经 ~/.ssh/config 的 ProxyJump）
+scripts/deploy.sh                           # FNOS_TARGET=fnos-testbox 可切目标机
+
+# UI 截图冒烟（playwright，走真实 unix socket API）
+python3 scripts/uishot_v5.py /path/to/app.sock /tmp/shots
+python3 scripts/shot_dark.py /path/to/app.sock /tmp/shots
 ```
 
-## API 一览（server.py）
+沙箱本地跑 server（无 /usr/trim 环境才允许）：
 
-| 路由 | 说明 |
+```bash
+DEFEND_DEV=1 DEFEND_DEV_ROOTS=/tmp/scan-roots TRIM_PKGVAR=/tmp/pkgvar \
+DEFEND_SOCKET=/tmp/app.sock python3 fpk/app/server.py
+```
+
+## 发布物
+
+- fpk 安装包随版本放在懒猫网盘（不在 git 里）；git 只托管源码、脚本、文档
+- 版本号唯一来源：`fpk/manifest` 的 `version`，构建时写入 `fpk/app/VERSION`，server API 与 UI 都从这里读
+
+## 版本里程碑
+
+| 版本 | 内容 |
 |---|---|
-| `GET /api/health` | 健康检查 |
-| `GET /api/status` | 防护状态聚合（7 模块 + Agent + 总体评级） |
-| `GET /api/threats` | 威胁列表（ES alerts 关联） |
-| `GET /api/quarantine` | 隔离区列表 |
-| `POST /api/quarantine/restore` | 找回隔离文件 |
-| `POST /api/quarantine/trust` | 加白（信任规则） |
-| `POST /api/scan/start` / `GET /api/scan/status` | 扫描调度与进度 |
-| `POST /api/setup/test` / `POST /api/setup/save` | ES 连接测试与保存 |
-| `POST /api/demo/toggle` | 演示模式开关 |
+| 1.0–1.1 | Elastic Defend 全栈整合包（已废弃：体积/资源/网络问题） |
+| 3.0 | 轻量化重构：纯 Python 单进程，非 root，unix socket，本地扫描 |
+| 3.1–3.2 | ClamAV + YARA-X 双引擎，独立开关，统一更新 |
+| 3.5–3.6 | Vue 3 + Element Plus 专业 UI，隔离区闭环，落地监控自愈 |
+| 3.7 | 独立扫描页（真实进度+动效）、设置即改即生效、UI 缓存策略修复 |
 
-## 与 elastic-ui 的关系
+## License
 
-参考 [Starfallen9008/elastic-ui](https://github.com/Starfallen9008/elastic-ui)（Windows Wails 客户端）：同一套 Elastic Defend 领域模型（agentstatus / threats / quarantine / trust / scan / independent policy），重铸为飞牛原生 FPK，去掉托盘/自启/更新器等 Windows 专属件，界面改为火绒式中文单页。
-
-## 后续版本
-
-- V1.1 定时扫描计划
-- V1.2 Kibana 深度联动（进程图、事件浏览器外链）
-- V1.3 飞牛通知中心推送（新威胁实时提醒）
-- V2.0 ARM 专项验证 + 多机 Fleet 管理
+源码 MIT。引擎遵循各自上游许可：ClamAV（GPL-3，YARA 规则集来自 yara-forge，GPL-3）、YARA-X（BSD-3，VirusTotal）。
