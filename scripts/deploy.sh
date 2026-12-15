@@ -110,7 +110,7 @@ esac
 build
 TGT="${FNOS_TARGET:-fnos-heiyu}"
 # 飞牛登录凭据：优先环境变量 FNOS_PASSWORD/FNOS_USER，否则按目标机用本地 600 权限凭据文件
-#   fnos-testbox（测试机）→ testbox.passwd，用户名 $USER（与 ssh 账号同）；其他 → admin.passwd + admin.user（生产机管理员实为 admin，不是 admin）
+#   目标别名 → 同名 .passwd/.user 文件（fnos-testbox → testbox.passwd）
 #   （教训：errno 131072 = E_USER_PASSWD_ERROR，两台机器凭据不同，混用必挂）
 FNOS_PW_FILE="$HOME/.config/fnos/admin.passwd"
 FNOS_USER_DEFAULT="admin"

@@ -28,3 +28,8 @@ ui-src/dist/
 # 旧版设计存档只在本地（截图+对齐文档，历史价值低体积大）
 docs/shots-v3/
 docs/*V2*.md
+
+# 本地事故取证/探针脚本（含内网拓扑），不入库
+notes/
+scripts/probe_*.py
+scripts/testnas.py
