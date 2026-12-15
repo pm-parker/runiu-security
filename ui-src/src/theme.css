@@ -28,10 +28,6 @@ body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC",
 /* 侧栏底部：只放版本 + 主题切换（不再展示运行身份/数据目录） */
 .side-foot { padding: 10px 12px 4px; font-size: 12px; color: var(--el-text-color-secondary); line-height: 1.7; }
 .side-ver b { font-variant-numeric: tabular-nums; color: var(--el-text-color-primary); font-weight: 600; }
-.side-dark { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; white-space: nowrap; }
-.side-dark .el-switch { flex: none; height: 20px; }
-.side-dark .el-switch__core { min-width: 34px; height: 18px; }
-.side-dark .el-switch__core .el-switch__action { width: 14px; height: 14px; }
 /* 导航项文字与角标同行：用 flex 行承载，角标不再被 el-menu 的 inline-flex 挤到下一行 */
 .nav-title { display: inline-flex; align-items: center; gap: 8px; height: 100%; vertical-align: middle; }
 .nav-badge { display: inline-flex; align-items: center; }

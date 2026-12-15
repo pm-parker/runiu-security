@@ -3,7 +3,8 @@
 # 用法：scripts/deploy.sh            # 全流程
 #       scripts/deploy.sh --build    # 只打包
 #       scripts/deploy.sh --watch    # 只看初始化日志（不升级）
-# 前提：本机能 fnos-ssh 到 NAS；NAS 上已装过 elastic-defend（首次安装走应用中心手动装 fpk）。
+# 前提：本机能 `ssh <目标别名>` 到 NAS（ProxyJump 等在 ~/.ssh/config 里配置）；NAS 上已装过 elastic-defend（首次安装走应用中心手动装 fpk）。
+#   目标别名默认 fnos-heiyu（生产机）；FNOS_TARGET=fnos-testbox 切测试机。
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FPK="$ROOT/fpk"
@@ -125,7 +126,8 @@ if [ -z "${FNOS_PASSWORD:-}" ] && [ -s "$FNOS_PW_FILE" ]; then
 fi
 export FNOS_USER="${FNOS_USER:-$FNOS_USER_DEFAULT}"
 : "${FNOS_PASSWORD:?需要环境变量 FNOS_PASSWORD（飞牛登录密码），或提供 $FNOS_PW_FILE}"
-PC="ssh -o ConnectTimeout=5 -o BatchMode=yes pod-left -W $(awk -v h="$TGT" '$1=="Host"{c=($2==h)} c&&$1=="HostName"{print $2}' ~/.ssh/config):22"
+PC="ssh -o ConnectTimeout=8 -o BatchMode=yes $(awk -v h="$TGT" '$1=="Host"{c=($2==h)} c&&$1=="ProxyJump"{print $2; exit}' ~/.ssh/config) -W $(awk -v h="$TGT" '$1=="Host"{c=($2==h)} c&&$1=="HostName"{print $2; exit}' ~/.ssh/config):22"
 scp -o BatchMode=yes -o ProxyCommand="$PC" "$OUT" "$TGT:/tmp/$NAME-$VER.fpk"
 scp -o BatchMode=yes -o ProxyCommand="$PC" "$ROOT/scripts/upgrade-fpk.py" "$ROOT/scripts/fnos_rpc.py" "$TGT:~/rpc111/"
-printf '%s' "$FNOS_PASSWORD" | fnos-ssh "cd ~/rpc111 && PYTHONPATH=~/.nasdeps FNOS_HOST=127.0.0.1 FNOS_USER=$FNOS_USER FNOS_PASSWORD=$(cat) python3 upgrade-fpk.py /tmp/$NAME-$VER.fpk 2>&1 | tail -25"
+# 走 ssh config 直连（fnos-ssh 对生产机已失效）；密码经 stdin 传入，不进命令行
+ssh -o BatchMode=yes "$TGT" "cd ~/rpc111 && PYTHONPATH=~/.nasdeps FNOS_HOST=127.0.0.1 FNOS_USER=$FNOS_USER FNOS_PASSWORD=\$(cat) python3 upgrade-fpk.py /tmp/$NAME-$VER.fpk 2>&1 | tail -25" <<< "$FNOS_PASSWORD"

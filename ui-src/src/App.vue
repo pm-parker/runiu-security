@@ -470,10 +470,6 @@ void Box; void RefreshLeft; void CircleCheck
         <div class="spacer"></div>
         <div class="side-foot">
           <div class="side-ver">飞牛安全中心 <b>v{{ status ? status.version : '—' }}</b></div>
-          <div class="side-dark">
-            <span>{{ dark ? '深色模式' : '浅色模式' }}</span>
-            <el-switch :model-value="dark" size="small" @change="dark = !dark" />
-          </div>
         </div>
       </aside>
 
@@ -984,7 +980,7 @@ void Box; void RefreshLeft; void CircleCheck
             <el-card shadow="never" style="margin-bottom:20px">
               <template #header><b>外观</b></template>
               <div class="engine-row">
-                <div class="eng-main"><div class="eng-name">深色模式</div><div class="eng-meta"><span>本地保存，跟随系统无关</span></div></div>
+                <div class="eng-main"><div class="eng-name">深色模式</div><div class="eng-meta"><span>当前：{{ dark ? '深色' : '浅色' }} · 开关即时生效，本地记住选择</span></div></div>
                 <el-switch v-model="dark" />
               </div>
             </el-card>
