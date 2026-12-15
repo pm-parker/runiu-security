@@ -34,6 +34,8 @@ html.embedded main.page{flex:1;display:flex;flex-direction:column}
 html.embedded main.page>*{flex:none}
 html.embedded main.page>.wb-page{flex:1}
 html.embedded .window-foot{min-height:40px}
+/* 嵌入模式：顶栏固定不随页面滚动（粘性置顶，z 高于页面内容与任务条） */
+html.embedded .mast{position:sticky;top:0;z-index:30}
 /* 弹窗：飞牛窗口内是真模态（showModal），遮罩铺满应用窗口 */
 html.embedded .dialog::backdrop{background:rgba(24,32,38,.42)}
 /* 嵌入窗口可视高度有限：弹窗贴顶居中、内部滚动区缩短，避免超出视口 */
