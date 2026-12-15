@@ -31,7 +31,11 @@ DB_DIR = os.environ.get("DEFEND_CAV_DB") or os.path.join(_APPDATA, "db")
 RUN_DIR = os.environ.get("DEFEND_CAV_RUN") or os.path.join(_APPDATA, "run")
 TMP_DIR = os.environ.get("DEFEND_CAV_TMP") or os.path.join(_APPDATA, "tmp")
 SOCK = os.path.join(RUN_DIR, "clamd.sock")
-ENV = dict(os.environ, LD_LIBRARY_PATH=CAV_DIR, CVD_CERTS_DIR=os.path.join(CAV_DIR, "certs"))
+_CERTS_DIR = os.path.join(CAV_DIR, "certs")
+# 包内 certs 目录（ClamAV 1.4 CVD 证书校验）。指向系统二进制（apt 安装）时目录不存在，
+# 此时必须不设 CVD_CERTS_DIR，让 clamd 用发行版自带的信任路径，否则启动即失败。
+_BASE_ENV = dict(os.environ, LD_LIBRARY_PATH=CAV_DIR)
+ENV = dict(_BASE_ENV, CVD_CERTS_DIR=_CERTS_DIR) if os.path.isdir(_CERTS_DIR) else _BASE_ENV
 MIRROR = os.environ.get("DEFEND_CAV_MIRROR", "database.clamav.net")
 
 # INSTREAM 单次发送块大小与超时

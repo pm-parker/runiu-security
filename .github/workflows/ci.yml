@@ -66,7 +66,15 @@ jobs:
           export DEFEND_CAV_DB="/var/lib/clamav"
           mkdir -p /tmp/yx && sudo cp /usr/local/bin/yr /tmp/yx/yr && sudo chmod 755 /tmp/yx/yr
           export DEFEND_YARA_DIR="/tmp/yx"
-          python3 scripts/test_quarantine_api.py
+          python3 scripts/test_quarantine_api.py || {
+            echo "=== E2E 失败诊断 ==="
+            RUN=/tmp/qsrv/data/appdata/cav/run
+            echo "--- clamd.out:"; tail -30 "$RUN/clamd.out" 2>/dev/null || echo 无
+            echo "--- clamd.log:"; tail -10 "$RUN/clamd.log" 2>/dev/null || echo 无
+            echo "--- server.log:"; tail -30 /tmp/qsrv/server.log 2>/dev/null || echo 无
+            echo "--- engine snapshot:"; curl -s --unix-socket /tmp/qsrv/s.sock http://localhost/api/components 2>/dev/null | head -c 800 || true
+            exit 1
+          }
 
   frontend:
     name: 前端构建
