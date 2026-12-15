@@ -17,3 +17,9 @@ test/samples/
 fpk/app/appdata/
 fpk/app/var/
 scripts/__pycache__/
+# 二进制资产走发布通道（fpk/网盘），不进 git（GitHub 100MB 硬限 + 仓库瘦身）
+fpk/app/cav/
+fpk/app/yara/
+fpk/app/ui/assets/
+ui-src/node_modules/
+ui-src/dist/
