@@ -49,6 +49,56 @@ def available():
     return all(os.path.exists(os.path.join(CAV_DIR, b)) for b in ("clamd", "clamscan", "freshclam"))
 
 
+def latest_daily(timeout=6):
+    """查上游最新 daily 序号（只查不下载）。freshclam 同款：DNS TXT current.cvd.clamav.net，
+    响应形如 "1.4.7:63:28212:..." 第 3 段即最新 daily。失败抛异常，由调用方容错。"""
+    # 纯 socket 实现 TXT 查询，避免引入 dnspython 依赖
+    q = b"\x00"  # 无问题
+    tid = os.urandom(2)
+    name = b"".join(bytes([len(l)]) + l.encode() for l in "current.cvd.clamav.net".split(".")) + b"\x00"
+    query = tid + b"\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00" + name + b"\x00\x10\x00\x01"
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(timeout)
+    try:
+        s.sendto(query, ("223.5.5.5", 53))
+        data, _ = s.recvfrom(512)
+    finally:
+        s.close()
+    # 解析 TXT RDATA：跳过 header+question，找 type=16 的 answer
+    i = 12
+    while data[i]:  # skip question name
+        if data[i] & 0xC0:
+            i += 2
+            break
+        i += data[i] + 1
+    else:
+        i += 1
+    # question tail (type+class) + answer name+type+class+ttl
+    i += 4
+    while True:
+        if data[i] & 0xC0:
+            i += 2
+        else:
+            i += data[i] + 1
+            continue
+        break
+    rtype = int.from_bytes(data[i:i + 2], "big")
+    i += 10  # type(2)+class(2)+ttl(4)，到 RDLENGTH
+    if rtype != 16:
+        raise RuntimeError("unexpected record type %d" % rtype)
+    rdlen = int.from_bytes(data[i:i + 2], "big")
+    i += 2
+    raw = data[i:i + rdlen]
+    # TXT RDATA：首字节是字符串长度，其后是文本
+    slen = raw[0]
+    txt = raw[1:1 + slen].decode(errors="replace")
+    parts = txt.split(":")
+    if len(parts) < 3 or not parts[2].isdigit():
+        raise RuntimeError("bad TXT payload: %r" % txt[:80])
+    return int(parts[2])
+
+
+
 def db_ready():
     """签名库是否已就位（至少 main + daily）。"""
     try:

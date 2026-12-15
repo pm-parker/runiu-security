@@ -1,7 +1,7 @@
 <script setup>
 /* 3 · 定时计划：列表 + 新建/编辑弹窗（草稿、校验失败留在表单）+ 启停/立即运行/删除 */
 import { watch, ref, reactive, computed, onMounted } from 'vue'
-import { store, hasEngine, icon, fmt, fmtNext, MODE_LABEL, DOW, toast, confirm, onPoll } from '../core.js'
+import { store, hasEngine, icon, fmt, fmtNext, MODE_LABEL, DOW, toast, confirm, onPoll, esc } from '../core.js'
 import { get, post, patch, del } from '../api.js'
 import Ic from '../components/Ic.vue'
 import Badge from '../components/Badge.vue'
@@ -81,7 +81,7 @@ async function runNow(p) {
 function remove(p) {
   confirm({
     title: '移除扫描计划？', confirmLabel: '确认移除', danger: true,
-    body: `将移除 <strong>${p.name.replace(/[&<>]/g, '')}</strong>，已有记录不受影响。`,
+    body: `将移除 <strong>${esc(p.name)}</strong>，已有记录不受影响。`,
     onConfirm: async () => { const r = await del('/schedules/' + encodeURIComponent(p.id)); if (!r.ok) toast(r.error.message); toast('扫描计划已移除'); await load() },
   })
 }

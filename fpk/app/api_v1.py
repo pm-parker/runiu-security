@@ -602,10 +602,17 @@ def _qpath_by_id(srv, uid, qid):
     err("QUARANTINE_NOT_FOUND", "隔离项不存在", 404, quarantineId=qid)
 
 
-def quarantine_action(srv, uid, qid, action):
+def quarantine_action(srv, uid, qid, action, body=None):
     if action not in ("restore", "delete"):
         err("VALIDATION", "action 必须是 restore | delete", 422, action=action)
     qpath, it = _qpath_by_id(srv, uid, qid)
+    # 彻底删除的二次确认：confirmName 必须与隔离文件原名一致（契约：服务端强制校验）
+    if action == "delete":
+        want = it.get("fileName") or os.path.basename(str(it.get("orig") or ""))
+        got = (body or {}).get("confirmName") or ""
+        if got != want:
+            err("CONFIRM_NAME_MISMATCH", "confirmName 与文件名不一致，拒绝删除", 422,
+                confirmName=got, expected=want, quarantineId=qid)
     roots = srv._quarantine_roots(uid)
     if action == "restore":
         try:
@@ -702,8 +709,8 @@ def put_schedule(srv, uid, body, jid=None):
         err("VALIDATION", "mode 非法", 422, mode=mode)
     if freq not in ("daily", "weekly"):
         err("VALIDATION", "frequency 必须是 daily | weekly", 422, frequency=freq)
-    if not (isinstance(tm, str) and len(tm) == 5 and tm[2] == ":" and tm[:2].isdigit() and tm[3:].isdigit()):
-        err("VALIDATION", "time 必须是 HH:MM", 422, time=tm)
+    if not (isinstance(tm, str) and len(tm) == 5 and tm[2] == ":" and tm[:2].isdigit() and tm[3:].isdigit()) or not (0 <= int(tm[:2]) <= 23 and 0 <= int(tm[3:]) <= 59):
+        err("VALIDATION", "time 必须是合法的 HH:MM（00:00–23:59）", 422, time=tm)
     weekday = body.get("weekday")
     if freq == "weekly":
         if weekday is None or not (0 <= _as_int(weekday, -1) <= 6):
@@ -839,20 +846,32 @@ _defs_last_check = {"ts": 0.0, "version": "", "status": ""}
 
 
 def check_definitions(srv):
-    """契约：同步返回 DefinitionCheck（available / upToDate）。这里只查不装；实装走 /install。"""
-    res = srv.update_all(source="manual")      # 异步启动统一更新（两引擎）
-    st = srv.update_all_status()
-    # 等待至多 25s 拿结果（契约是同步 200；超时就报 available 让前端再轮询 logs）
-    t0 = time.time()
-    while time.time() - t0 < 25 and srv.update_all_status().get("running"):
-        time.sleep(0.5)
-    st = srv.update_all_status()
-    changed = sum(1 for v in (st.get("engines") or {}).values() if v.get("status") == "updated")
-    _defs_last_check.update(ts=time.time(), status="available" if changed else "upToDate",
-                            version=str((srv.clamd.db_version() or {}).get("daily") or _defs_last_check["version"]))
+    """契约：同步返回 DefinitionCheck（available / upToDate）。只查不装：向上游查询最新版本号，不触发下载。
+    实现：ClamAV 用 DNS TXT current.cvd.clamav.net（freshclam 同款判定，零下载）；
+    YARA 用 GitHub releases latest（轻量 API 查询）。均不落库。"""
+    av = srv.clamd.db_version() or {}
+    ya = srv.engine_yara.db_version() or {}
+    cur_daily = str(av.get("daily") or "")
+    cur_yara = str(ya.get("version") or "")
+
+    try:
+        avail_daily = srv.clamd.latest_daily()
+    except Exception:
+        avail_daily = None
+    try:
+        ya_chk = srv.engine_yara.check_latest(timeout=15)
+        avail_yara = ya_chk.get("latest")
+    except Exception:
+        avail_yara = None
+
+    av_new = bool(avail_daily and cur_daily and str(avail_daily) != cur_daily)
+    ya_new = bool(avail_yara and cur_yara and str(avail_yara) != cur_yara)
+    _defs_last_check.update(ts=time.time(),
+                            status="available" if (av_new or ya_new) else "upToDate",
+                            version=cur_daily)
     return {
-        "currentVersion": str((srv.clamd.db_version() or {}).get("daily") or ""),
-        "availableVersion": str((srv.clamd.db_version() or {}).get("daily") or ""),
+        "currentVersion": cur_daily or cur_yara,
+        "availableVersion": str(avail_daily or avail_yara or cur_daily or cur_yara),
         "status": _defs_last_check["status"],
         "checkedAt": rfc3339(time.time()),
     }

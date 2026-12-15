@@ -29,7 +29,7 @@ function dispose(q, restore) {
       </dl>
       <div class="ops-note adm-warn"><span>${restore ? '仅当已确认误报时恢复。文件将重新暴露于原路径，不再受隔离保护。' : '删除后不可恢复。威胁记录仍会保留。'}</span></div>`,
     onConfirm: async () => {
-      const r = await post(`/quarantine/${encodeURIComponent(q.id)}/actions`, { action: restore ? 'restore' : 'delete' })
+      const r = await post(`/quarantine/${encodeURIComponent(q.id)}/actions`, { action: restore ? 'restore' : 'delete', ...(restore ? {} : { confirmName: q.fileName }) })
       if (!r.ok) { toast(r.error.hint ? `${r.error.message}（${r.error.hint}）` : r.error.message); await load(); return }
       toast(restore ? '文件已恢复，威胁记录已更新' : '文件已永久删除，威胁记录已更新')
       await load()

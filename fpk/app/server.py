@@ -1247,7 +1247,7 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET" and not r1:
                 return A.quarantine_list(srv, uid, q)
             if method == "POST" and r2 == "actions":
-                return A.quarantine_action(srv, uid, r1, body.get("action") or "")
+                return A.quarantine_action(srv, uid, r1, body.get("action") or "", body)
         if r0 == "settings":
             if method == "GET":
                 return A.get_settings(srv, uid)

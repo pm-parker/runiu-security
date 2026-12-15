@@ -1,7 +1,7 @@
 <script setup>
 /* 4 · 目录防护：全局开关 + 受保护目录表（生效状态按：全局关 → 目录停用 → 无引擎 → 防护中）+ 添加/移除 */
 import { ref, reactive, computed, watch, onMounted } from 'vue'
-import { store, enginesEnabled, icon, toast, confirm, onPoll } from '../core.js'
+import { store, enginesEnabled, icon, toast, confirm, onPoll, esc } from '../core.js'
 import { get, post, patch, del } from '../api.js'
 import Ic from '../components/Ic.vue'
 import Badge from '../components/Badge.vue'
@@ -44,7 +44,7 @@ async function toggleWatch(w, v) {
 function remove(w) {
   confirm({
     title: '移除防护目录？', confirmLabel: '确认移除', danger: true,
-    body: `将移除 <strong class="mono">${(w.displayPath || '').replace(/[&<>]/g, '')}</strong>，已有记录不受影响。`,
+    body: `将移除 <strong class="mono">${esc(w.displayPath || '')}</strong>，已有记录不受影响。`,
     onConfirm: async () => { const r = await del('/watches/' + encodeURIComponent(w.id)); if (!r.ok) toast(r.error.message); toast('防护目录已移除'); await load() },
   })
 }

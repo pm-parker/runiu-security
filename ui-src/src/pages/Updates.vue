@@ -1,7 +1,7 @@
 <script setup>
 /* 8 · 病毒库：当前版本 + 检查更新（等待回执）+ 安装（任务进度）+ 更新日志 */
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
-import { fmt, onPoll, toast, modal } from '../core.js'
+import { fmt, onPoll, toast, modal, esc } from '../core.js'
 import { get, post } from '../api.js'
 import Ic from '../components/Ic.vue'
 import Badge from '../components/Badge.vue'
@@ -56,7 +56,7 @@ async function follow(id) {
 }
 const available = computed(() => check.value?.status === 'available')
 function showLog(l) {
-  modal({ title: `版本 ${l.version}`, eyebrow: '更新日志', body: `<p class="muted">安装时间 ${fmt(l.installedAt)}</p><ul class="adm-notes">${(l.notes || []).map((n) => `<li>${String(n).replace(/[<>]/g, '')}</li>`).join('')}</ul>` })
+  modal({ title: `版本 ${l.version}`, eyebrow: '更新日志', body: `<p class="muted">安装时间 ${fmt(l.installedAt)}</p><ul class="adm-notes">${(l.notes || []).map((n) => `<li>${esc(String(n))}</li>`).join('')}</ul>` })
 }
 </script>
 
