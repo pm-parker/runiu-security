@@ -1,6 +1,6 @@
 <script setup>
 /* 2 · 扫描中心：三种方式入口 + 当前任务（实时进度）+ 扫描历史 */
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { watch, ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { store, hasEngine, icon, fmt, num, MODE_LABEL, SCAN_STATE_LABEL, scanTerminal, refreshActive, onPoll, ensurePoll, toast, confirm } from '../core.js'
 import { get, post } from '../api.js'
 import Ic from '../components/Ic.vue'
@@ -73,6 +73,15 @@ onMounted(loadHistory)
 onBeforeUnmount(unsub)
 const pct = computed(() => Math.max(0, Math.min(100, Math.round(+active.value?.progressPercent || 0))))
 const scopeLabel = (s) => s.mode === 'custom' ? (s.resolvedDisplayPaths?.[0] || '指定目录') : MODE_LABEL[s.mode]
+
+/* 真 modal 同步：state 开合 → showModal()/close()（open 属性会挤占文档流） */
+const scanPickerDlg = ref(null)
+watch(() => picker.open, (v) => {
+  const el = scanPickerDlg.value
+  if (!el) return
+  if (v && !el.open) el.showModal()
+  if (!v && el.open) el.close()
+})
 </script>
 
 <template>
@@ -126,7 +135,7 @@ const scopeLabel = (s) => s.mode === 'custom' ? (s.resolvedDisplayPaths?.[0] || 
     </section>
 
     <!-- 目录选择器 -->
-    <dialog class="dialog" :open="picker.open" @cancel.prevent="picker.open = false" @click.self="picker.open = false">
+    <dialog class="dialog" ref="scanPickerDlg" @cancel.prevent="picker.open = false" @click.self="picker.open = false">
       <div class="dialog-head"><div><h2>选择扫描目录</h2></div><button class="icon-btn" type="button" aria-label="关闭弹窗" @click="picker.open = false"><Ic k="x" /></button></div>
       <div class="dialog-body">
         <p class="picker-intro">选择飞牛已授权给本应用的一个目录。</p>

@@ -1,6 +1,6 @@
 <script setup>
 /* 3 · 定时计划：列表 + 新建/编辑弹窗（草稿、校验失败留在表单）+ 启停/立即运行/删除 */
-import { ref, reactive, computed, onMounted } from 'vue'
+import { watch, ref, reactive, computed, onMounted } from 'vue'
 import { store, hasEngine, icon, fmt, fmtNext, MODE_LABEL, DOW, toast, confirm, onPoll } from '../core.js'
 import { get, post, patch, del } from '../api.js'
 import Ic from '../components/Ic.vue'
@@ -86,6 +86,24 @@ function remove(p) {
   })
 }
 const scope = (p) => p.mode === 'custom' ? (p.displayPath || '指定目录') : (p.mode === 'full' ? '授权数据卷' : '授权目录 · 可执行文件')
+
+/* 真 modal 同步：state 开合 → showModal()/close()（open 属性会挤占文档流） */
+const plansFormDlg = ref(null)
+watch(() => form.open, (v) => {
+  const el = plansFormDlg.value
+  if (!el) return
+  if (v && !el.open) el.showModal()
+  if (!v && el.open) el.close()
+})
+
+/* 真 modal 同步：state 开合 → showModal()/close()（open 属性会挤占文档流） */
+const plansPickerDlg = ref(null)
+watch(() => picker.open, (v) => {
+  const el = plansPickerDlg.value
+  if (!el) return
+  if (v && !el.open) el.showModal()
+  if (!v && el.open) el.close()
+})
 </script>
 
 <template>
@@ -114,7 +132,7 @@ const scope = (p) => p.mode === 'custom' ? (p.displayPath || '指定目录') : (
     <div class="ops-note"><Ic k="info" :n="16" /><span>计划由 NAS 按设备时区调度。已有任务或没有启用引擎时，本次跳过并记录原因。「立即运行」不改变排期。</span></div>
 
     <!-- 新建 / 编辑 -->
-    <dialog class="dialog" :open="form.open" @cancel.prevent="form.open = false">
+    <dialog class="dialog" ref="plansFormDlg" @cancel.prevent="form.open = false">
       <div class="dialog-head"><div><h2>{{ form.id ? '编辑计划' : '新增计划' }}</h2></div><button class="icon-btn" type="button" aria-label="关闭弹窗" @click="form.open = false"><Ic k="x" /></button></div>
       <form id="ops-plan" class="ops-form dialog-body" @submit.prevent="save">
         <label class="field ops-field"><span>计划名称</span><input v-model="form.name" maxlength="50" required placeholder="例如：共享目录夜间检查"></label>
@@ -132,7 +150,7 @@ const scope = (p) => p.mode === 'custom' ? (p.displayPath || '指定目录') : (
     </dialog>
 
     <!-- 嵌套目录选择 -->
-    <dialog class="dialog" :open="picker.open" @cancel.prevent="picker.open = false">
+    <dialog class="dialog" ref="plansPickerDlg" @cancel.prevent="picker.open = false">
       <div class="dialog-head"><div><h2>选择计划目录</h2></div><button class="icon-btn" type="button" aria-label="关闭弹窗" @click="picker.open = false"><Ic k="x" /></button></div>
       <div class="dialog-body">
         <p class="picker-intro">选择飞牛已授权给本应用的一个目录；取消不会改变表单。</p>

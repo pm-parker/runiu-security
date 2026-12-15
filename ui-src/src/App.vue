@@ -42,6 +42,24 @@ const nodeInfo = computed(() => {
 /* 任务条操作：暂停/继续/停止（等待同一任务 ID 的回执） */
 const ctlBusy = ref('')
 const nodeOpen = ref(false)
+const nodeDlg = ref(null)
+const mainDlg = ref(null)
+
+/* 真 modal：showModal() 进浏览器顶层（fixed 居中 + 自带遮罩），非模态 open 会挤占文档流 */
+function syncNodeDlg(v) {
+  const el = nodeDlg.value
+  if (!el) return
+  if (v && !el.open) el.showModal()
+  if (!v && el.open) el.close()
+}
+function syncMainDlg(v) {
+  const el = mainDlg.value
+  if (!el) return
+  if (v && !el.open) el.showModal()
+  if (!v && el.open) el.close()
+}
+watch(nodeOpen, syncNodeDlg)
+watch(() => dlg.open, syncMainDlg)
 async function scanControl(op) {
   const a = active.value
   if (!a) return
@@ -167,7 +185,7 @@ onBeforeUnmount(() => { if (visibleHandler) document.removeEventListener('visibi
   </div>
 
   <!-- 节点信息 -->
-  <dialog class="dialog" :open="nodeOpen" @close="hideNode" @cancel.prevent="hideNode" @click.self="hideNode">
+  <dialog class="dialog" ref="nodeDlg" @close="hideNode" @cancel.prevent="hideNode" @click.self="hideNode">
     <div class="dialog-head"><div><h2 id="dialog-title">当前节点</h2></div><button class="icon-btn" type="button" aria-label="关闭弹窗" @click="hideNode" v-html="icon('x')"></button></div>
     <div class="dialog-body">
       <div class="node-summary"><span v-html="icon('server', 28)"></span><div><strong>本机 NAS</strong><p>飞牛 fnOS · 由飞牛应用网关接入</p></div></div>
@@ -182,7 +200,7 @@ onBeforeUnmount(() => { if (visibleHandler) document.removeEventListener('visibi
   </dialog>
 
   <!-- 通用对话框（确认 / 模态） -->
-  <dialog class="dialog" :open="dlg.open" @cancel.prevent="closeModal" @click.self="closeModal">
+  <dialog class="dialog" ref="mainDlg" @cancel.prevent="closeModal" @click.self="closeModal">
     <div class="dialog-head"><div><div class="eyebrow head-code"><i></i>{{ dlg.eyebrow }}</div><h2>{{ dlg.title }}</h2></div><button class="icon-btn" type="button" aria-label="关闭弹窗" @click="closeModal" v-html="icon('x')"></button></div>
     <div class="dialog-body" v-html="dlg.body"></div>
     <div class="dialog-footer" v-if="dlg._onConfirm">

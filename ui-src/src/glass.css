@@ -38,8 +38,8 @@ html.embedded .window-foot{min-height:40px}
 html.embedded .mast{position:sticky;top:0;z-index:30}
 /* 弹窗：飞牛窗口内是真模态（showModal），遮罩铺满应用窗口 */
 html.embedded .dialog::backdrop{background:rgba(24,32,38,.42)}
-/* 嵌入窗口可视高度有限：弹窗贴顶居中、内部滚动区缩短，避免超出视口 */
-html.embedded .dialog{max-height:min(86svh,calc(100vh - 96px));margin-top:6vh}
+/* 嵌入窗口可视高度有限：弹窗限制高度、内部滚动区缩短，避免超出视口；默认垂直居中 */
+html.embedded .dialog{max-height:min(86svh,calc(100vh - 96px));margin:auto}
 html.embedded .path-list{max-height:32vh}
 html.embedded #event-rows{max-height:36vh}
 html.embedded .toasts{bottom:52px}

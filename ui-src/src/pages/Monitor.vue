@@ -66,6 +66,15 @@ async function addDir() {
   toast('已添加防护目录')
   await load()
 }
+
+/* 真 modal 同步：state 开合 → showModal()/close()（open 属性会挤占文档流） */
+const monitorPickerDlg = ref(null)
+watch(() => picker.open, (v) => {
+  const el = monitorPickerDlg.value
+  if (!el) return
+  if (v && !el.open) el.showModal()
+  if (!v && el.open) el.close()
+})
 </script>
 
 <template>
@@ -94,7 +103,7 @@ async function addDir() {
     </section>
     <div class="ops-note"><Ic k="info" :n="16" /><span>目录授权由飞牛管理：要新增监控目录，请先在飞牛应用设置中授权，再在这里添加。卷卸载或权限不足会显示为「目录不可用」。</span></div>
 
-    <dialog class="dialog" :open="picker.open" @cancel.prevent="picker.open = false">
+    <dialog class="dialog" ref="monitorPickerDlg" @cancel.prevent="picker.open = false">
       <div class="dialog-head"><div><h2>添加受保护目录</h2></div><button class="icon-btn" type="button" aria-label="关闭弹窗" @click="picker.open = false"><Ic k="x" /></button></div>
       <div class="dialog-body">
         <p class="picker-intro">选择飞牛已授权给本应用的一个目录。</p>
