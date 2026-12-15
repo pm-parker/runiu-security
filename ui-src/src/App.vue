@@ -3,10 +3,11 @@ import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { ElMessage, ElMessageBox, ElMessageBox as MB } from 'element-plus'
 import {
   Odometer, Lock, Coin, Clock, Document, Setting, Moon, Sunny,
-  Search, FolderOpened, Files, Timer, VideoPlay, VideoPause, RefreshRight, Delete,
+  Search, FolderOpened, Files, Timer, VideoPlay, VideoPause, RefreshRight, Delete, Download, Loading, SuccessFilled, CircleCloseFilled, RemoveFilled, MoreFilled,
+  Box, RefreshLeft, CircleCheck,
 } from '@element-plus/icons-vue'
 import {
-  get, post, del, fail, fmtTs, fmtAgo, fmtDur, MODE_LABEL, DOW, ENGINE_META, cronLabel, dedupeFindings,
+  get, post, del, fail, api, fmtTs, fmtAgo, fmtDur, fmtSize, MODE_LABEL, DOW, ENGINE_META, cronLabel, dedupeFindings,
 } from './api.js'
 
 /* ================= 全局状态 ================= */
@@ -16,8 +17,7 @@ const scan = ref(null)          // /api/scan/status
 const engines = ref(null)       // /api/engines
 const scheduleJobs = ref([])
 const lastScan = ref(null)      // 上次扫描 history 项
-const findings = ref([])        // 威胁列表（去重后）
-const updating = ref({ clamav: false, yara: false })
+const findings = ref([])        // 威胁列表(去重后)
 let pollTimer = null, bgTimer = null
 
 const dark = ref(localStorage.getItem('theme') === 'dark')
@@ -27,6 +27,7 @@ const navs = [
   { id: 'home', label: '安全概览', icon: Odometer },
   { id: 'protect', label: '防护设置', icon: Lock },
   { id: 'virus', label: '威胁', icon: Warning },
+  { id: 'quarantine', label: '隔离区', icon: Box },
   { id: 'db', label: '病毒库', icon: Coin },
   { id: 'schedule', label: '定时扫描', icon: Clock },
   { id: 'logs', label: '日志', icon: Document },
@@ -39,7 +40,9 @@ const settings = computed(() => (status.value && status.value.settings) || {})
 const avOn = computed(() => settings.value.engine_av !== false)
 const yaraOn = computed(() => settings.value.engine_yara !== false)
 const enginesOn = computed(() => (avOn.value ? 1 : 0) + (yaraOn.value ? 1 : 0))
-const findingsTotal = computed(() => (scan.value && scan.value.findings_total) || findings.value.length)
+// 首页「发现威胁」卡片与侧栏角标只数未隔离且仍存在的威胁（已处置的不继续打扰）
+const untreatedCount = computed(() => findings.value.filter((f) => !f.quarantined && f.exists !== false).length)
+const findingsTotal = computed(() => (scan.value && scan.value.findings_total) || untreatedCount.value)
 const watchOn = computed(() => !!(status.value && status.value.watch && status.value.watch.running))
 
 const hero = computed(() => {
@@ -51,7 +54,7 @@ const hero = computed(() => {
     }
   }
   if (enginesOn.value === 0) return { cls: 'bad', icon: WarningFilled, title: '未受保护', desc: 'ClamAV 与 YARA-X 引擎均已关闭，请到「防护设置」开启' }
-  if (findingsTotal.value > 0) return { cls: 'bad', icon: WarningFilled, title: '发现威胁', desc: `有 ${findingsTotal.value} 个威胁待处理，请到「威胁」页查看` }
+  if (untreatedCount.value > 0) return { cls: 'bad', icon: WarningFilled, title: '发现威胁', desc: `有 ${untreatedCount.value} 个威胁待处理，请到「威胁」页查看` }
   return {
     cls: 'good', icon: CircleCheckFilled, title: '你的 NAS 受到保护',
     desc: watchOn.value ? '实时防护运行中，落地文件自动扫描' : '实时防护未运行 · 可手动发起扫描',
@@ -79,12 +82,65 @@ async function loadLastScan() {
 }
 async function loadEngines() { engines.value = await get('/api/engines') }
 async function loadFindings() {
-  const [hist, s] = await Promise.all([get('/api/history?limit=300'), get('/api/scan/status')])
+  // 后端 /api/findings 已合并内存+history 并标记 quarantined/exists；失败时回退到 history 解析
+  const [f, s] = await Promise.all([get('/api/findings'), get('/api/scan/status')])
+  if (s) scan.value = s
+  if (f && Array.isArray(f.items)) {
+    findings.value = dedupeFindings(f.items)
+    return
+  }
+  const hist = await get('/api/history?limit=300')
   if (!hist) return
   const raw = (hist.items || []).filter((x) => x.kind === 'finding' || x.kind === 'threat')
     .map((x) => Object.assign({ ts: x.ts }, x.finding || x))
   findings.value = dedupeFindings(raw)
-  if (s) scan.value = s
+}
+
+// ---------- 隔离区 ----------
+const quarantine = ref({ items: [], count: 0, total_size: 0, roots: [], any_writable: false, log: [], dirname: '飞牛安全中心-隔离区' })
+const qBusy = ref('')
+async function loadQuarantine() {
+  const r = await get('/api/quarantine')
+  if (r && r.ok) quarantine.value = Object.assign(quarantine.value, r)
+}
+function permHint(code, hint) {
+  // m04103：强制授权目录 + 引导用户去飞牛「应用设置」给读写权限
+  const step = code === 'no_authorized_root'
+    ? '飞牛应用中心 → 飞牛安全中心 → 「设置」→ 「应用访问权限」→ 添加要保护的目录（如 /vol1/1000）→ 权限选「读写」'
+    : '飞牛应用中心 → 飞牛安全中心 → 「设置」→ 「应用访问权限」→ 把该目录权限改为「读写」'
+  MB.alert(hint || ('隔离区必须放在飞牛授权目录下，当前目录不可写。\n\n' + step), '需要目录读写权限', { confirmButtonText: '我知道了', type: 'warning' })
+}
+async function quarantineOne(row) {
+  await MB.confirm('隔离此文件', `将把文件改名加 .runiu 后缀后移入授权目录下的隔离区，可随时恢复。\n${row.path}`, { type: 'warning', confirmButtonText: '隔离', cancelButtonText: '取消' })
+  qBusy.value = row.path
+  const r = await post('/api/quarantine', { path: row.path, sha256: row.sha256 })
+  qBusy.value = ''
+  if (r && r.ok) {
+    ElMessage.success('已隔离：' + row.name)
+    loadFindings(); loadQuarantine(); loadStatus()
+  } else if (r && (r.code === 'need_write_permission' || r.code === 'no_authorized_root')) permHint(r.code, r.hint)
+  else ElMessage.error('隔离失败：' + fail(r))
+}
+async function restoreOne(it) {
+  await MB.confirm('恢复此文件', `将去掉 .runiu 后缀并移回原位置：\n${it.orig}`, { type: 'info', confirmButtonText: '恢复', cancelButtonText: '取消' })
+  const r = await post('/api/quarantine/restore', { path: it.qpath })
+  if (r && r.ok) { ElMessage.success('已恢复到原位置'); loadQuarantine(); loadFindings() }
+  else if (r && r.code === 'need_write_permission') permHint(r.code)
+  else ElMessage.error('恢复失败：' + fail(r))
+}
+async function deleteOne(it) {
+  // m04103：彻底删除需二次确认，要求手敲文件名确认
+  let inp = ''
+  try {
+    ;({ value: inp } = await MB.prompt(`彻底删除后不可恢复。请输入文件名「${it.name}」以确认：`, '二次确认 · 彻底删除', {
+      type: 'warning', confirmButtonText: '彻底删除', cancelButtonText: '取消',
+      inputValidator: (v) => v === it.name || '文件名不匹配',
+    }))
+  } catch { return }
+  if (inp !== it.name) return
+  const r = await del('/api/quarantine?path=' + encodeURIComponent(it.qpath) + '&confirm=1')
+  if (r && r.ok) { ElMessage.success('已彻底删除'); loadQuarantine(); loadFindings() }
+  else ElMessage.error('删除失败：' + fail(r))
 }
 async function loadSchedule() {
   const r = await get('/api/schedule')
@@ -95,6 +151,7 @@ async function loadPage(p) {
   if (p === 'home') { loadStatus(); loadLastScan() }
   else if (p === 'protect') { loadStatus(); loadEngines() }
   else if (p === 'virus') loadFindings()
+  else if (p === 'quarantine') loadQuarantine()
   else if (p === 'db') loadDbPage()
   else if (p === 'schedule') loadSchedule()
   else if (p === 'logs') loadLogs()
@@ -171,14 +228,40 @@ async function toggleWatch() {
   await setSetting('watch_enabled', target, target ? '落地监控已开启' : '落地监控已关闭')
   loadEngines()
 }
-async function updateEngine(id) {
-  const m = ENGINE_META[id]
-  updating.value[id] = true
-  const r = await post(m.updatePath)
-  updating.value[id] = false
-  if (r && r.ok) ElMessage.success(`${m.title} 已更新`); else ElMessage.error(`${m.title} 更新失败：` + fail(r))
-  loadEngines()
+// 统一入口 checkUpdates()：两套库一起检查更新，进度在对话框里逐引擎展示（原 updateEngine(id) 已合并）
+const upd = ref({ open: false, running: false, stage: '', engines: {}, summary: '', finished: null })
+let updTimer = null
+async function pollUpdate() {
+  const st = await api('/api/update/status')
+  if (!st) return
+  upd.value.engines = st.engines || {}
+  upd.value.stage = st.stage
+  upd.value.running = !!st.running
+  if (!st.running && st.finished) {
+    upd.value.summary = st.summary || ''
+    clearInterval(updTimer); updTimer = null
+    loadEngines(); loadDbPage()
+    // 不再弹 toast：对话框里的 el-alert 已经把结果说清楚，双重提示冗余
+  }
 }
+async function checkUpdates() {
+  if (upd.value.running) return
+  upd.value = { open: true, running: true, stage: 'prepare', engines: {}, summary: '', finished: null }
+  const r = await post('/api/update/all')
+  if (!r || !r.ok) {
+    upd.value.open = false
+    ElMessage.error((r && r.message) || '无法开始检查更新')
+    if (r && r.update && r.update.running) { upd.value = { ...upd.value, open: true, running: true } }
+    return
+  }
+  await pollUpdate()
+  clearInterval(updTimer)
+  updTimer = setInterval(pollUpdate, 1500)
+}
+const UPD_ICON = { running: Loading, updated: CircleCheckFilled, latest: SuccessFilled, failed: CircleCloseFilled, skipped: RemoveFilled }
+// 图标对象（不是字符串）：模板里 <component :is> 直接用组件引用，避免动态字符串解析不到
+
+const UPD_COLOR = { running: 'var(--el-color-primary)', updated: 'var(--el-color-success)', latest: 'var(--el-color-info)', failed: 'var(--el-color-danger)', skipped: 'var(--el-text-color-placeholder)' }
 function engineMeta(id) {
   const m = ENGINE_META[id]
   const e = (engines.value && engines.value[id]) || {}
@@ -319,6 +402,8 @@ onBeforeUnmount(() => { if (pollTimer) clearInterval(pollTimer); if (bgTimer) cl
 
 import { WarningFilled, CircleCheckFilled, Warning } from '@element-plus/icons-vue'
 void Clock; void Search; void Files; void Timer; void VideoPlay; void RefreshRight; void Delete; void Document; void Setting; void Moon; void Sunny; void Odometer; void Coin; void FolderOpened; void VideoPause; void Warning
+void Download; void Loading; void SuccessFilled; void CircleCloseFilled; void RemoveFilled; void MoreFilled
+void Box; void RefreshLeft; void CircleCheck
 </script>
 
 <template>
@@ -343,7 +428,7 @@ void Clock; void Search; void Files; void Timer; void VideoPlay; void RefreshRig
           <el-menu-item v-for="n in navs" :key="n.id" :index="n.id">
             <el-icon><component :is="n.icon" /></el-icon>
             <span>{{ n.label }}</span>
-            <el-badge v-if="n.id === 'virus' && findingsTotal" :value="findingsTotal" :max="99" style="margin-left:auto" />
+            <el-badge v-if="n.id === 'virus' && untreatedCount" :value="untreatedCount" :max="99" style="margin-left:auto" />
           </el-menu-item>
         </el-menu>
         <div class="spacer"></div>
@@ -455,7 +540,7 @@ void Clock; void Search; void Files; void Timer; void VideoPlay; void RefreshRig
                     <span v-for="pair in engineMeta(id).rows" :key="pair[0]">{{ pair[0] }} <b>{{ pair[1] }}</b></span>
                   </div>
                 </div>
-                <el-button size="small" :icon="RefreshRight" :loading="updating[id]" :disabled="!engineMeta(id).on" @click="updateEngine(id)">更新</el-button>
+                <el-tag size="small" effect="plain" :type="engineMeta(id).on ? 'success' : 'info'">{{ engineMeta(id).on ? '已启用' : '已关闭' }}</el-tag>
                 <el-switch :model-value="engineMeta(id).on" @change="toggleEngine(id)" />
               </div>
             </el-card>
@@ -476,19 +561,87 @@ void Clock; void Search; void Files; void Timer; void VideoPlay; void RefreshRig
               </template>
               <el-empty v-if="!findings.length" description="没有发现威胁" :image-size="90" />
               <el-table v-else :data="findings" size="default">
+                <el-table-column label="状态" width="92">
+                  <template #default="{ row }">
+                    <el-tag v-if="row.quarantined" type="info" size="small" effect="plain">已隔离</el-tag>
+                    <el-tag v-else-if="row.exists === false" type="info" size="small" effect="plain">已不存在</el-tag>
+                    <el-tag v-else type="danger" size="small" effect="dark">未处理</el-tag>
+                  </template>
+                </el-table-column>
                 <el-table-column label="文件" min-width="300">
                   <template #default="{ row }"><span class="path-cell">{{ row.path }}</span></template>
                 </el-table-column>
-                <el-table-column prop="engine" label="引擎" width="150" />
+                <el-table-column prop="engine" label="引擎" width="130" />
                 <el-table-column label="威胁名" width="200">
                   <template #default="{ row }"><el-tag type="danger" size="small">{{ row.signature || row.name }}</el-tag></template>
-                </el-table-column>
-                <el-table-column label="文件名" width="160">
-                  <template #default="{ row }"><span style="color:var(--el-text-color-secondary)">{{ row.name }}</span></template>
                 </el-table-column>
                 <el-table-column label="时间" width="140">
                   <template #default="{ row }"><span style="font-variant-numeric:tabular-nums">{{ fmtTs(row.ts) }}</span></template>
                 </el-table-column>
+                <el-table-column label="操作" width="100" fixed="right">
+                  <template #default="{ row }">
+                    <el-button v-if="!row.quarantined && row.exists !== false" size="small" type="warning" plain :loading="qBusy === row.path" @click="quarantineOne(row)">隔离</el-button>
+                    <span v-else style="color:var(--el-text-color-placeholder);font-size:12px">—</span>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </el-card>
+          </template>
+
+          <!-- ======= 隔离区 ======= -->
+          <template v-if="page === 'quarantine'">
+            <el-alert v-if="quarantine.roots && quarantine.roots.length && !quarantine.any_writable" type="warning" :closable="false" show-icon style="margin-bottom:16px">
+              <template #title>授权目录当前不可写，无法隔离文件</template>
+              请到 飞牛应用中心 → 飞牛安全中心 → 设置 → 应用访问权限，把目录权限改为「读写」。
+            </el-alert>
+            <el-alert v-else-if="quarantine.roots && !quarantine.roots.length" type="info" :closable="false" show-icon style="margin-bottom:16px">
+              <template #title>还没有飞牛授权目录</template>
+              隔离区只放在授权目录下（{{ quarantine.dirname }}/），不会占用系统盘。请到 飞牛应用中心 → 飞牛安全中心 → 设置 → 应用访问权限 添加目录并设为「读写」。
+            </el-alert>
+            <el-card shadow="never" style="margin-bottom:20px">
+              <template #header>
+                <div style="display:flex;align-items:center;gap:12px">
+                  <b>隔离文件</b>
+                  <span style="color:var(--el-text-color-secondary);font-size:12px">{{ quarantine.count ? `${quarantine.count} 个 · ${fmtSize(quarantine.total_size)}` : '' }}</span>
+                  <div style="flex:1"></div>
+                  <el-button size="small" :icon="RefreshRight" @click="loadQuarantine">刷新</el-button>
+                </div>
+              </template>
+              <el-empty v-if="!quarantine.items.length" description="隔离区为空" :image-size="90" />
+              <el-table v-else :data="quarantine.items" size="default">
+                <el-table-column label="文件" min-width="260">
+                  <template #default="{ row }"><b>{{ row.name }}</b><div class="path-cell" style="font-size:12px">{{ row.orig }}</div></template>
+                </el-table-column>
+                <el-table-column label="威胁名" width="180">
+                  <template #default="{ row }"><el-tag type="danger" size="small" effect="plain">{{ row.signature || '—' }}</el-tag></template>
+                </el-table-column>
+                <el-table-column prop="engine" label="引擎" width="120" />
+                <el-table-column label="大小" width="90"><template #default="{ row }">{{ fmtSize(row.size) }}</template></el-table-column>
+                <el-table-column label="隔离时间" width="150"><template #default="{ row }">{{ fmtTs(row.quarantined_at) }}</template></el-table-column>
+                <el-table-column label="操作" width="200" fixed="right">
+                  <template #default="{ row }">
+                    <el-tooltip :disabled="row.can_restore" content="原位置已有同名文件，请先处理后重试" placement="top">
+                      <span><el-button size="small" type="primary" plain :icon="RefreshLeft" :disabled="!row.can_restore" @click="restoreOne(row)">恢复</el-button></span>
+                    </el-tooltip>
+                    <el-button size="small" type="danger" plain :icon="Delete" style="margin-left:8px" @click="deleteOne(row)">彻底删除</el-button>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </el-card>
+            <el-card shadow="never">
+              <template #header><div style="display:flex;align-items:center"><b>处理日志</b><span style="color:var(--el-text-color-secondary);font-size:12px;margin-left:8px">隔离 / 恢复 / 彻底删除 全量记录</span></div></template>
+              <el-empty v-if="!quarantine.log.length" description="暂无记录" :image-size="70" />
+              <el-table v-else :data="quarantine.log" size="small" max-height="360">
+                <el-table-column label="时间" width="150"><template #default="{ row }">{{ fmtTs(row.ts) }}</template></el-table-column>
+                <el-table-column label="动作" width="100">
+                  <template #default="{ row }">
+                    <el-tag :type="row.action === 'quarantine' ? 'warning' : row.action === 'restore' ? 'success' : 'danger'" size="small" effect="plain">{{ { quarantine: '隔离', restore: '恢复', delete: '彻底删除' }[row.action] || row.action }}</el-tag>
+                  </template>
+                </el-table-column>
+                <el-table-column label="文件" min-width="260">
+                  <template #default="{ row }"><span class="path-cell">{{ row.path || row.qpath }}</span></template>
+                </el-table-column>
+                <el-table-column label="威胁名" width="160"><template #default="{ row }">{{ row.signature || '—' }}</template></el-table-column>
               </el-table>
             </el-card>
           </template>
@@ -498,7 +651,8 @@ void Clock; void Search; void Files; void Timer; void VideoPlay; void RefreshRig
             <el-card shadow="never" style="margin-bottom:20px">
               <template #header>
                 <div style="display:flex;align-items:center"><b>病毒库与规则</b><div style="flex:1"></div>
-                  <el-button size="small" :icon="RefreshRight" @click="loadDbPage">刷新状态</el-button></div>
+                  <el-button size="small" :icon="RefreshRight" @click="loadDbPage">刷新状态</el-button>
+                  <el-button type="primary" size="small" :icon="Download" :loading="upd.running" :disabled="!avOn && !yaraOn" @click="checkUpdates" style="margin-left:10px">检查更新</el-button></div>
               </template>
               <div v-if="avDb" class="engine-row">
                 <div class="eng-main">
@@ -510,7 +664,6 @@ void Clock; void Search; void Files; void Timer; void VideoPlay; void RefreshRig
                     <span>状态 <b>{{ avDb.running ? '引擎运行中' : '空闲' }}</b></span>
                   </div>
                 </div>
-                <el-button size="small" type="primary" plain :icon="RefreshRight" :loading="updating.clamav" @click="updateEngine('clamav')">立即更新</el-button>
               </div>
               <div v-if="yaraDb" class="engine-row">
                 <div class="eng-main">
@@ -522,9 +675,31 @@ void Clock; void Search; void Files; void Timer; void VideoPlay; void RefreshRig
                     <span>来源 <b>{{ sourceLabel(yaraDb.db && yaraDb.db.source) }}</b></span>
                   </div>
                 </div>
-                <el-button size="small" type="primary" plain :icon="RefreshRight" :loading="updating.yara" @click="updateEngine('yara')">立即更新</el-button>
               </div>
             </el-card>
+
+            <!-- 统一检查更新进度对话框 -->
+            <el-dialog v-model="upd.open" :show-close="!upd.running" :close-on-click-modal="false" :close-on-press-escape="!upd.running" width="460px" align-center class="upd-dialog">
+              <template #header><b>检查更新</b></template>
+              <div v-for="(e, id) in upd.engines" :key="id" class="upd-row">
+                <el-icon :size="22" class="upd-ic" :style="{ color: UPD_COLOR[e.status] || 'var(--el-text-color-placeholder)'}" :class="{ spin: e.status === 'running' }">
+                  <component :is="UPD_ICON[e.status] || MoreFilled" />
+                </el-icon>
+                <div class="upd-main">
+                  <div class="upd-name">{{ id === 'clamav' ? 'ClamAV 病毒库' : 'YARA-X 规则集' }}
+                    <el-tag v-if="e.status && e.status !== 'running'" size="small" :type="e.status === 'updated' ? 'success' : e.status === 'failed' ? 'danger' : e.status === 'skipped' ? 'info' : 'info'" effect="plain" style="margin-left:8px">
+                      {{ { updated: '已更新', latest: '已是最新', failed: '失败', skipped: '已跳过' }[e.status] || e.status }}
+                    </el-tag>
+                  </div>
+                  <div class="upd-msg">{{ e.message || (id === upd.stage ? '正在检查…' : '等待中') }}</div>
+                </div>
+              </div>
+              <div v-if="!Object.keys(upd.engines).length" style="color:var(--el-text-color-secondary);padding:8px 0">正在连接更新服务器…</div>
+              <el-alert v-if="upd.summary && !upd.running" :title="upd.summary" :type="Object.values(upd.engines).some(e => e.status === 'failed') ? 'warning' : 'success'" :closable="false" show-icon style="margin-top:14px" />
+              <template #footer>
+                <el-button type="primary" :disabled="upd.running" @click="upd.open = false">{{ upd.running ? '更新中…' : '完成' }}</el-button>
+              </template>
+            </el-dialog>
             <el-card shadow="never">
               <template #header><b>更新历史</b></template>
               <el-table :data="dbHist" size="small">

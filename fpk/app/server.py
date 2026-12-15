@@ -34,6 +34,9 @@ DATA_DIR = os.environ.get("TRIM_PKGVAR") or os.path.join(APP_DEST, "var")
 SOCKET_PATH = os.environ.get("DEFEND_SOCKET", os.path.join(APP_DEST, "app.sock"))
 
 
+import quarantine
+
+
 def _pkg_version() -> str:
     """从包内 app/VERSION 读版本（deploy.sh build 时写入），供 /api/health 与 UI 展示。"""
     try:
@@ -58,6 +61,15 @@ STATE_FILE = os.path.join(DATA_DIR, "state.json")
 HISTORY_FILE = os.path.join(DATA_DIR, "history.jsonl")
 SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
 WATCH_QUEUE = os.path.join(DATA_DIR, "watch-queue.jsonl")
+WATCH_PID = os.path.join(DATA_DIR, "watcher.pid")
+WATCH_ROOTS = os.path.join(DATA_DIR, "watch-roots.json")
+WATCH_STATE = os.path.join(DATA_DIR, "watcher-state.json")  # 守护状态：退出原因/重启次数/上次启动时间
+# watcher 子进程退出后的退避重启节奏（秒）。连续失败超过 WATCH_MAX_FAILS 次才置 faulted，不再无限拉起。
+WATCH_BACKOFF = (2, 5, 10, 30, 60, 120)
+WATCH_MAX_FAILS = len(WATCH_BACKOFF) + 2
+_watch_lock = threading.RLock()  # 可重入：sync_watcher/_note_watcher_exit 持锁期间会调 _save_watch_state（内部也加锁）
+_watch_proc = None  # Popen 句柄：子进程退出后必须 waitpid 回收，否则变 zombie，kill -0 永远“存活”（真机 3.5.x 落地监控“未运行”根因）
+_watch_state = {"last_exit_reason": "", "last_exit_code": None, "last_exit_ts": 0, "restarts": 0, "consecutive_fails": 0, "last_start_ts": 0, "faulted": False, "manual_stop": False}
 WATCH_ROOTS = os.path.join(DATA_DIR, "watch-roots.json")
 WATCH_PID = os.path.join(DATA_DIR, "watcher.pid")
 
@@ -127,8 +139,12 @@ def save_settings(patch):
             if v and isinstance(v, str) and len(v) == 5 and v[2] == ":" and v[:2].isdigit() and v[3:].isdigit() and int(v[:2]) < 24 and int(v[3:]) < 60:
                 cur[k] = v
         _save_json(SETTINGS_FILE, cur)
-    if "watch_enabled" in patch:
-        sync_watcher()
+    if "watch_enabled" in patch or "realtime_protect" in patch:
+        # 用户改了开关：清掉历史退避/熔断，让它立即按新设置拉起（force）
+        with _watch_lock:
+            _watch_state.update(faulted=False, consecutive_fails=0)
+            _watch_state.pop("next_retry_mono", None)
+        sync_watcher(force=bool(cur.get("watch_enabled", True) and cur.get("realtime_protect", True)))
     return cur
 
 
@@ -242,6 +258,31 @@ def _on_finding(hit):
     _append_history({"kind": "finding", "mode": (_last or {}).get("mode"), **hit})
 
 
+def _finding_meta(path, sha256):
+    """按 path（优先 sha256）从内存 findings / history 里找回威胁元数据，供隔离时写入隔离区 meta。"""
+    cands = [f for f in _findings if isinstance(f, dict)]
+    if not cands:
+        try:
+            for e in _history(400):
+                if isinstance(e, dict) and e.get("kind") == "finding":
+                    cands.append(e)
+        except Exception:  # noqa: BLE001 - history 损坏不应阻断隔离
+            pass
+    for f in cands:
+        if sha256 and f.get("sha256") == sha256 and f.get("sha256"):
+            return f
+    for f in cands:
+        if f.get("path") == path:
+            return f
+    return {}
+
+
+def _quarantine_roots(uid):
+    """隔离区只允许落在飞牛授权目录（m04103：强制授权目录，不可写时引导去应用设置给读写权限）。"""
+    r = authorized_roots(uid)
+    return [p for p in (r or []) if p and os.path.isdir(p)]
+
+
 def start_scan(mode, paths=None, uid=None, source="manual"):
     """mode: quick | full | custom。custom 必须给 paths 且每个都在授权边界内。"""
     global _ctl, _last, _findings
@@ -324,48 +365,168 @@ def _watch_roots(uid=None):
     return list(r) if r else []
 
 
-def sync_watcher():
-    """根据设置与授权目录启停 watcher 子进程。启动失败不影响主服务。"""
+def _read_pid(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return int(f.read().strip() or 0)
+    except (OSError, ValueError):
+        return 0
+
+
+def _pid_alive(pid):
+    # 发信号 0 只做权限/存在性检查，不真正投递。但 zombie 也能通过 kill -0，所以先回收我们自己的子进程
+    if not pid:
+        return False
+    _reap_watcher()
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _reap_watcher():
+    """回收已退出的 watcher 子进程（非阻塞 waitpid）。不回收 → zombie → kill -0 恒为真 → 永不重启。"""
+    global _watch_proc
+    proc = _watch_proc
+    if proc is None or proc.returncode is not None:
+        return
+    try:
+        rc = proc.poll()  # 内部 waitpid(WNOHANG)，退出则设置 returncode
+    except OSError:
+        rc = None
+    # 注意：这里不删 pid 文件——守护循环要靠它知道“上次拉起的进程是谁”，才能记退出原因/重启次数。由 _note_watcher_exit 负责删。
+
+
+def _save_watch_state():
+    with _watch_lock:
+        _save_json(WATCH_STATE, dict(_watch_state))
+
+
+def _load_watch_state():
+    d = _load_json(WATCH_STATE, {})
+    with _watch_lock:
+        if isinstance(d, dict):
+            _watch_state.update({k: d[k] for k in _watch_state if k in d})
+
+
+def sync_watcher(force=False):
+    """根据设置与授权目录启停 watcher 子进程。返回 (result, detail)。
+    result: running | started | restarted | off | no-roots | failed | faulted | backoff
+    - force=True 忽略退避/熔断立即拉起（UI「立即启动」按钮）
+    - 已在跑且根列表没变：running；根列表变了：重启（restarted）
+    - 子进程反复退出进入熔断（faulted）后不再自动拉起，需 force 或设置变更
+    """
+    global _watch_proc
     s = settings()
     if not s.get("watch_enabled", True) or not s.get("realtime_protect", True):
         _stop_watcher()
-        return "off"
+        return "off", {"reason": "落地监控已在设置里关闭"}
     roots = _watch_roots()
     if not roots:
         _stop_watcher()
-        return "no-roots"
-    try:
-        with open(WATCH_PID, "r", encoding="utf-8") as f:
-            pid = int(f.read().strip() or 0)
-    except (OSError, ValueError):
-        pid = 0
-    if pid and os.path.isdir("/proc/%d" % pid):
-        # 已在跑：若根列表变了则重启
-        if _load_json(WATCH_ROOTS, []) == roots:
-            return "running"
-        _stop_watcher()
+        return "no-roots", {"reason": "没有已授权的监控目录，请先在飞牛「应用设置 → 授权目录」里添加"}
+    with _watch_lock:
+        pid = _read_pid(WATCH_PID)
+        alive = _pid_alive(pid)
+        if alive:
+            if _load_json(WATCH_ROOTS, []) == roots and not force:
+                return "running", {"pid": pid}
+            _stop_watcher()
+        elif not force:
+            if _watch_state["faulted"]:
+                return "faulted", {"reason": _watch_state["last_exit_reason"] or "监控进程反复退出，已暂停自动重启"}
+            now = time.monotonic()
+            wait = _watch_state.get("next_retry_mono", 0)
+            if now < wait:
+                return "backoff", {"reason": _watch_state["last_exit_reason"] or "监控进程已退出，等待重试", "retry_in": int(wait - now)}
     _save_json(WATCH_ROOTS, roots)
     import subprocess  # noqa: PLC0415 - 仅此处需要
     try:
         with open(os.path.join(DATA_DIR, "watcher.log"), "ab") as lf:
-            subprocess.Popen([sys.executable, os.path.join(APP_DEST, "watcher.py"), WATCH_ROOTS, WATCH_QUEUE, WATCH_PID],
-                             stdout=lf, stderr=lf, cwd=DATA_DIR, start_new_session=True)
-    except OSError:
-        return "failed"
-    return "started"
+            p = subprocess.Popen([sys.executable, os.path.join(APP_DEST, "watcher.py"), WATCH_ROOTS, WATCH_QUEUE, WATCH_PID, WATCH_STATE],
+                                 stdout=lf, stderr=lf, cwd=DATA_DIR, start_new_session=True)
+    except OSError as e:
+        _watch_state.update(last_exit_reason="无法启动监控进程：%s" % e, last_exit_ts=int(time.time()))
+        _save_watch_state()
+        return "failed", {"reason": str(e)}
+    _watch_proc = p
+    time.sleep(0.4)  # 让它跑过 inotify_add_watch；启动即退（无目录/无权限）在这里就能抓到，不用等守护循环
+    rc = p.poll()
+    if rc is not None:
+        _watch_proc = None
+        st = _load_json(WATCH_STATE, {})
+        reason = (st.get("last_exit_reason") or "").strip() or "监控进程启动后立即退出（code=%s）" % rc
+        # 启动即退也计入退避/熔断，否则守护循环每 15s 无限重拉（沙箱实测 restarts 3 次矕升）
+        try:
+            os.unlink(WATCH_PID)
+        except OSError:
+            pass
+        _note_watcher_exit(p.pid, reason=reason, code=rc)
+        return "failed", {"reason": reason, "code": rc}
+    with _watch_lock:
+        was_running = alive
+        # 清掉上一轮的退出原因：否则下次退出若没写原因（被信号杀死），会沿用旧文案误导用户
+        _watch_state.update(last_start_ts=int(time.time()), manual_stop=False, last_exit_reason="", last_exit_code=None)
+        _watch_state.pop("next_retry_mono", None)
+        _watch_state["consecutive_fails"] = 0
+        _save_watch_state()
+    return ("restarted" if was_running else "started"), {"pid": p.pid}
 
 
 def _stop_watcher():
-    try:
-        with open(WATCH_PID, "r", encoding="utf-8") as f:
-            pid = int(f.read().strip() or 0)
-    except (OSError, ValueError):
-        pid = 0
-    if pid and os.path.isdir("/proc/%d" % pid):
+    global _watch_proc
+    pid = _read_pid(WATCH_PID)
+    _reap_watcher()
+    if _pid_alive(pid):
         try:
-            os.kill(pid, 15)
+            os.kill(pid, signal.SIGTERM)
         except OSError:
             pass
+        for _ in range(20):  # 最多等 3s 让它自己退出
+            _reap_watcher()
+            if not _pid_alive(pid):
+                break
+            time.sleep(0.15)
+        if _pid_alive(pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        _reap_watcher()
+    _watch_proc = None
+    try:
+        os.unlink(WATCH_PID)
+    except OSError:
+        pass
+    with _watch_lock:
+        _watch_state["manual_stop"] = True  # 主动停的不算失败，不触发退避/熔断
+
+
+def _note_watcher_exit(pid, reason=None, code=None):
+    """监控进程退出（守护循环发现 pid 不在 / 启动即退）：记录退出原因（watcher 自己写到 WATCH_STATE 的 last_exit_reason，
+    没写就是信号/崩溃），更新退避与熔断计数。"""
+    st = _load_json(WATCH_STATE, {})
+    reason = (reason or st.get("last_exit_reason") or "").strip()
+    code = code if code is not None else st.get("last_exit_code")
+    if not reason:
+        reason = "监控进程意外退出（code=%s）" % (code if code is not None else "signal")
+    with _watch_lock:
+        _watch_state.update(last_exit_reason=reason, last_exit_ts=int(time.time()))
+        _watch_state["restarts"] += 1
+        _watch_state["consecutive_fails"] = _watch_state.get("consecutive_fails", 0) + 1
+        n = _watch_state["consecutive_fails"]
+        if n > WATCH_MAX_FAILS:
+            _watch_state["faulted"] = True
+            _watch_state.pop("next_retry_mono", None)
+        else:
+            _watch_state["faulted"] = False
+            _watch_state["next_retry_mono"] = time.monotonic() + WATCH_BACKOFF[min(n - 1, len(WATCH_BACKOFF) - 1)]
+        _save_watch_state()
     try:
         os.unlink(WATCH_PID)
     except OSError:
@@ -373,14 +534,32 @@ def _stop_watcher():
 
 
 def watcher_status():
-    try:
-        with open(WATCH_PID, "r", encoding="utf-8") as f:
-            pid = int(f.read().strip() or 0)
-    except (OSError, ValueError):
-        pid = 0
-    alive = bool(pid) and os.path.isdir("/proc/%d" % pid)
+    pid = _read_pid(WATCH_PID)
+    alive = _pid_alive(pid)
     q = _load_json(WATCH_ROOTS, []) or []
-    return {"running": alive, "pid": pid if alive else 0, "roots": len(q), "engine": "inotify" if alive else "off"}
+    with _watch_lock:
+        st = dict(_watch_state)
+    if st.get("next_retry_mono"):
+        st["retry_in"] = max(0, int(st["next_retry_mono"] - time.monotonic()))
+    st.pop("next_retry_mono", None)
+    running = alive and bool(q)
+    # 给 UI 的一句话状态：运行中 / 关闭 / 无目录 / 退避中 / 熔断 / 已退出
+    if not settings().get("watch_enabled", True) or not settings().get("realtime_protect", True):
+        text = "已关闭"
+    elif not q:
+        text = "未授权目录"
+    elif running:
+        text = "运行中"
+    elif st.get("faulted"):
+        text = "异常：" + (st.get("last_exit_reason") or "监控进程反复退出")
+    elif st.get("retry_in"):
+        text = "%ds 后重试：%s" % (st["retry_in"], st.get("last_exit_reason") or "监控进程已退出")
+    else:
+        text = "未运行：" + (st.get("last_exit_reason") or "")
+    return {"running": running, "pid": pid if alive else 0, "roots": len(q), "engine": "inotify" if running else "off",
+            "last_exit_reason": st.get("last_exit_reason", ""), "last_exit_ts": st.get("last_exit_ts", 0),
+            "restarts": st.get("restarts", 0), "consecutive_fails": st.get("consecutive_fails", 0),
+            "last_start_ts": st.get("last_start_ts", 0), "faulted": bool(st.get("faulted")), "retry_in": st.get("retry_in", 0), "text": text}
 
 
 def drain_watch_queue():
@@ -460,12 +639,30 @@ class _NullCtl:
 
 
 def _watch_loop():
+    """守护循环：每 2s 消费落地事件；每 10s 检查 watcher 存活，退出了就按退避节奏拉起。"""
+    last_check = 0.0
     while True:
         time.sleep(2.0)
         try:
             drain_watch_queue()
         except Exception:
-            pass
+            traceback.print_exc()
+        if time.monotonic() - last_check < 10.0:
+            continue
+        last_check = time.monotonic()
+        try:
+            s = settings()
+            if not s.get("watch_enabled", True) or not s.get("realtime_protect", True) or not _watch_roots():
+                continue
+            pid = _read_pid(WATCH_PID)
+            _reap_watcher()  # 先回收：退出的子进程变 zombie 后 kill -0 仍为真，必须先 poll 掉
+            if pid and not _pid_alive(pid):
+                if _watch_state.get("manual_stop"):
+                    continue
+                _note_watcher_exit(pid)
+            sync_watcher()
+        except Exception:
+            traceback.print_exc()
 
 
 # ---------------- 定时 ----------------
@@ -545,6 +742,119 @@ def engines_status():
         "yara": {"enabled": bool(s.get("engine_yara", True)), "available": yr.get("available"), "db_ready": yr.get("db_ready"),
                  "db": yr.get("db"), "memory_mb": 0, "unavailable_reason": yr.get("unavailable_reason", "")},
     }
+
+
+# ---- 统一「检查更新」：一个按钮，顺序跑两套库，每套给 updated / latest / failed / skipped ----
+_upd_lock = threading.Lock()
+_upd_state = {"running": False, "started": None, "finished": None, "stage": "", "engines": {}, "summary": ""}
+
+
+def _upd_set(**kw):
+    with _upd_lock:
+        _upd_state.update(kw)
+
+
+def _upd_engine(name, **kw):
+    with _upd_lock:
+        _upd_state["engines"].setdefault(name, {}).update(kw)
+
+
+def _describe_av(out):
+    """把 freshclam 结果变成用户能读懂的「更新了什么」。"""
+    dbs = (out or {}).get("dbs") or {}
+    ch = [k for k, v in dbs.items() if v.get("changed")]
+    if not ch:
+        v = dbs.get("daily", {}).get("to")
+        return "已是最新版本" + ("（daily %d）" % v if v else "")
+    parts = ["%s %d → %d" % (k, dbs[k]["from"], dbs[k]["to"]) for k in ch]
+    return "已更新：" + "，".join(parts)
+
+
+def update_all(source="manual"):
+    """统一检查并更新 ClamAV + YARA-X 两套库。异步：返回 (started, state_snapshot)；前端轮询 /api/update/status。
+    已有更新在跑则拒绝（避免双拉）。"""
+    with _upd_lock:
+        if _upd_state["running"]:
+            return False, dict(_upd_state)
+        if _av_update_state["running"] or engine_yara.status().get("update", {}).get("running"):
+            return False, dict(_upd_state)
+        _upd_state.update(running=True, started=int(time.time()), finished=None, stage="prepare", engines={}, summary="")
+        snap = dict(_upd_state)
+    s = settings()
+
+    def run():
+        results = {}
+        engines = [("clamav", bool(s.get("engine_av", True))), ("yara", bool(s.get("engine_yara", True)))]
+        for name, enabled in engines:
+            if not enabled:
+                _upd_engine(name, status="skipped", message="引擎已关闭，跳过")
+                results[name] = "skipped"
+                continue
+            _upd_set(stage=name)
+            _upd_engine(name, status="running", message="正在检查…")
+            try:
+                if name == "clamav":
+                    if not clamd.available():
+                        raise RuntimeError("ClamAV 引擎未安装")
+                    was_running = clamd.ping()
+                    _upd_engine(name, message="正在连接病毒库服务器…")
+                    ok, out = clamd.update(on_log=lambda l: _upd_engine(name, message=l[:80]))
+                    if ok:
+                        msg = _describe_av(out)
+                        _append_history({"kind": "av_update", "source": source, "changed": out.get("changed", 0), "secs": out.get("secs"), "latest": out.get("latest", False)})
+                        if out.get("changed") and was_running and clamd.ping():
+                            try:
+                                clamd.reload()
+                            except OSError:
+                                pass
+                        _upd_engine(name, status="updated" if out.get("changed") else "latest", message=msg, version=clamd.db_version())
+                        results[name] = "updated" if out.get("changed") else "latest"
+                    else:
+                        raise RuntimeError((out or {}).get("error") or "freshclam 返回 %s" % (out or {}).get("rc"))
+                else:
+                    if not engine_yara.available():
+                        raise RuntimeError("YARA-X 引擎未安装")
+                    _upd_engine(name, message="正在查询 yara-forge 最新版本…")
+                    ok, info = engine_yara.update(on_log=lambda l: _upd_engine(name, message=l[:80]))
+                    if ok:
+                        if info.get("latest"):
+                            msg = "已是最新版本（%s）" % info.get("version")
+                            _upd_engine(name, status="latest", message=msg, version=info.get("version"))
+                            results[name] = "latest"
+                        else:
+                            msg = "已更新到 %s（%d 条规则）" % (info.get("version"), info.get("rules", 0))
+                            _append_history({"kind": "yara_update", "source": source, **info})
+                            _upd_engine(name, status="updated", message=msg, version=info.get("version"))
+                            results[name] = "updated"
+                    else:
+                        raise RuntimeError((info or {}).get("error") or "更新失败")
+            except Exception as e:  # noqa: BLE001 - 单引擎失败不阻断另一个
+                _append_history({"kind": ("av_update_failed" if name == "clamav" else "yara_update_failed"), "source": source, "error": str(e)[:300]})
+                _upd_engine(name, status="failed", message=str(e)[:160])
+                results[name] = "failed"
+        upd = [k for k, v in results.items() if v == "updated"]
+        lat = [k for k, v in results.items() if v == "latest"]
+        fail = [k for k, v in results.items() if v == "failed"]
+        names = {"clamav": "ClamAV", "yara": "YARA-X"}
+        if upd:
+            summary = "已更新 " + "、".join(names[k] for k in upd) + ("；" + "、".join(names[k] for k in lat) + " 已是最新" if lat else "")
+        elif lat:
+            summary = "当前已是最新版本"
+        else:
+            summary = ""
+        if fail:
+            summary = (summary + "；" if summary else "") + "、".join(names[k] for k in fail) + " 更新失败"
+        _upd_set(running=False, finished=int(time.time()), stage="done", summary=summary)
+
+    threading.Thread(target=run, daemon=True, name="update-all").start()
+    return True, snap
+
+
+def update_all_status():
+    with _upd_lock:
+        st = dict(_upd_state)
+        st["engines"] = {k: dict(v) for k, v in _upd_state["engines"].items()}
+    return st
 
 
 def av_update(source="manual"):
@@ -777,6 +1087,47 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(yara_status())
             if path == "/api/engines":
                 return self._json(engines_status())
+            if path == "/api/findings":
+                # 威胁列表（内存 + 最近 history 里的 finding 合并去重；已隔离的打标）
+                qd = {it.get("orig") for it in quarantine.list_items(_quarantine_roots(self._uid()))}
+                seen, out = set(), []
+                for f in list(_findings) + [e for e in _history(500) if e.get("kind") == "finding"]:
+                    if not isinstance(f, dict):
+                        continue
+                    k = (f.get("sha256") or f.get("rule"), f.get("path"))
+                    if k in seen:
+                        continue
+                    seen.add(k)
+                    item = dict(f)
+                    item["quarantined"] = f.get("path") in qd
+                    item["exists"] = os.path.lexists(f.get("path") or "")
+                    out.append(item)
+                out.sort(key=lambda x: -(x.get("ts") or 0))
+                return self._json({"ok": True, "items": out, "count": len(out)})
+            if path == "/api/quarantine":
+                # 隔离区列表 + 审计日志 + 可用性（授权目录为空 / 不可写时前端要引导去飞牛应用设置）
+                roots = _quarantine_roots(self._uid())
+                writable = []
+                for r in roots:
+                    try:
+                        writable.append(os.access(r, os.W_OK))
+                    except OSError:
+                        writable.append(False)
+                items = quarantine.list_items(roots)
+                for it in items:
+                    try:
+                        it["can_restore"] = not os.path.lexists(it.get("orig") or "")
+                    except OSError:
+                        it["can_restore"] = False
+                return self._json({
+                    "ok": True, "items": items, "count": len(items),
+                    "total_size": sum(int(i.get("size") or 0) for i in items),
+                    "roots": roots, "any_writable": any(writable),
+                    "dirname": quarantine.QUARANTINE_DIRNAME, "suffix": quarantine.SUFFIX,
+                    "log": quarantine.log_tail(DATA_DIR, 100),
+                })
+            if path == "/api/update/status":
+                return self._json(update_all_status())
             return self._json({"error": "unknown"}, HTTPStatus.NOT_FOUND)
         except Exception as e:
             traceback.print_exc()
@@ -803,6 +1154,33 @@ class Handler(BaseHTTPRequestHandler):
                 act = body.get("action") or ""
                 ok, msg = scan_control(act)
                 return self._json({"ok": ok, "message": msg}, HTTPStatus.OK if ok else HTTPStatus.CONFLICT)
+            if path == "/api/quarantine":
+                # 隔离：把威胁文件改名 .runiu 后移入授权目录下的隔离区
+                roots = _quarantine_roots(self._uid())
+                if not roots:
+                    return self._json({"ok": False, "code": "no_authorized_root", "message": "还没有飞牛授权目录。请先在飞牛「应用中心 → 飞牛安全中心 → 设置 → 应用访问权限」中添加并设为读写"}, HTTPStatus.BAD_REQUEST)
+                p = body.get("path") or ""
+                if not p:
+                    return self._json({"ok": False, "code": "bad_request", "message": "缺少 path"}, HTTPStatus.BAD_REQUEST)
+                meta = _finding_meta(p, body.get("sha256"))
+                try:
+                    r = quarantine.quarantine(DATA_DIR, p, roots, meta)
+                except quarantine.QuarantineError as e:
+                    code = HTTPStatus.CONFLICT if e.code == "exists" else HTTPStatus.FORBIDDEN if e.code == "need_write_permission" else HTTPStatus.BAD_REQUEST
+                    return self._json({"ok": False, "code": e.code, "message": e.message, "hint": quarantine.PERM_HINT if e.code == "need_write_permission" else None}, code)
+                _findings[:] = [f for f in _findings if not (isinstance(f, dict) and (f.get("path") == p or (r.get("sha256") and f.get("sha256") == meta.get("sha256"))))]
+                _append_history({"kind": "quarantine", "action": "quarantine", "path": p, "to": r["qpath"], "size": r.get("size"), "signature": meta.get("signature"), "engine": meta.get("engine")})
+                return self._json({"ok": True, **r})
+            if path == "/api/quarantine/restore":
+                roots = _quarantine_roots(self._uid())
+                qp = body.get("path") or body.get("qpath") or ""
+                try:
+                    r = quarantine.restore(DATA_DIR, qp, roots)
+                except quarantine.QuarantineError as e:
+                    code = HTTPStatus.CONFLICT if e.code in ("exists", "not_found") else HTTPStatus.FORBIDDEN if e.code == "need_write_permission" else HTTPStatus.BAD_REQUEST
+                    return self._json({"ok": False, "code": e.code, "message": e.message}, code)
+                _append_history({"kind": "quarantine", "action": "restore", "path": r.get("orig"), "from": qp})
+                return self._json({"ok": True, **r})
             if path == "/api/settings":
                 saved = save_settings(body or {})
                 # 引擎开关变化 → 立即同步（关 ClamAV 就停掉 clamd 释放内存）
@@ -821,7 +1199,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"error": str(e)}, 400)
                 return self._json({"ok": True, "job": rec})
             if path == "/api/watcher/sync":
-                return self._json({"ok": True, "result": sync_watcher(), "watcher": watcher_status()})
+                res, detail = sync_watcher(force=True)
+                return self._json({"ok": res in ("running", "started", "restarted"), "result": res, "detail": detail, "message": detail.get("reason", ""), "watcher": watcher_status()},
+                               HTTPStatus.OK if res in ("running", "started", "restarted") else HTTPStatus.CONFLICT)
+            if path == "/api/update/status":
+                return self._json(update_all_status())
+            if path == "/api/update/all":
+                started, st = update_all(source="manual")
+                if not started:
+                    return self._json({"ok": False, "message": "更新已在进行中", "update": st}, HTTPStatus.CONFLICT)
+                return self._json({"ok": True, "message": "已开始检查更新", "update": st})
             if path == "/api/av/update":
                 ok, msg = av_update(source="manual")
                 return self._json({"ok": ok, "message": msg, "av": av_status()}, HTTPStatus.OK if ok else HTTPStatus.CONFLICT)
@@ -857,6 +1244,17 @@ class Handler(BaseHTTPRequestHandler):
                 n = len(_findings)
                 _findings.clear()
                 return self._json({"ok": True, "cleared": n})
+            if path == "/api/quarantine":
+                # 彻底删除隔离文件：query confirm=1 才执行（前端二次确认后带上）
+                roots = _quarantine_roots(self._uid())
+                qp = (q.get("path") or [""])[0]
+                confirmed = (q.get("confirm") or ["0"])[0] == "1"
+                try:
+                    r = quarantine.delete(DATA_DIR, qp, roots, confirmed)
+                except quarantine.QuarantineError as e:
+                    return self._json({"ok": False, "code": e.code, "message": e.message}, HTTPStatus.CONFLICT if e.code in ("exists", "confirm_required") else HTTPStatus.BAD_REQUEST)
+                _append_history({"kind": "quarantine", "action": "delete", "path": r.get("orig"), "qpath": qp})
+                return self._json({"ok": True, **r})
             return self._json({"error": "unknown"}, HTTPStatus.NOT_FOUND)
         except Exception as e:
             return self._json({"error": repr(e)}, HTTPStatus.INTERNAL_SERVER_ERROR)

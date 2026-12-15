@@ -291,8 +291,16 @@ def _latest_asset_url():
     return tag, loc, 0
 
 
-def update(on_log=None, timeout=600):
-    """同步：下载 yara-forge full → yr compile → 原子替换 rules.yarc。返回 (ok, info)。"""
+def check_latest(timeout=30):
+    """只查不下载：返回 {'current': 本地 tag|None, 'latest': 远端 tag, 'has_update': bool}；查询失败抛异常。"""
+    tag, _url, _size = _latest_asset_url()
+    cur = db_version().get("version") if db_ready() else None
+    return {"current": cur, "latest": tag, "has_update": cur != tag}
+
+
+def update(on_log=None, timeout=600, skip_if_latest=True):
+    """同步：下载 yara-forge full → yr compile → 原子替换 rules.yarc。返回 (ok, info)。
+    skip_if_latest=True 时先查远端 tag，与本地相同则不下载（返回 info['latest']=True）。"""
     if not available():
         return False, {"error": "YARA-X 二进制未随包安装"}
     with _lock:
@@ -314,7 +322,11 @@ def update(on_log=None, timeout=600):
         d = _ensure_dir()
         tag, url, size = _latest_asset_url()
         cur = db_version().get("version")
-        say("远端规则包 %s（%.1f MB）%s" % (tag, size / 1048576, "· 与本地相同，重新编译" if cur == tag else ""))
+        if skip_if_latest and cur == tag and db_ready():
+            say("远端规则包 %s 与本地相同" % tag)
+            _set(finished=int(time.time()), last_ok=True, error="")
+            return True, {"version": tag, "latest": True, "changed": False, "secs": round(time.time() - t0, 1)}
+        say("远端规则包 %s（%.1f MB）%s" % (tag, size / 1048576, "" if cur != tag else "· 与本地相同，重新编译"))
         zp = os.path.join(d, "rules.zip")
         _download(url, zp, on_log=say)
         with zipfile.ZipFile(zp) as z:
@@ -337,7 +349,7 @@ def update(on_log=None, timeout=600):
             shutil.rmtree(os.path.join(d, "src"), ignore_errors=True)
         except OSError:
             pass
-        ok_info = {"version": tag, "rules": n_rules, "secs": round(time.time() - t0, 1), "size_mb": round(os.path.getsize(rules_path()) / 1048576, 1)}
+        ok_info = {"version": tag, "rules": n_rules, "secs": round(time.time() - t0, 1), "size_mb": round(os.path.getsize(rules_path()) / 1048576, 1), "latest": False, "changed": True}
         say("完成：%d 条规则，%.1f MB，用时 %.0fs" % (n_rules, ok_info["size_mb"], ok_info["secs"]))
         _set(finished=int(time.time()), last_ok=True, error="")
         return True, ok_info

@@ -142,7 +142,30 @@ with sync_playwright() as p:
     if pg.query_selector(".el-overlay-dialog"):
         pg.keyboard.press("Escape")
         pg.wait_for_timeout(800)
-    for pid in ["protect", "virus", "db", "schedule", "logs", "settings"]:
+    for pid in ["protect", "virus"]:
+        go(pid)
+        shot("v5-" + pid)
+    # 病毒库页：统一「检查更新」对话框（运行中 + 完成态）
+    go("db")
+    shot("v5-db")
+    btn = pg.query_selector(".el-card .el-button--primary:has-text('检查更新')")
+    vals["upd_btn"] = btn is not None
+    if btn:
+        btn.click(); pg.wait_for_timeout(900)
+        shot("v5-db-updating")
+        vals["upd_rows"] = pg.inner_text(".upd-dialog") if pg.query_selector(".upd-dialog") else None
+        for _ in range(90):
+            pg.wait_for_timeout(1000)
+            done = pg.query_selector(".upd-dialog .el-button--primary:not([disabled])")
+            if done:
+                break
+        pg.wait_for_timeout(600)
+        shot("v5-db-updated")
+        vals["upd_summary"] = pg.inner_text(".upd-dialog .el-alert__title") if pg.query_selector(".upd-dialog .el-alert__title") else None
+        done = pg.query_selector(".upd-dialog .el-button--primary:not([disabled])")
+        if done:
+            done.click(); pg.wait_for_timeout(500)
+    for pid in ["schedule", "logs", "settings"]:
         go(pid)
         shot("v5-" + pid)
     # 深色

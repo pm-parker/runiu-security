@@ -35,6 +35,31 @@ WATCH_EXT = {
     "",  # 无扩展名也要看（Linux 可执行常无扩展名）
 }
 SKIP_DIRS = {"@appcenter", "@docker", "@tmp", "#recycle", ".snapshot", "@Recycle", "@eaDir", "@SynoDrive", ".git", "node_modules", "__pycache__"}
+QUARANTINE_DIR = ".runiu-quarantine"  # 隔离区（由 quarantine.py 管理），监控/扫描都跳过，避免自激
+
+
+def _write_exit(state_file, reason, code=None):
+    """退出前把原因写进 server 的守护状态文件（只改自己的字段，不覆盖 server 写的其他字段）。
+    server 发现 pid 没了就会读这个字段展示给用户，并在连续失败后停止重启。"""
+    if not state_file:
+        return
+    try:
+        with open(state_file, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        if not isinstance(d, dict):
+            d = {}
+    except (OSError, ValueError):
+        d = {}
+    d["last_exit_reason"] = reason
+    if code is not None:
+        d["last_exit_code"] = code
+    d["last_exit_ts"] = int(time.time())
+    try:
+        with open(state_file + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False)
+        os.replace(state_file + ".tmp", state_file)
+    except OSError:
+        pass
 
 
 def _load_libc():
@@ -69,7 +94,7 @@ class Inotify:
         """递归对一个目录树加 watch。返回加上的 watch 数。"""
         n = 0
         for dp, dns, _ in os.walk(path):
-            dns[:] = [d for d in dns if d not in SKIP_DIRS and not d.startswith("@")]
+            dns[:] = [d for d in dns if d not in SKIP_DIRS and not d.startswith("@") and d != QUARANTINE_DIR]
             wd = self.libc.inotify_add_watch(self.fd, dp.encode("utf-8", "surrogateescape"), WATCH_MASK)
             if wd >= 0:
                 self.wd_paths[wd] = dp
@@ -115,26 +140,34 @@ def _event_iter(fd, timeout_ms=1000):
 
 
 def main():
-    """用法：watcher.py <roots.json> <queue.jsonl> <pidfile>
+    """用法：watcher.py <roots.json> <queue.jsonl> <pidfile> [state.json]
     roots.json: ["/vol1/...", ...]
     queue.jsonl: 每行一个 JSON {path, event, ts}
+    state.json: 退出原因写回这里（server 守护读）
     """
     if len(sys.argv) < 4:
-        print("usage: watcher.py roots.json queue.jsonl pidfile", file=sys.stderr)
+        print("usage: watcher.py roots.json queue.jsonl pidfile [state.json]", file=sys.stderr)
         return 2
     roots_file, queue_file, pid_file = sys.argv[1:4]
+    state_file = sys.argv[4] if len(sys.argv) > 4 else ""
     try:
         with open(roots_file, "r", encoding="utf-8") as f:
             roots = json.load(f)
     except (OSError, ValueError) as e:
-        print(f"watcher: cannot read roots: {e!r}", file=sys.stderr)
+        msg = f"cannot read roots: {e!r}"
+        print("watcher: " + msg, file=sys.stderr)
+        _write_exit(state_file, "无法读取监控目录列表：" + str(e)[:120], 2)
         return 2
     if not isinstance(roots, list):
         roots = []
     try:
         ino = Inotify()
     except OSError as e:
-        print(f"watcher: inotify unavailable: {e!r}", file=sys.stderr)
+        msg = f"inotify unavailable: {e!r}"
+        print("watcher: " + msg, file=sys.stderr)
+        errno_val = getattr(e, "errno", None)
+        detail = os.strerror(errno_val) if isinstance(errno_val, int) else str(e)[:160]
+        _write_exit(state_file, "inotify 不可用：" + detail, 3)
         return 3
 
     total = 0
@@ -146,6 +179,7 @@ def main():
             pass
     if total == 0:
         print("watcher: no watchable directory", file=sys.stderr)
+        _write_exit(state_file, "授权目录没有可监控的子目录（可能已被移除或无读取权限）", 4)
         ino.close()
         return 4
     try:
@@ -153,6 +187,7 @@ def main():
             f.write(str(os.getpid()))
     except OSError as e:
         print(f"watcher: cannot write pidfile {pid_file}: {e!r}", file=sys.stderr)
+        _write_exit(state_file, "无法写入 pid 文件：%s" % e, 5)
         ino.close()
         return 5
     print(f"watcher: {total} watches on {len(roots)} roots", file=sys.stderr)
@@ -161,8 +196,10 @@ def main():
         q = open(queue_file, "a", encoding="utf-8", buffering=1)
     except OSError as e:
         print(f"watcher: cannot open queue {queue_file}: {e!r}", file=sys.stderr)
+        _write_exit(state_file, "无法写入事件队列：%s" % e, 5)
         ino.close()
         return 5
+    exit_reason = ""
     try:
         while True:
             got = False
@@ -172,6 +209,8 @@ def main():
                     print("watcher: inotify queue overflow, some events dropped", file=sys.stderr)
                     continue
                 if mask & IN_ISDIR:
+                    if name == QUARANTINE_DIR:
+                        continue
                     # 新目录：补 watch
                     base = ino.wd_paths.get(wd)
                     if base:
@@ -180,22 +219,28 @@ def main():
                         except OSError:
                             pass
                     continue
-                if not _interesting(name):
+                if not _interesting(name) or name.endswith(".runiu"):
                     continue
                 base = ino.wd_paths.get(wd)
-                if not base:
+                if not base or os.path.basename(base) == QUARANTINE_DIR:
                     continue
                 ev = "create" if mask & (IN_CREATE | IN_MOVED_TO) else "modify"
                 q.write(json.dumps({"path": os.path.join(base, name), "event": ev, "ts": int(time.time())}, ensure_ascii=False) + "\n")
             if not got:
                 # 父进程消失则退出（孤儿保护）
                 if os.getppid() == 1:
+                    exit_reason = "父进程（主服务）已退出，监控随之下线"
                     break
     except KeyboardInterrupt:
-        pass
+        exit_reason = "收到停止信号"
+    except OSError as e:
+        exit_reason = "inotify 读失败：%s" % e
+        print("watcher: " + exit_reason, file=sys.stderr)
     finally:
         q.close()
         ino.close()
+        if exit_reason:
+            _write_exit(state_file, exit_reason, 0)
     return 0
 
 

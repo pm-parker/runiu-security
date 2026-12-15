@@ -39,6 +39,14 @@ export function fmtTs(v) {
   if (!d) return v ? String(v) : '—'
   return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`
 }
+/* 文件大小：<1KB 显示字节，其余 KB/MB/GB 保留 1 位；避免 68 字节显示成 0 KB */
+export function fmtSize(n) {
+  const b = Number(n) || 0
+  if (b < 1024) return `${b} B`
+  if (b < 1048576) return `${(b / 1024).toFixed(1)} KB`
+  if (b < 1073741824) return `${(b / 1048576).toFixed(1)} MB`
+  return `${(b / 1073741824).toFixed(2)} GB`
+}
 export function fmtAgo(v) {
   if (!v) return '从未'
   const t = typeof v === 'number' ? v : new Date(v).getTime() / 1000

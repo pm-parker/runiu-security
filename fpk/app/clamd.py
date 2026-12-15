@@ -548,6 +548,20 @@ def update(on_log=None, timeout=900):
     out = {"rc": p.returncode, "log": log_lines[-30:], "secs": round(time.time() - t0, 1)}
     changed = sum(1 for l in log_lines if " updated (version" in l)
     out["changed"] = changed
+    # 解析每个库的结果行，供 UI 展示「更新了什么」：
+    #   daily.cld updated (version: 28211 -> 28215, sigs: 355834 -> 356001, f-level: 90 -> 90)
+    #   main.cvd is up to date (version: 63, sigs: ..., f-level: 90)
+    dbs = {}
+    for l in log_lines:
+        m = re.match(r"(\w+)\.(?:cvd|cld) updated \(version: (\d+)\s*->\s*(\d+)", l)
+        if m:
+            dbs[m.group(1)] = {"from": int(m.group(2)), "to": int(m.group(3)), "changed": True}
+            continue
+        m = re.match(r"(\w+)\.(?:cvd|cld) is up to date \(version: (\d+)", l)
+        if m:
+            dbs.setdefault(m.group(1), {"from": int(m.group(2)), "to": int(m.group(2)), "changed": False})
+    out["dbs"] = dbs
+    out["latest"] = p.returncode == 0 and changed == 0
     return p.returncode == 0, out
 
 
