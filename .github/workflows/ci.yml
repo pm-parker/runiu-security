@@ -62,7 +62,11 @@ jobs:
           # CAV_DIR 指向系统 ClamAV（freshclam 先拉一份小库）、YARA_DIR 指向系统 yr
           sudo systemctl stop clamav-freshclam 2>/dev/null || true
           sudo freshclam --quiet || true
-          export DEFEND_CAV_DIR="/usr/bin"         # clamd/freshclam/clamscan 系统路径（available() 按目录找三件套）
+          # Debian/Ubuntu 把 clamd 放在 /usr/sbin，其余在 /usr/bin；available() 按目录找三件套 → 统一收拢
+          sudo ln -sf "$(command -v clamd || echo /usr/sbin/clamd)" /usr/local/bin/clamd
+          sudo ln -sf "$(command -v freshclam || echo /usr/bin/freshclam)" /usr/local/bin/freshclam
+          sudo ln -sf "$(command -v clamscan || echo /usr/bin/clamscan)" /usr/local/bin/clamscan
+          export DEFEND_CAV_DIR="/usr/local/bin"
           export DEFEND_CAV_DB="/var/lib/clamav"
           mkdir -p /tmp/yx && sudo cp /usr/local/bin/yr /tmp/yx/yr && sudo chmod 755 /tmp/yx/yr
           export DEFEND_YARA_DIR="/tmp/yx"
