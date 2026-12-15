@@ -52,10 +52,10 @@ jobs:
       - name: 安装 ClamAV 与 YARA-X（与包内版本同源）
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq clamav clamav-daemon
-          # YARA-X：GitHub 官方发布物
-          curl -sL https://github.com/VirusTotal/yara-x/releases/download/v1.25.0/yara-x-1.25.0-x86_64-linux-gnu.tar.gz \
+          # YARA-X：GitHub 官方发布物（资产名以仓库实际命名为准）
+          curl -sL "https://github.com/VirusTotal/yara-x/releases/download/v1.25.0/yara-x-v1.25.0-x86_64-unknown-linux-gnu.tar.gz" \
             | sudo tar xz -C /usr/local --strip-components=1 --wildcards '*/yr'
-          yr --version
+          /usr/local/bin/yr --version
       - name: 指向系统引擎跑隔离区全链 E2E
         run: |
           # CAV_DIR 指向系统 ClamAV（freshclam 先拉一份小库）、YARA_DIR 指向系统 yr
