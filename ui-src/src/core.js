@@ -100,6 +100,8 @@ const subscribers = new Set()
 /** 订阅每轮刷新（页面在 onMounted 订阅、onBeforeUnmount 退订，用于局部刷新列表） */
 export function onPoll(fn) { subscribers.add(fn); return () => subscribers.delete(fn) }
 
+let bootFailures = 0  // 首载连续失败计数：前 5 次静默重试（应用刚启动 socket 未就绪场景）
+
 export function markStale(msg) {
   if (lastOverviewOk) { store.stale = true; store.staleAt = new Date().toISOString(); store.pollError = msg || '' }
 }
@@ -120,6 +122,9 @@ async function tick() {
     } else if (store.ready) {
       markStale(r.error.message)
     } else {
+      // 首载失败：应用刚启动时 socket 可能尚未就绪，前 5 次（约 10s）静默重试，不打扰用户
+      bootFailures += 1
+      if (bootFailures <= 5) { store.failed = null; return }
       store.failed = r.error.message || '加载失败'
     }
   } finally { pollInFlight = false }

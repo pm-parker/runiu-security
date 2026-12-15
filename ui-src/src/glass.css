@@ -18,3 +18,27 @@
 @media(max-width:580px){:root{--inset:16px}.desk{padding:9px 6px 22px}.window{border-radius:4px}.mast{height:61px;min-height:61px;padding:0 13px;flex-wrap:nowrap}.wordmark{gap:5px}.wordmark .brand-mark{width:31px;height:30px}.wordmark strong{font-size:17px}.wordmark small{font-size:9px}.edition{display:none}.primary-nav{height:60px;min-height:60px;margin-left:auto}.mast-tab{min-width:0;font-size:14px;padding:0 10px}.mast-tab+.mast-tab:before{top:17px;bottom:17px}.mast-node{display:none}.status-glass{grid-template-columns:minmax(0,1fr);gap:14px;padding:23px var(--inset) 13px;min-height:0;background-image:linear-gradient(180deg,#656a6c,#969c9e 11%,#c5c9ca 25%,#e0e2e3 47%,#f0f2f2 75%,#eff1f1)}.status-main{gap:10px;min-height:108px}.status-device{width:clamp(88px,24vw,121px)}.status-copy h1{font-size:clamp(18px,5vw,24px);letter-spacing:-.04em;margin-bottom:4px}.status-copy p{font-size:12px;line-height:1.62}.status-side{padding:0;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start;gap:15px}.fold-title{font-size:12px}.fold-content{gap:2px;padding-top:4px}.fold-line{font-size:10.8px;gap:3px}.overview-columns{grid-template-columns:minmax(0,1fr);gap:14px;padding:17px var(--inset) 19px}.overview-col-title{font-size:15.5px;padding-bottom:5px;margin-bottom:3px}.prop-row,.quick-row,.version-row span:last-child{min-height:26px;font-size:13px}.version-row span:last-child{min-height:auto}.window-foot{min-height:36px;gap:6px;font-size:10px}.foot-actions{gap:7px}.foot-signature{letter-spacing:0;gap:4px}.demo-label,.window-foot button{font-size:10px}.subnav{gap:6px;flex-wrap:wrap;padding:3px var(--inset) 0;min-height:39px}.sub-tab{font-size:12px;padding:6px 1px 5px}.sub-tab small{font-size:9px}.page:not([data-view="home"]){padding:19px var(--inset) 22px}.page-heading{align-items:flex-start;flex-wrap:wrap;gap:9px;margin-bottom:15px}.page-heading h1{font-size:21px}.page-heading p{font-size:12px}.panel-head h2{font-size:15px}.task-strip{padding:6px var(--inset);gap:7px;flex-wrap:wrap;font-size:11px}.task-meter{min-width:59px;max-width:100px}.task-commands{gap:9px}.task-commands button span{display:none}.dialog-body{padding:13px}.dialog-head,.dialog-footer{padding:9px 13px}}
 @media(max-width:365px){.desk{padding:5px 3px 16px}.mast{padding:0 8px}.mast-tab{padding:0 7px}.foot-signature i,.foot-signature{font-size:0}.foot-signature:before{content:'儒牛安全';font-size:10px}.foot-signature i{display:none}.status-device{width:78px}.status-main{gap:7px}.status-copy p{font-size:11.5px}.subnav{gap:4px}}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+/* ============ 嵌入模式：跑在飞牛应用窗口内 ============
+   html.embedded 由 App.vue 挂载时写入；独立浏览器打开时不生效，保留原型舞台。
+   飞牛窗口自带标题栏 → 去假桌面留白/浮动窗口阴影、标头瘦身、弹窗改真模态。 */
+html.embedded body{background:var(--surface)}
+html.embedded .desk{min-height:100svh;padding:0;background:none}
+html.embedded .window{max-width:none;margin:0;border:0;border-radius:0;box-shadow:none;background:var(--surface);min-height:100svh;display:flex;flex-direction:column}
+html.embedded .mast{min-height:56px;height:56px;background:#565b5e;background-image:linear-gradient(180deg,#6f7376,#5d6164 52%,#565b5e)}
+html.embedded .primary-nav{height:56px}
+html.embedded .mast-tab{font-size:15px}
+html.embedded .subnav{min-height:38px}
+html.embedded .page:not([data-view="home"]){padding:22px var(--inset) 26px;min-height:0;flex:1}
+html.embedded main.page{flex:1;display:flex;flex-direction:column}
+html.embedded main.page>*{flex:none}
+html.embedded main.page>.wb-page{flex:1}
+html.embedded .window-foot{min-height:40px}
+/* 弹窗：飞牛窗口内是真模态（showModal），遮罩铺满应用窗口 */
+html.embedded .dialog::backdrop{background:rgba(24,32,38,.42)}
+/* 嵌入窗口可视高度有限：弹窗贴顶居中、内部滚动区缩短，避免超出视口 */
+html.embedded .dialog{max-height:min(86svh,calc(100vh - 96px));margin-top:6vh}
+html.embedded .path-list{max-height:32vh}
+html.embedded #event-rows{max-height:36vh}
+html.embedded .toasts{bottom:52px}
+@media(max-width:580px){html.embedded .desk{padding:0}html.embedded .mast{height:52px;min-height:52px}}

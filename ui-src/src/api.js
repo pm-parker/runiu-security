@@ -6,6 +6,10 @@ const BASE = (() => {
 
 export const V1 = BASE + '/api/v1'
 
+/** 嵌入模式：跑在飞牛应用窗口（网关前缀）内，而非独立浏览器页。
+ *  独立打开（本地文件预览原型）时为 false，保留假桌面舞台供预览。 */
+export const EMBEDDED = BASE !== ''
+
 /** 统一错误对象：{code, message, fields, hint}；网络层失败 → code=NETWORK */
 function normErr(r, status) {
   const e = (r && r.error) || {}

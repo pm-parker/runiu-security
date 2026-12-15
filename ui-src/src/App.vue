@@ -3,7 +3,10 @@
 import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { useRoute, goto } from './router.js'
 import { store, scanTerminal, MODE_LABEL, refreshActive, bootstrap, toast, useToasts, dlg, closeModal, _dlgConfirm, icon, esc, fmt, fmtNext } from './core.js'
-import { post } from './api.js'
+import { post, EMBEDDED } from './api.js'
+
+/* 嵌入模式：飞牛应用窗口内（网关前缀），去假桌面舞台；独立打开保留原型预览 */
+if (EMBEDDED) document.documentElement.classList.add('embedded')
 import PageHome from './pages/Home.vue'
 import PageScan from './pages/Scan.vue'
 import PagePlans from './pages/Plans.vue'
@@ -140,8 +143,9 @@ onBeforeUnmount(() => { if (visibleHandler) document.removeEventListener('visibi
 
       <main class="page" id="page" :data-view="view" ref="mainEl" tabindex="-1">
         <div v-if="!store.ready && !store.failed" class="empty">加载中…</div>
-        <div v-else-if="!store.ready && store.failed" class="empty">
+        <div v-else-if="!store.ready && store.failed" class="empty conn-fail">
           <strong>无法连接安全中心</strong><p>{{ store.failed }}</p>
+          <p class="conn-hint">如果刚刚打开应用，服务可能还在启动，几秒后会自动恢复；也可以手动重试。若反复出现，请在飞牛「应用中心」里重启或重装本应用。</p>
           <p style="margin-top:8px"><button type="button" class="btn" @click="bootstrap()">重试</button></p>
         </div>
         <component v-else :is="PAGES[view] || PageHome" v-show="store.ready" />
