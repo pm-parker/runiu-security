@@ -79,7 +79,7 @@ def main():
         print("1 quarantine", st, r.get("ok"), r.get("qpath", "").rsplit("/", 1)[-1], r.get("message", ""))
         assert st == 200 and r["ok"]
         assert not os.path.exists(p), "原文件未移走"
-        assert r["qpath"].endswith(".runiu") and "飞牛安全中心-隔离区/docs/" in r["qpath"]
+        assert r["qpath"].endswith(".runiu") and "儒牛安全中心-隔离区/docs/" in r["qpath"]
 
         # 2 列表
         st, l = call("GET", "/api/quarantine")

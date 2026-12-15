@@ -1,0 +1,121 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: 后端语法与单元
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: 语法编译（全部后端模块）
+        run: python3 -m py_compile fpk/app/*.py scripts/*.py
+      - name: manifest / VERSION 一致性
+        run: |
+          VER_FILE="$(cat fpk/app/VERSION | tr -d '[:space:]')"
+          VER_MAN="$(grep '^version' fpk/manifest | sed 's/.*=\s*//' | tr -d '[:space:]')"
+          echo "VERSION=$VER_FILE manifest=$VER_MAN"
+          test "$VER_FILE" = "$VER_MAN" || { echo "::error::VERSION 与 manifest 不一致"; exit 1; }
+      - name: 冒烟——server 可启动且 /api/health 200（无 ClamAV/YARA 二进制的降级路径）
+        run: |
+          mkdir -p /tmp/ci/root/docs /tmp/ci/data
+          printf 'X5O!P%%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*' > /tmp/ci/root/docs/eicar.com
+          DEFEND_DEV=1 DEFEND_DEV_ROOTS=/tmp/ci/root TRIM_PKGVAR=/tmp/ci/data \
+            DEFEND_SOCKET=/tmp/ci/app.sock TRIM_APPDEST="$PWD/fpk/app" \
+            python3 fpk/app/server.py > /tmp/ci/server.log 2>&1 &
+          for i in $(seq 1 30); do [ -S /tmp/ci/app.sock ] && break; sleep 0.3; done
+          code="$(curl -s -o /tmp/ci/health.json -w '%{http_code}' --unix-socket /tmp/ci/app.sock http://localhost/api/health)"
+          cat /tmp/ci/health.json; echo
+          test "$code" = 200 || { echo "::error::health $code"; tail -30 /tmp/ci/server.log; exit 1; }
+          # 引擎缺失时 available=false 属预期；接口必须仍可用
+          curl -sf --unix-socket /tmp/ci/app.sock http://localhost/api/v1/overview > /dev/null || { echo "::error::v1 overview 失败"; exit 1; }
+          kill %1 2>/dev/null || true
+
+  quarantine-e2e:
+    name: 隔离区 E2E（真实引擎沙箱）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: 安装 ClamAV 与 YARA-X（与包内版本同源）
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq clamav clamav-daemon
+          # YARA-X：GitHub 官方发布物
+          curl -sL https://github.com/VirusTotal/yara-x/releases/download/v1.25.0/yara-x-1.25.0-x86_64-linux-gnu.tar.gz \
+            | sudo tar xz -C /usr/local --strip-components=1 --wildcards '*/yr'
+          yr --version
+      - name: 指向系统引擎跑隔离区全链 E2E
+        run: |
+          # CAV_DIR 指向系统 ClamAV（freshclam 先拉一份小库）、YARA_DIR 指向系统 yr
+          sudo systemctl stop clamav-freshclam 2>/dev/null || true
+          sudo freshclam --quiet || true
+          export DEFEND_CAV_DIR="/usr/bin"         # clamd/freshclam/clamscan 系统路径（available() 按目录找三件套）
+          export DEFEND_CAV_DB="/var/lib/clamav"
+          mkdir -p /tmp/yx && sudo cp /usr/local/bin/yr /tmp/yx/yr && sudo chmod 755 /tmp/yx/yr
+          export DEFEND_YARA_DIR="/tmp/yx"
+          python3 scripts/test_quarantine_api.py
+
+  frontend:
+    name: 前端构建
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: ui-src/package-lock.json
+      - run: npm ci
+        working-directory: ui-src
+      - run: npm run build
+        working-directory: ui-src
+      - name: 构建产物落位检查（fpk/app/ui 必须被 vite 产出刷新）
+        run: |
+          test -f fpk/app/ui/index.html
+          test -d fpk/app/ui/assets
+          echo "ui assets:"
+          ls fpk/app/ui/assets | head
+
+  pack:
+    name: fpk 打包冒烟
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python3 scripts/pack-fpk.py
+      - name: 包完整性（manifest checksum 与 app.tgz 匹配）
+        run: |
+          FPK="$(ls -t dist/*.fpk | head -1)"
+          echo "package: $FPK ($(du -h "$FPK" | cut -f1))"
+          python3 - "$FPK" <<'PY'
+          import sys, tarfile, hashlib, re, io
+          t = tarfile.open(sys.argv[1])
+          man = t.extractfile("manifest").read().decode()
+          expect = re.search(r"^checksum\s*=\s*(\S+)", man, re.M).group(1)
+          app = t.extractfile("app.tgz").read()
+          got = hashlib.md5(app).hexdigest()
+          assert got == expect, f"checksum mismatch: manifest={expect} app.tgz={got}"
+          names = t.getnames()
+          assert "ICON_256.PNG" in names and "cmd/main" in names, names[:20]
+          print("checksum OK,", len(names), "entries")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fpk-${{ github.sha }}
+          path: dist/*.fpk
+          retention-days: 7
