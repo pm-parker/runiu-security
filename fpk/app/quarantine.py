@@ -14,6 +14,11 @@ import os
 import shutil
 import time
 
+# 飞牛 trimacl 下，app(uid=996) 对用户文件的 unlink/move 需要源目录写权（授权目录内通常没有）。
+# 实测（3.6.2 测试机取证）：shutil.move 的 copy 段成功但 unlink(src) EACCES。
+# 飞牛文件管理的移动走 filestor 服务（root 权限+ACL 检查）：RPC req="file.mv", data={"files": [...], "pathTo": dir}
+# → 返回 {sysNotify:taskId}（异步任务）。app 有 apiscope trim.file.* 授权，可直调；失败再退回本地 move。
+
 QUARANTINE_DIRNAME = "飞牛安全中心-隔离区"
 SUFFIX = ".runiu"
 LOG_NAME = "quarantine.log"
@@ -21,10 +26,11 @@ PERM_HINT = "请在飞牛「应用中心 → 飞牛安全中心 → 设置 → �
 
 
 class QuarantineError(Exception):
-    def __init__(self, code, message):
+    def __init__(self, code, message, need_dir=None):
         super().__init__(message)
         self.code = code  # need_write_permission | not_authorized | exists | io_error | not_found | confirm_required
         self.message = message
+        self.need_dir = need_dir  # need_write_permission 时：需要用户在飞牛应用设置里授权读写的具体目录
 
 
 def _is_within(path, root):
@@ -87,6 +93,22 @@ def _stat_safe(path):
         return 0, 0
 
 
+def writable(root):
+    """可写探测：真实写一个 probe 文件再删。
+    不用 os.access(W_OK)：飞牛 trimacl 内核模块下 access() 与实际 open() 结果可能不一致（实测
+    access 报不可写但 open/mkdir 成功，3.6.1 测试机取证），以真实写入为准。"""
+    try:
+        if not os.path.isdir(root):
+            return False
+        probe = os.path.join(root, ".probe-w-%d" % os.getpid())
+        with open(probe, "wb"):
+            pass
+        os.unlink(probe)
+        return True
+    except OSError:
+        return False
+
+
 def pick_root(orig_path, roots):
     """优先与威胁文件同一授权目录（同盘 move = rename，不跨盘拷贝大文件）。"""
     real = os.path.realpath(orig_path)
@@ -95,11 +117,17 @@ def pick_root(orig_path, roots):
             return r
     for r in roots:
         try:
-            if os.path.isdir(r) and os.access(r, os.W_OK):
+            if writable(r):
                 return r
         except OSError:
             continue
     raise QuarantineError("not_authorized", "威胁文件不在飞牛授权目录内，且没有可写的授权目录可用作隔离区")
+
+
+def move(src, dst):
+    """本地 move（同盘 rename）。飞牛开放 API 不提供文件移动（网关白名单只有 trash.list/share.*），
+    所以隔离/恢复只能靠本地权限：源目录与目标目录都必须可写。"""
+    shutil.move(src, dst)
 
 
 def quarantine(data_dir, orig_path, roots, finding=None):
@@ -110,6 +138,17 @@ def quarantine(data_dir, orig_path, roots, finding=None):
         raise QuarantineError("io_error", "只支持隔离普通文件（不支持目录/设备/链接）")
     if real.endswith(SUFFIX) and any(_is_within(real, _qdir(r)) for r in roots):
         raise QuarantineError("exists", "文件已在隔离区中")
+
+    # 前置校验：move 需要源目录写权（unlink 源条目）。飞牛授权是精确路径语义——
+    # 授权条目（如 /vol1、/vol1/1000）本身可写，其下的用户子目录默认不可写，
+    # 所以必须单独确认威胁所在目录可写，否则提前报 need_write_permission 并指明 need_dir。
+    src_dir = os.path.dirname(real)
+    if not writable(src_dir):
+        raise QuarantineError(
+            "need_write_permission",
+            "威胁所在目录未授权读写，隔离需要移动该文件：%s" % src_dir,
+            need_dir=src_dir,
+        )
 
     root = pick_root(real, roots)
     rel = os.path.relpath(real, root)
@@ -143,15 +182,16 @@ def quarantine(data_dir, orig_path, roots, finding=None):
         "quarantined_at": int(time.time()),
     }
     try:
-        shutil.move(real, qpath)
+        move(real, qpath)
     except OSError as e:
         if _perm_denied(e):
-            raise QuarantineError("need_write_permission", "授权目录不可写：" + PERM_HINT) from e
+            raise QuarantineError("need_write_permission", "源目录不可写（飞牛授权是精确路径语义，需把该目录本身授权为读写）：%s" % os.path.dirname(real), need_dir=os.path.dirname(real)) from e
         raise QuarantineError("io_error", "移动文件失败：%s" % e) from e
     _write_meta(qpath, meta)
 
     log_err = _append_log(data_dir, {"action": "quarantine", "path": orig_path, "to": qpath, "size": size,
-                                     "sha256": meta["sha256"], "signature": meta["signature"], "engine": meta["engine"]})
+                                     "sha256": meta["sha256"], "signature": meta["signature"], "engine": meta["engine"],
+                                     "via": "local"})
     out = {"qpath": qpath, "orig": orig_path, "root": root, "size": size, "quarantined_at": meta["quarantined_at"]}
     if log_err:
         out["log_warning"] = "审计日志写入失败：%s" % log_err
@@ -209,24 +249,32 @@ def restore(data_dir, qpath, roots):
     if os.path.lexists(orig):
         raise QuarantineError("exists", "原位置已存在同名文件，为避免覆盖用户文件，请先处理后重试：%s" % orig)
     real = os.path.realpath(qpath)
+    dst_dir = os.path.dirname(orig)
+    if os.path.isdir(dst_dir) and not writable(dst_dir):
+        raise QuarantineError(
+            "need_write_permission",
+            "原目录未授权读写，恢复需要把文件移回：%s" % dst_dir,
+            need_dir=dst_dir,
+        )
     try:
-        os.makedirs(os.path.dirname(orig), exist_ok=True)
+        os.makedirs(dst_dir, exist_ok=True)
     except OSError as e:
         if _perm_denied(e):
             raise QuarantineError("need_write_permission", "原目录不可写：" + PERM_HINT) from e
         raise QuarantineError("io_error", "无法创建原目录：%s" % e) from e
     try:
-        shutil.move(real, orig)
+        move(real, orig)
     except OSError as e:
         if _perm_denied(e):
-            raise QuarantineError("need_write_permission", "原目录不可写：" + PERM_HINT) from e
+            raise QuarantineError("need_write_permission", "原目录不可写（需把该目录授权为读写）：%s" % os.path.dirname(orig), need_dir=os.path.dirname(orig)) from e
         raise QuarantineError("io_error", "恢复文件失败：%s" % e) from e
     try:
         os.unlink(real + ".json")
     except OSError:
         pass
     log_err = _append_log(data_dir, {"action": "restore", "from": real, "path": orig,
-                                     "sha256": meta.get("sha256"), "signature": meta.get("signature")})
+                                     "sha256": meta.get("sha256"), "signature": meta.get("signature"),
+                                     "via": "local"})
     out = {"orig": orig, "restored_at": int(time.time())}
     if log_err:
         out["log_warning"] = "审计日志写入失败：%s" % log_err
@@ -236,19 +284,31 @@ def restore(data_dir, qpath, roots):
 def delete(data_dir, qpath, roots, confirmed):
     if not confirmed:
         raise QuarantineError("confirm_required", "彻底删除需要二次确认")
-    meta = _require_meta(qpath, roots)
     real = os.path.realpath(qpath)
+    # 隔离区边界校验（有无 meta 都必须在隔离区内才允许删）
+    if not any(_is_within(real, _qdir(r)) for r in roots):
+        raise QuarantineError("not_authorized", "该文件不在隔离区内")
+    if not real.endswith(SUFFIX):
+        raise QuarantineError("not_found", "不是隔离文件")
+    if not os.path.lexists(real):
+        raise QuarantineError("not_found", "文件已不存在")
+    # meta 缺失（手工放入/异常残留）不阻断删除：按未知来源处理，audit 照记 meta_missing=true
+    meta = _read_meta(real)
+    orig = meta.get("orig") or real[: -len(SUFFIX)]
     try:
         os.unlink(real)
     except OSError as e:
+        if _perm_denied(e):
+            raise QuarantineError("need_write_permission", "隔离区不可写：" + PERM_HINT) from e
         raise QuarantineError("io_error", "删除失败：%s" % e) from e
     try:
         os.unlink(real + ".json")
     except OSError:
         pass
-    log_err = _append_log(data_dir, {"action": "delete", "path": meta.get("orig"), "qpath": real,
-                                     "sha256": meta.get("sha256"), "signature": meta.get("signature")})
-    out = {"deleted": real, "orig": meta.get("orig"), "deleted_at": int(time.time())}
+    log_err = _append_log(data_dir, {"action": "delete", "path": orig, "qpath": real,
+                                     "sha256": meta.get("sha256"), "signature": meta.get("signature"),
+                                     "meta_missing": not bool(meta.get("orig"))})
+    out = {"deleted": real, "orig": orig, "deleted_at": int(time.time())}
     if log_err:
         out["log_warning"] = "审计日志写入失败：%s" % log_err
     return out

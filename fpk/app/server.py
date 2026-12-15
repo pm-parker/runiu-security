@@ -972,6 +972,7 @@ class Handler(BaseHTTPRequestHandler):
     @classmethod
     def _norm_path(cls, raw: str) -> str:
         p = urlparse(raw).path or "/"
+        p = unquote(p)  # query 里的 path 参数（含中文/空格）由 parse_qs 自解；这里解 path 部分的百分号编码
         for pre in cls._PREFIXES:
             if p == pre:
                 return "/"
@@ -1087,6 +1088,50 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(yara_status())
             if path == "/api/engines":
                 return self._json(engines_status())
+            if path == "/api/acl":
+                # 诊断：app 身份视角飞牛 ACL（readable/writable/deletable）——隔离可用性排查用
+                paths = (q.get("paths") or [""])[0]
+                plist = [p for p in paths.split(":") if p] or _quarantine_roots(self._uid())
+                try:
+                    return self._json({"ok": True, "uid": self._uid(), "acl": fnos_api.check_acl(self._uid() or 0, plist)})
+                except Exception as e:
+                    return self._json({"ok": False, "error": repr(e)}, HTTPStatus.INTERNAL_SERVER_ERROR)
+            if path == "/api/perm-probe":
+                # 诊断：app 进程内对指定目录依次试 open-w / mkdir / 建文件改名 / 删外部文件，报告哪一步 EACCES
+                p = (q.get("path") or [""])[0]
+                if not p or not os.path.isdir(p):
+                    return self._json({"ok": False, "error": "bad path"}, HTTPStatus.BAD_REQUEST)
+                probe_out: dict[str, object] = {"euid": os.geteuid(), "egid": os.getegid()}
+                try:
+                    probe1 = os.path.join(p, ".probe-open")
+                    with open(probe1, "wb"):
+                        pass
+                    os.unlink(probe1)
+                    probe_out["open_w"] = "ok"
+                except OSError as e:
+                    probe_out["open_w"] = repr(e)
+                try:
+                    d2 = os.path.join(p, ".probe-mkdir")
+                    os.mkdir(d2)
+                    os.rmdir(d2)
+                    probe_out["mkdir"] = "ok"
+                except OSError as e:
+                    probe_out["mkdir"] = repr(e)
+                try:
+                    f1 = os.path.join(p, ".probe-rn-a")
+                    with open(f1, "wb"):
+                        pass
+                    os.rename(f1, os.path.join(p, ".probe-rn-b"))
+                    os.unlink(os.path.join(p, ".probe-rn-b"))
+                    probe_out["rename_own_file"] = "ok"
+                except OSError as e:
+                    probe_out["rename_own_file"] = repr(e)
+                try:
+                    # 用户属主文件：模拟隔离对他人文件的操作（不能真删用户文件，用已有的隔离残留替代）
+                    probe_out["groups"] = os.getgroups()
+                except OSError as e:
+                    probe_out["groups"] = repr(e)
+                return self._json({"ok": True, "probe": probe_out})
             if path == "/api/findings":
                 # 威胁列表（内存 + 最近 history 里的 finding 合并去重；已隔离的打标）
                 qd = {it.get("orig") for it in quarantine.list_items(_quarantine_roots(self._uid()))}
@@ -1101,18 +1146,18 @@ class Handler(BaseHTTPRequestHandler):
                     item = dict(f)
                     item["quarantined"] = f.get("path") in qd
                     item["exists"] = os.path.lexists(f.get("path") or "")
+                    try:
+                        item["can_quarantine"] = bool(item["exists"]) and not item["quarantined"] \
+                            and quarantine.writable(os.path.dirname(os.path.realpath(f.get("path") or "/")))
+                    except OSError:
+                        item["can_quarantine"] = False
                     out.append(item)
                 out.sort(key=lambda x: -(x.get("ts") or 0))
                 return self._json({"ok": True, "items": out, "count": len(out)})
             if path == "/api/quarantine":
                 # 隔离区列表 + 审计日志 + 可用性（授权目录为空 / 不可写时前端要引导去飞牛应用设置）
                 roots = _quarantine_roots(self._uid())
-                writable = []
-                for r in roots:
-                    try:
-                        writable.append(os.access(r, os.W_OK))
-                    except OSError:
-                        writable.append(False)
+                writable = [quarantine.writable(r) for r in roots]
                 items = quarantine.list_items(roots)
                 for it in items:
                     try:
@@ -1123,6 +1168,7 @@ class Handler(BaseHTTPRequestHandler):
                     "ok": True, "items": items, "count": len(items),
                     "total_size": sum(int(i.get("size") or 0) for i in items),
                     "roots": roots, "any_writable": any(writable),
+                    "roots_detail": [{"root": r, "writable": bool(w)} for r, w in zip(roots, writable)],
                     "dirname": quarantine.QUARANTINE_DIRNAME, "suffix": quarantine.SUFFIX,
                     "log": quarantine.log_tail(DATA_DIR, 100),
                 })
@@ -1167,7 +1213,9 @@ class Handler(BaseHTTPRequestHandler):
                     r = quarantine.quarantine(DATA_DIR, p, roots, meta)
                 except quarantine.QuarantineError as e:
                     code = HTTPStatus.CONFLICT if e.code == "exists" else HTTPStatus.FORBIDDEN if e.code == "need_write_permission" else HTTPStatus.BAD_REQUEST
-                    return self._json({"ok": False, "code": e.code, "message": e.message, "hint": quarantine.PERM_HINT if e.code == "need_write_permission" else None}, code)
+                    return self._json({"ok": False, "code": e.code, "message": e.message,
+                                       "hint": quarantine.PERM_HINT if e.code == "need_write_permission" else None,
+                                       "need_dir": getattr(e, "need_dir", None)}, code)
                 _findings[:] = [f for f in _findings if not (isinstance(f, dict) and (f.get("path") == p or (r.get("sha256") and f.get("sha256") == meta.get("sha256"))))]
                 _append_history({"kind": "quarantine", "action": "quarantine", "path": p, "to": r["qpath"], "size": r.get("size"), "signature": meta.get("signature"), "engine": meta.get("engine")})
                 return self._json({"ok": True, **r})
@@ -1178,7 +1226,9 @@ class Handler(BaseHTTPRequestHandler):
                     r = quarantine.restore(DATA_DIR, qp, roots)
                 except quarantine.QuarantineError as e:
                     code = HTTPStatus.CONFLICT if e.code in ("exists", "not_found") else HTTPStatus.FORBIDDEN if e.code == "need_write_permission" else HTTPStatus.BAD_REQUEST
-                    return self._json({"ok": False, "code": e.code, "message": e.message}, code)
+                    return self._json({"ok": False, "code": e.code, "message": e.message,
+                                       "hint": quarantine.PERM_HINT if e.code == "need_write_permission" else None,
+                                       "need_dir": getattr(e, "need_dir", None)}, code)
                 _append_history({"kind": "quarantine", "action": "restore", "path": r.get("orig"), "from": qp})
                 return self._json({"ok": True, **r})
             if path == "/api/settings":

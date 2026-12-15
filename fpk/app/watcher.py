@@ -17,6 +17,9 @@ import struct
 import sys
 import time
 
+# 隔离区目录名与 quarantine.QUARANTINE_DIRNAME 保持一致；历史名 .runiu-quarantine 也跳，防残留目录自激
+QUARANTINE_DIRNAMES = {"飞牛安全中心-隔离区", ".runiu-quarantine"}
+
 IN_MODIFY = 0x00000002
 IN_CLOSE_WRITE = 0x00000008
 IN_MOVED_TO = 0x00000080
@@ -35,7 +38,7 @@ WATCH_EXT = {
     "",  # 无扩展名也要看（Linux 可执行常无扩展名）
 }
 SKIP_DIRS = {"@appcenter", "@docker", "@tmp", "#recycle", ".snapshot", "@Recycle", "@eaDir", "@SynoDrive", ".git", "node_modules", "__pycache__"}
-QUARANTINE_DIR = ".runiu-quarantine"  # 隔离区（由 quarantine.py 管理），监控/扫描都跳过，避免自激
+QUARANTINE_DIR = "飞牛安全中心-隔离区"  # 兼容旧引用；实际判定用 QUARANTINE_DIRNAMES
 
 
 def _write_exit(state_file, reason, code=None):
@@ -91,10 +94,11 @@ class Inotify:
         self.wd_paths = {}
 
     def add(self, path):
-        """递归对一个目录树加 watch。返回加上的 watch 数。"""
+        """递归对一个目录树加 watch。返回加上的 watch 数。隔离区目录整棵跳过。"""
         n = 0
         for dp, dns, _ in os.walk(path):
-            dns[:] = [d for d in dns if d not in SKIP_DIRS and not d.startswith("@") and d != QUARANTINE_DIR]
+            dns[:] = [d for d in dns if d not in SKIP_DIRS and not d.startswith("@")
+                      and d not in QUARANTINE_DIRNAMES]
             wd = self.libc.inotify_add_watch(self.fd, dp.encode("utf-8", "surrogateescape"), WATCH_MASK)
             if wd >= 0:
                 self.wd_paths[wd] = dp
@@ -209,11 +213,11 @@ def main():
                     print("watcher: inotify queue overflow, some events dropped", file=sys.stderr)
                     continue
                 if mask & IN_ISDIR:
-                    if name == QUARANTINE_DIR:
+                    if name in QUARANTINE_DIRNAMES:
                         continue
-                    # 新目录：补 watch
+                    # 新目录：补 watch（隔离区目录不补，防自激）
                     base = ino.wd_paths.get(wd)
-                    if base:
+                    if base and os.path.basename(base) not in QUARANTINE_DIRNAMES:
                         try:
                             ino.add(os.path.join(base, name))
                         except OSError:
@@ -222,7 +226,7 @@ def main():
                 if not _interesting(name) or name.endswith(".runiu"):
                     continue
                 base = ino.wd_paths.get(wd)
-                if not base or os.path.basename(base) == QUARANTINE_DIR:
+                if not base or os.path.basename(base) in QUARANTINE_DIRNAMES:
                     continue
                 ev = "create" if mask & (IN_CREATE | IN_MOVED_TO) else "modify"
                 q.write(json.dumps({"path": os.path.join(base, name), "event": ev, "ts": int(time.time())}, ensure_ascii=False) + "\n")

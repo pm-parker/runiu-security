@@ -1,5 +1,5 @@
 appname               = elastic-defend
-version               = 3.5.2
+version               = 3.6.5
 display_name          = 飞牛安全中心
 desc                  = 飞牛安全中心：本地文件安全扫描与落地监控。ClamAV 病毒库 + YARA-X 行为规则双引擎，支持快速/全盘/指定目录/定时四种扫描，只监控飞牛授权目录，非 root 运行、不开放端口、不改系统配置
 maintainer            = pm-parker
@@ -12,4 +12,4 @@ disable_authorization_path = false
 desktop_uidir         = ui
 desktop_applaunchname = elastic-defend.main
 ctl_stop              = true
-changelog             = V3.5.2: 修复实机页面错乱——静态资源 MIME 表缺 .css，样式表以 octet-stream 返回被浏览器丢弃；V3.5.1: Element Plus 组件库重构 + 动效；V3.5.0: Vue 3 重写 UI
+changelog             = V3.6.5: 隔离授权语义修正——飞牛授权是精确路径，威胁所在目录本身必须授权读写（app 实测授权条目下的用户子目录无写权）；隔离前置校验并弹窗展示需授权的确切路径；不可隔离威胁按钮显示「需授权」；移除无效的开放 API 移动尝试；V3.6.4/3: file.mv 探索与回退

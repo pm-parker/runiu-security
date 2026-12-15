@@ -103,14 +103,21 @@ async function loadQuarantine() {
   const r = await get('/api/quarantine')
   if (r && r.ok) quarantine.value = Object.assign(quarantine.value, r)
 }
-function permHint(code, hint) {
-  // m04103：强制授权目录 + 引导用户去飞牛「应用设置」给读写权限
+function permHint(code, hint, needDir) {
+  // m04103：强制授权目录 + 引导用户去飞牛「应用设置」给读写权限。
+  // needDir（3.6.5）：飞牛授权是精确路径语义——隔离/恢复要求「威胁所在目录本身」授权读写，直接展示该路径。
+  const dir = needDir ? `\n\n需要授权读写的目录：${needDir}\n（在「应用访问权限」里添加上面这个路径，权限选读写）` : ''
   const step = code === 'no_authorized_root'
-    ? '飞牛应用中心 → 飞牛安全中心 → 「设置」→ 「应用访问权限」→ 添加要保护的目录（如 /vol1/1000）→ 权限选「读写」'
-    : '飞牛应用中心 → 飞牛安全中心 → 「设置」→ 「应用访问权限」→ 把该目录权限改为「读写」'
-  MB.alert(hint || ('隔离区必须放在飞牛授权目录下，当前目录不可写。\n\n' + step), '需要目录读写权限', { confirmButtonText: '我知道了', type: 'warning' })
+    ? '飞牛应用中心 → 飞牛安全中心 → 「设置」→ 「应用访问权限」→ 添加目录 → 权限选「读写」'
+    : '飞牛应用中心 → 飞牛安全中心 → 「设置」→ 「应用访问权限」→ 添加上面的目录并选「读写」'
+  MB.alert((hint || '隔离需要移动文件，涉及目录必须已授权读写。\n\n操作路径：' + step + dir), '需要目录读写权限', { confirmButtonText: '我知道了', type: 'warning' })
 }
 async function quarantineOne(row) {
+  // can_quarantine=false：源目录未授权读写（飞牛精确路径语义），提前引导而不是报错
+  if (row.can_quarantine === false) {
+    permHint('need_write_permission', undefined, (row.path || '').replace(/\/[^/]+$/, ''))
+    return
+  }
   await MB.confirm('隔离此文件', `将把文件改名加 .runiu 后缀后移入授权目录下的隔离区，可随时恢复。\n${row.path}`, { type: 'warning', confirmButtonText: '隔离', cancelButtonText: '取消' })
   qBusy.value = row.path
   const r = await post('/api/quarantine', { path: row.path, sha256: row.sha256 })
@@ -118,14 +125,14 @@ async function quarantineOne(row) {
   if (r && r.ok) {
     ElMessage.success('已隔离：' + row.name)
     loadFindings(); loadQuarantine(); loadStatus()
-  } else if (r && (r.code === 'need_write_permission' || r.code === 'no_authorized_root')) permHint(r.code, r.hint)
+  } else if (r && (r.code === 'need_write_permission' || r.code === 'no_authorized_root')) permHint(r.code, r.hint, r.need_dir)
   else ElMessage.error('隔离失败：' + fail(r))
 }
 async function restoreOne(it) {
   await MB.confirm('恢复此文件', `将去掉 .runiu 后缀并移回原位置：\n${it.orig}`, { type: 'info', confirmButtonText: '恢复', cancelButtonText: '取消' })
   const r = await post('/api/quarantine/restore', { path: it.qpath })
   if (r && r.ok) { ElMessage.success('已恢复到原位置'); loadQuarantine(); loadFindings() }
-  else if (r && r.code === 'need_write_permission') permHint(r.code)
+  else if (r && r.code === 'need_write_permission') permHint(r.code, r.hint, r.need_dir)
   else ElMessage.error('恢复失败：' + fail(r))
 }
 async function deleteOne(it) {
@@ -580,7 +587,7 @@ void Box; void RefreshLeft; void CircleCheck
                 </el-table-column>
                 <el-table-column label="操作" width="100" fixed="right">
                   <template #default="{ row }">
-                    <el-button v-if="!row.quarantined && row.exists !== false" size="small" type="warning" plain :loading="qBusy === row.path" @click="quarantineOne(row)">隔离</el-button>
+                    <el-button v-if="!row.quarantined && row.exists !== false" size="small" type="warning" plain :loading="qBusy === row.path" :title="row.can_quarantine === false ? '威胁所在目录未授权读写，点击查看授权引导' : ''" @click="quarantineOne(row)">{{ row.can_quarantine === false ? '需授权' : '隔离' }}</el-button>
                     <span v-else style="color:var(--el-text-color-placeholder);font-size:12px">—</span>
                   </template>
                 </el-table-column>
