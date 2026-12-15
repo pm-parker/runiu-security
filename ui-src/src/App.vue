@@ -1,8 +1,8 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
-import { ElMessage, ElMessageBox, ElMessageBox as MB } from 'element-plus'
+import { ElMessage, ElMessageBox as MB } from 'element-plus'
 import {
-  Odometer, Lock, Coin, Clock, Document, Setting, Moon, Sunny,
+  Odometer, Lock, Coin, Clock, Document, Setting,
   Search, FolderOpened, Files, Timer, VideoPlay, VideoPause, RefreshRight, Delete, Download, Loading, SuccessFilled, CircleCloseFilled, RemoveFilled, MoreFilled,
   Box, RefreshLeft, CircleCheck,
 } from '@element-plus/icons-vue'
@@ -33,16 +33,29 @@ const navs = [
   { id: 'logs', label: '日志', icon: Document },
   { id: 'settings', label: '设置', icon: Setting },
 ]
+// 扫描进行中 / 刚完成时自动进入的独立全屏页（不在侧栏）
+const SCAN_PAGE = 'scanning'
+let scanPageEntered = false   // 本次扫描是否已自动跳转过（用户手动切走后不再强制拉回）
 
 /* ================= 派生状态 ================= */
 const running = computed(() => !!scan.value && (scan.value.state === 'running' || scan.value.state === 'paused'))
+// 真实进度：后端枚举阶段已知总量时给 progress(0-100)；否则按已扫描数与总量的估算
+const scanProgress = computed(() => {
+  const s = scan.value
+  if (!s) return 0
+  if (s.progress != null) return Math.min(100, Math.max(0, Math.round(s.progress)))
+  if (s.files_total > 0 && s.files != null) return Math.min(100, Math.round((s.files / s.files_total) * 100))
+  return running.value ? 0 : 100
+})
+// 扫描结果（用于独立扫描页的结果区）
+const scanDone = computed(() => !!scan.value && scan.value.state === 'done')
+const scanFindings = computed(() => (scan.value && scan.value.findings_detail) || [])
 const settings = computed(() => (status.value && status.value.settings) || {})
 const avOn = computed(() => settings.value.engine_av !== false)
 const yaraOn = computed(() => settings.value.engine_yara !== false)
 const enginesOn = computed(() => (avOn.value ? 1 : 0) + (yaraOn.value ? 1 : 0))
 // 首页「发现威胁」卡片与侧栏角标只数未隔离且仍存在的威胁（已处置的不继续打扰）
 const untreatedCount = computed(() => findings.value.filter((f) => !f.quarantined && f.exists !== false).length)
-const findingsTotal = computed(() => (scan.value && scan.value.findings_total) || untreatedCount.value)
 const watchOn = computed(() => !!(status.value && status.value.watch && status.value.watch.running))
 
 const hero = computed(() => {
@@ -65,10 +78,14 @@ const hero = computed(() => {
 async function loadStatus() {
   const [s, st] = await Promise.all([get('/api/scan/status'), get('/api/status')])
   if (!s) return
+  const wasRunning = running.value
   scan.value = s
   if (st) status.value = st
   if (running.value && !pollTimer) pollTimer = setInterval(loadStatus, 1500)
   if (!running.value && pollTimer) { clearInterval(pollTimer); pollTimer = null; loadLastScan() }
+  // 用户发起扫描后自动进入独立扫描页；扫描结束后留在该页展示结果，用户自己点「返回」
+  if (running.value && !scanPageEntered) { scanPageEntered = true; page.value = SCAN_PAGE }
+  if (wasRunning && !running.value && page.value === SCAN_PAGE) loadFindings()
 }
 async function loadLastScan() {
   const r = await get('/api/history?limit=60')
@@ -154,6 +171,7 @@ async function loadSchedule() {
   if (r) scheduleJobs.value = r.jobs || []
 }
 async function loadPage(p) {
+  if (p === SCAN_PAGE) return
   page.value = p
   if (p === 'home') { loadStatus(); loadLastScan() }
   else if (p === 'protect') { loadStatus(); loadEngines() }
@@ -171,8 +189,21 @@ async function startScan(mode, paths) {
   if (paths) body.paths = paths
   const r = await post('/api/scan/start', body)
   if (!r || r.ok === false || r.error) { ElMessage.error('无法启动扫描：' + fail(r)); return }
-  ElMessage.success('已开始' + (MODE_LABEL[mode] || '扫描'))
+  scanPageEntered = true            // 本次扫描由用户发起，立即进入扫描页
+  page.value = SCAN_PAGE
   loadStatus()
+}
+function leaveScanPage() {
+  page.value = 'home'
+  loadPage('home')
+}
+// 「再扫一次」：沿用上次的模式与目录
+function rescanSame() {
+  const s = scan.value
+  if (!s || !s.mode) { leaveScanPage(); return }
+  const paths = s.mode === 'custom' && Array.isArray(s.paths) ? s.paths : undefined
+  scanPageEntered = true
+  startScan(s.mode, paths)
 }
 async function cancelScan() {
   const r = await post('/api/scan/control', { action: 'cancel' })
@@ -387,7 +418,8 @@ async function loadSettings() {
     idle: s.av_idle_stop_min != null ? s.av_idle_stop_min : null,
   }
 }
-async function saveSettings() {
+// 设置页所有控件改动即生效（用户 m05333 ④：不要「保存」按钮）；只提交改动的那一项，失败时提示并回滚表单
+async function applySettings(label) {
   const f = setForm.value
   const body = {
     av_auto_update: f.avAuto, av_update_time: f.avTime,
@@ -396,7 +428,13 @@ async function saveSettings() {
   }
   if (f.idle != null && f.idle !== '') body.av_idle_stop_min = Number(f.idle)
   const r = await post('/api/settings', body)
-  if (r && !r.error) ElMessage.success('设置已保存'); else ElMessage.error('保存失败：' + fail(r))
+  if (r && !r.error) {
+    ElMessage.success({ message: `${label} 已生效`, duration: 1500, grouping: true })
+    loadStatus()
+  } else {
+    ElMessage.error(`${label} 保存失败：` + fail(r))
+    loadSettings()   // 回滚到服务端实际值
+  }
 }
 
 /* ================= 生命周期 ================= */
@@ -408,45 +446,114 @@ onMounted(() => {
 onBeforeUnmount(() => { if (pollTimer) clearInterval(pollTimer); if (bgTimer) clearInterval(bgTimer) })
 
 import { WarningFilled, CircleCheckFilled, Warning } from '@element-plus/icons-vue'
-void Clock; void Search; void Files; void Timer; void VideoPlay; void RefreshRight; void Delete; void Document; void Setting; void Moon; void Sunny; void Odometer; void Coin; void FolderOpened; void VideoPause; void Warning
+void Clock; void Search; void Files; void Timer; void VideoPlay; void RefreshRight; void Delete; void Document; void Setting; void Odometer; void Coin; void FolderOpened; void VideoPause; void Warning
 void Download; void Loading; void SuccessFilled; void CircleCloseFilled; void RemoveFilled; void MoreFilled
 void Box; void RefreshLeft; void CircleCheck
 </script>
 
 <template>
   <div class="app-shell">
-    <!-- 顶栏 -->
-    <header class="app-topbar">
-      <div class="brand">
-        <span class="logo"><el-icon :size="16"><Lock /></el-icon></span>
-        飞牛安全中心
-      </div>
-      <el-tag v-if="status" size="small" type="info" effect="plain" round>v{{ status.version }}</el-tag>
-      <div style="flex:1"></div>
-      <el-tooltip :content="dark ? '切换浅色' : '切换深色'" placement="bottom">
-        <el-button :icon="dark ? Sunny : Moon" circle text @click="dark = !dark" />
-      </el-tooltip>
-    </header>
-
     <div class="app-body">
-      <!-- 侧栏 -->
+      <!-- 侧栏：飞牛窗口已自带标题栏，这里不再重复做头部；底部只展示版本 -->
       <aside class="app-side">
         <el-menu :default-active="page" @select="loadPage" class="side-menu">
           <el-menu-item v-for="n in navs" :key="n.id" :index="n.id">
             <el-icon><component :is="n.icon" /></el-icon>
-            <span>{{ n.label }}</span>
-            <el-badge v-if="n.id === 'virus' && untreatedCount" :value="untreatedCount" :max="99" style="margin-left:auto" />
+            <template #title>
+              <span class="nav-title">
+                <span>{{ n.label }}</span>
+                <el-badge v-if="n.id === 'virus' && untreatedCount" class="nav-badge" :value="untreatedCount" :max="99" />
+              </span>
+            </template>
           </el-menu-item>
         </el-menu>
         <div class="spacer"></div>
         <div class="side-foot">
-          <template v-if="status">{{ status.euid === 0 ? 'UID 0（root）' : '非 root 运行' }}<br>{{ status.data_dir }}</template>
+          <div class="side-ver">飞牛安全中心 <b>v{{ status ? status.version : '—' }}</b></div>
+          <div class="side-dark">
+            <span>{{ dark ? '深色模式' : '浅色模式' }}</span>
+            <el-switch :model-value="dark" size="small" @change="dark = !dark" />
+          </div>
         </div>
       </aside>
 
       <!-- 内容 -->
       <main class="app-main">
         <div class="page-wrap">
+          <!-- ======= 独立扫描页（进行中 + 结果） ======= -->
+          <template v-if="page === 'scanning'">
+            <div class="scan-stage" :class="{ done: scanDone, bad: scanDone && scanFindings.length > 0 }">
+              <!-- 放大镜扫描动效：运行时晃动，结束后静止 -->
+              <div class="lens-wrap">
+                <svg class="lens" :class="{ sweep: running }" viewBox="0 0 120 120" width="120" height="120" aria-hidden="true">
+                  <circle class="lens-pulse" cx="52" cy="50" r="30" />
+                  <circle class="lens-ring" cx="52" cy="50" r="30" />
+                  <line class="lens-handle" x1="74" y1="72" x2="100" y2="98" />
+                  <path class="lens-glint" d="M34 44 a22 22 0 0 1 20 -14" />
+                </svg>
+              </div>
+
+              <div class="scan-title">
+                <template v-if="scanDone">
+                  <el-icon class="res-ic" :class="scanFindings.length ? 'bad' : 'good'"><component :is="scanFindings.length ? WarningFilled : CircleCheckFilled" /></el-icon>
+                  {{ scanFindings.length ? `发现 ${scanFindings.length} 个威胁` : '未发现威胁' }}
+                </template>
+                <template v-else>{{ scan && scan.state === 'paused' ? '扫描已暂停' : '正在扫描' }}</template>
+              </div>
+              <div class="scan-sub">
+                <template v-if="scanDone">
+                  {{ MODE_LABEL[scan && scan.mode] || '扫描' }} 完成 · 共 {{ ((scan && scan.files) || 0).toLocaleString() }} 个文件 · 用时 {{ fmtDur((scan && scan.elapsed) || 0) }}
+                  <template v-if="scan && scan.error"> · <span style="color:var(--sec-red)">{{ scan.error }}</span></template>
+                </template>
+                <template v-else>{{ MODE_LABEL[scan && scan.mode] || '扫描' }} · 已扫描 {{ ((scan && scan.files) || 0).toLocaleString() }} 个文件 · 发现 {{ (scan && scan.findings) || 0 }} 个威胁 · 用时 {{ fmtDur((scan && scan.elapsed) || 0) }}</template>
+              </div>
+
+              <!-- 进度条：运行中实进度 + 当前文件；完成后满格 -->
+              <div class="scan-bar-wrap">
+                <el-progress :percentage="scanProgress" :stroke-width="10" :status="scanDone ? (scanFindings.length ? 'warning' : 'success') : undefined"
+                  :striped="running" :striped-flow="running" :duration="6" :text-inside="false" />
+                <div class="scan-cur" v-if="running">{{ scan && scan.current ? scan.current : '正在准备…' }}</div>
+              </div>
+
+              <!-- 运行中：最近发现实时滚动 -->
+              <el-card v-if="running && scanFindings.length" shadow="never" class="scan-live">
+                <template #header><div style="display:flex;align-items:center;gap:10px"><b>已发现</b><el-tag type="danger" size="small" effect="dark">{{ scanFindings.length }}</el-tag></div></template>
+                <el-table :data="scanFindings.slice(-6).reverse()" size="small">
+                  <el-table-column label="文件" min-width="320"><template #default="{ row }"><span class="path-cell">{{ row.path }}</span></template></el-table-column>
+                  <el-table-column prop="engine" label="引擎" width="110" />
+                  <el-table-column label="威胁名" width="190"><template #default="{ row }"><el-tag type="danger" size="small">{{ row.signature || row.name }}</el-tag></template></el-table-column>
+                </el-table>
+              </el-card>
+
+              <!-- 结果：完整列表 + 处置入口 -->
+              <el-card v-if="scanDone" shadow="never" class="scan-result">
+                <template #header>
+                  <div style="display:flex;align-items:center;gap:10px">
+                    <b>扫描结果</b>
+                    <span style="color:var(--el-text-color-secondary);font-size:12px">{{ scanFindings.length ? '可直接隔离，或到「威胁」页统一处置' : '所有文件均安全' }}</span>
+                    <div style="flex:1"></div>
+                    <el-button v-if="scanFindings.length" size="small" type="primary" plain @click="loadPage('virus')">前往威胁页</el-button>
+                  </div>
+                </template>
+                <el-empty v-if="!scanFindings.length" :description="`已检查 ${((scan && scan.files) || 0).toLocaleString()} 个文件，未发现威胁`" :image-size="90" />
+                <el-table v-else :data="scanFindings" size="small" max-height="380">
+                  <el-table-column label="文件" min-width="320"><template #default="{ row }"><span class="path-cell">{{ row.path }}</span></template></el-table-column>
+                  <el-table-column prop="engine" label="引擎" width="110" />
+                  <el-table-column label="威胁名" width="190"><template #default="{ row }"><el-tag type="danger" size="small">{{ row.signature || row.name }}</el-tag></template></el-table-column>
+                  <el-table-column label="操作" width="100" fixed="right">
+                    <template #default="{ row }"><el-button size="small" type="warning" plain :loading="qBusy === row.path" @click="quarantineOne(row)">隔离</el-button></template>
+                  </el-table-column>
+                </el-table>
+              </el-card>
+
+              <div class="scan-actions">
+                <el-button v-if="running" type="danger" plain :icon="VideoPause" @click="cancelScan">停止扫描</el-button>
+                <el-button v-else type="primary" :icon="RefreshRight" :disabled="enginesOn === 0" @click="rescanSame">再扫一次</el-button>
+                <el-button @click="leaveScanPage">{{ running ? '转到后台' : '返回概览' }}</el-button>
+              </div>
+            </div>
+          </template>
+
           <!-- ======= 安全概览 ======= -->
           <template v-if="page === 'home'">
             <div class="sec-hero" :class="hero.cls">
@@ -488,9 +595,15 @@ void Box; void RefreshLeft; void CircleCheck
                   <div><div class="t">定时扫描</div><div class="d">每天 / 每周自动运行</div></div>
                 </div>
               </div>
-              <el-progress
-                v-if="running" :percentage="100" :stroke-width="6" :show-text="false" status="striped-flow" striped-flow
-                style="margin-top:16px" />
+              <!-- 扫描进行中：显示进度并提供入口进入独立扫描页 -->
+              <div v-if="running" class="scan-inline" @click="page = 'scanning'">
+                <el-progress :percentage="scanProgress" :stroke-width="8" :show-text="false" striped striped-flow :duration="6" />
+                <div class="scan-inline-txt">
+                  <el-icon class="spin"><Loading /></el-icon>
+                  {{ MODE_LABEL[scan.mode] || '扫描' }}进行中 · {{ (scan.files || 0).toLocaleString() }} 个文件 · 发现 {{ scan.findings || 0 }} 个
+                  <span style="margin-left:auto;color:var(--el-color-primary)">查看进度 →</span>
+                </div>
+              </div>
               <div v-if="lastScan" style="margin-top:16px;border-top:1px solid var(--el-border-color-lighter);padding-top:14px">
                 <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
                   <b style="font-size:13px">上次扫描</b>
@@ -804,7 +917,7 @@ void Box; void RefreshLeft; void CircleCheck
               <el-alert v-if="!treeLoading && !treeRoots.length" type="warning" :closable="false"
                 title="没有可扫描的目录" description="请在飞牛「设置 → 应用访问权限」中给「飞牛安全中心」授权共享文件夹" />
               <el-tree-v2 v-else v-loading="treeLoading" :data="treeRoots" :props="treeProps" lazy :load="loadTreeNode"
-                show-checkbox node-key="path" :height="320" @check="(d, c) => schedTreeChecked = c.checkedNodes" style="width:100%" />
+                show-checkbox node-key="path" :height="320" @check="(_d, c) => schedTreeChecked = c.checkedNodes" style="width:100%" />
               <template #footer>
                 <span style="float:left;color:var(--el-text-color-secondary);font-size:12px;line-height:32px">已选 {{ schedForm.roots.length || schedTreeChecked.length }} 个目录</span>
                 <el-button @click="schedTreeVisible = false">取消</el-button>
@@ -841,16 +954,17 @@ void Box; void RefreshLeft; void CircleCheck
 
           <!-- ======= 设置 ======= -->
           <template v-if="page === 'settings'">
+            <!-- 所有开关/选项即时生效（改动即 POST /api/settings），不设保存按钮 -->
             <el-card shadow="never" style="margin-bottom:20px">
               <template #header><b>病毒库自动更新</b></template>
               <el-form label-width="150px" style="max-width:520px">
                 <el-form-item label="ClamAV 自动更新">
-                  <el-switch v-model="setForm.avAuto" style="margin-right:14px" />
-                  <el-time-select v-model="setForm.avTime" start="00:00" step="00:15" end="23:45" :disabled="!setForm.avAuto" style="width:120px" />
+                  <el-switch v-model="setForm.avAuto" style="margin-right:14px" @change="applySettings('ClamAV 自动更新')" />
+                  <el-time-select v-model="setForm.avTime" start="00:00" step="00:15" end="23:45" :disabled="!setForm.avAuto" style="width:120px" @change="applySettings('ClamAV 更新时间')" />
                 </el-form-item>
                 <el-form-item label="YARA-X 自动更新">
-                  <el-switch v-model="setForm.yaraAuto" style="margin-right:14px" />
-                  <el-time-select v-model="setForm.yaraTime" start="00:00" step="00:15" end="23:45" :disabled="!setForm.yaraAuto" style="width:120px" />
+                  <el-switch v-model="setForm.yaraAuto" style="margin-right:14px" @change="applySettings('YARA-X 自动更新')" />
+                  <el-time-select v-model="setForm.yaraTime" start="00:00" step="00:15" end="23:45" :disabled="!setForm.yaraAuto" style="width:120px" @change="applySettings('YARA-X 更新时间')" />
                 </el-form-item>
               </el-form>
             </el-card>
@@ -858,11 +972,11 @@ void Box; void RefreshLeft; void CircleCheck
               <template #header><b>扫描</b></template>
               <el-form label-width="150px" style="max-width:560px">
                 <el-form-item label="单文件上限 (MB)">
-                  <el-input-number v-model="setForm.maxSize" :min="0" :max="4096" :step="64" controls-position="right" style="width:160px" />
+                  <el-input-number v-model="setForm.maxSize" :min="0" :max="4096" :step="64" controls-position="right" style="width:160px" @change="applySettings('单文件上限')" />
                   <span style="margin-left:10px;color:var(--el-text-color-secondary);font-size:12px">超过该大小的文件跳过，0 为不限制</span>
                 </el-form-item>
                 <el-form-item label="ClamAV 空闲回收(分)">
-                  <el-input-number v-model="setForm.idle" :min="1" :max="240" controls-position="right" style="width:160px" />
+                  <el-input-number v-model="setForm.idle" :min="1" :max="240" controls-position="right" style="width:160px" @change="applySettings('空闲回收')" />
                   <span style="margin-left:10px;color:var(--el-text-color-secondary);font-size:12px">空闲超过该时间后停止 clamd 释放内存，扫描时自动拉起</span>
                 </el-form-item>
               </el-form>
@@ -875,10 +989,7 @@ void Box; void RefreshLeft; void CircleCheck
               </div>
             </el-card>
             <el-card shadow="never">
-              <template #header>
-                <div style="display:flex;align-items:center"><b>关于</b><div style="flex:1"></div>
-                  <el-button type="primary" @click="saveSettings">保存设置</el-button></div>
-              </template>
+              <template #header><b>关于</b></template>
               <el-descriptions :column="1" border size="small" style="max-width:640px">
                 <el-descriptions-item label="版本">{{ status ? 'v' + status.version : '—' }}</el-descriptions-item>
                 <el-descriptions-item label="运行身份">{{ status ? (status.euid === 0 ? 'UID 0（root，异常）' : 'UID ' + status.euid + '（非 root）') : '—' }}</el-descriptions-item>
@@ -896,7 +1007,7 @@ void Box; void RefreshLeft; void CircleCheck
       <el-alert v-if="!treeLoading && !treeRoots.length" type="warning" :closable="false"
         title="没有可扫描的目录" description="请在飞牛「设置 → 应用访问权限」中给「飞牛安全中心」授权共享文件夹" />
       <el-tree-v2 v-else v-loading="treeLoading" :data="treeRoots" :props="treeProps" lazy :load="loadTreeNode"
-        show-checkbox node-key="path" :height="320" @check="(d, c) => treeChecked = c.checkedNodes" style="width:100%" />
+        show-checkbox node-key="path" :height="320" @check="(_d, c) => treeChecked = c.checkedNodes" style="width:100%" />
       <template #footer>
         <span style="float:left;color:var(--el-text-color-secondary);font-size:12px;line-height:32px">已选 {{ treeChecked.length }} 个目录</span>
         <el-button @click="treeVisible = false">取消</el-button>

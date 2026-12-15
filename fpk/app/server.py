@@ -169,23 +169,27 @@ def _history(limit=50):
 
 # ---------------- 扫描 ----------------
 
-def _quick_roots():
-    """快速扫描：当前用户主目录 + 公共共享目录。只取飞牛真实存在的路径。"""
-    cands = []
-    for base in ("/vol1/@home", "/vol2/@home"):
-        if os.path.isdir(base):
-            try:
-                cands.extend(os.path.join(base, d) for d in os.listdir(base) if os.path.isdir(os.path.join(base, d)))
-            except OSError:
-                pass
-    for base in ("/vol1/共享文件夹", "/vol1/共享目录", "/vol2/共享文件夹"):
-        if os.path.isdir(base):
-            cands.append(base)
-    return cands
+def _quick_roots(uid=None):
+    """快速扫描：授权目录中「用户主目录」与「共享文件夹」类的顶层目录（飞牛语义路径可识别时），
+    否则退化为全部授权目录。只取飞牛真实存在的路径，不扫未授权区域。"""
+    roots = _full_roots(uid)
+    sem = fnos_api.semantic_paths(roots) if fnos_api.available() else {}
+    # semanticPath 形如 "/我的文件/xxx"（用户主目录）或 "/共享文件夹/xxx"（管理员共享）；
+    # 快速扫描优先取这两类，其它授权目录（如外部磁盘根）留给全盘扫描
+    picked = [p for p in roots if sem.get(p, "").startswith(("/我的文件", "/我的空间", "/共享文件夹", "/共享"))]
+    return picked or list(roots)
 
 
-def _full_roots():
-    return [os.path.join("/vol%d" % i) for i in range(1, 9) if os.path.isdir("/vol%d" % i)]
+def _full_roots(uid=None):
+    """全盘扫描 = 飞牛授权给本应用的全部目录（设计原则：只碰授权目录，不扫系统盘/其它用户数据）。
+    开放 API 不可用且无授权时回退到已挂载的 /volN（老版本行为），避免「全盘」按钮完全不可用。"""
+    dev = _dev_roots()
+    if dev:
+        return dev
+    r = authorized_roots(uid)
+    if r:
+        return list(r)
+    return ["/vol%d" % i for i in range(1, 9) if os.path.isdir("/vol%d" % i)]
 
 
 def _dev_roots():
@@ -299,15 +303,15 @@ def start_scan(mode, paths=None, uid=None, source="manual"):
                 return False, "以下目录不在飞牛授权给本应用的范围内：%s" % bad[0], None
             roots = list(paths)
         elif mode == "full":
-            roots = _full_roots()
+            roots = _full_roots(uid)
         else:
-            roots = _quick_roots()
+            roots = _quick_roots(uid)
         if not roots:
             return False, "没有可扫描的目录（未授权或存储卷未挂载）", None
         if not s.get("engine_av", True) and not s.get("engine_yara", True):
             return False, "两个引擎都已关闭，请在「设置」里至少开启一个", None
         _findings = []
-        _last = {"mode": mode, "source": source, "started": int(time.time()), "state": "running"}
+        _last = {"mode": mode, "source": source, "started": int(time.time()), "state": "running", "paths": list(roots)}
         _ctl = _engine.start(roots, _opts_for(mode, s), on_progress=_on_progress, on_finding=_on_finding)
         if _ctl is None:
             return False, "引擎忙", None
@@ -328,6 +332,7 @@ def scan_status():
             snap["mode"] = _last.get("mode")
             snap["source"] = _last.get("source")
             snap["started"] = _last.get("started")
+            snap["paths"] = _last.get("paths") or []   # 本次扫描实际目录（「再扫一次」用）
         # 本次扫描明细只来自 ctl.findings；上次扫描用 _last 冻结的明细（不含之后进来的实时防护记录，否则两者混在一起且随时间膨胀）
         if _ctl is not None:
             snap["findings_detail"] = list(_ctl.findings)[:200]

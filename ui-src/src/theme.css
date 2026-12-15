@@ -16,27 +16,61 @@ body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC",
 
 #app { height: 100vh; }
 
-/* 主框架：顶栏 + 侧栏（el-menu）+ 内容 */
+/* 主框架：侧栏（el-menu）+ 内容。飞牛窗口自带标题栏，不做自绘头部 */
 .app-shell { display: flex; flex-direction: column; height: 100vh; background: var(--el-bg-color-page); }
-.app-topbar {
-  height: 52px; flex: none; display: flex; align-items: center; gap: 12px; padding: 0 20px;
-  background: var(--el-bg-color); border-bottom: 1px solid var(--el-border-color-light);
-}
-.brand { display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 600; color: var(--el-text-color-primary); }
-.brand .logo {
-  width: 28px; height: 28px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center;
-  background: var(--sec-green); color: #fff;
-}
 .app-body { flex: 1; display: flex; min-height: 0; }
 .app-side {
   width: 208px; flex: none; background: var(--el-bg-color); border-right: 1px solid var(--el-border-color-light);
-  display: flex; flex-direction: column; padding: 12px 10px;
+  display: flex; flex-direction: column; padding: 12px 10px 10px;
 }
 .app-side .el-menu { border-right: 0; flex: none; }
 .app-side .spacer { flex: 1; }
-.side-foot { padding: 10px 12px; font-size: 12px; color: var(--el-text-color-secondary); line-height: 1.7; word-break: break-all; }
+/* 侧栏底部：只放版本 + 主题切换（不再展示运行身份/数据目录） */
+.side-foot { padding: 10px 12px 4px; font-size: 12px; color: var(--el-text-color-secondary); line-height: 1.7; }
+.side-ver b { font-variant-numeric: tabular-nums; color: var(--el-text-color-primary); font-weight: 600; }
+.side-dark { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; white-space: nowrap; }
+.side-dark .el-switch { flex: none; height: 20px; }
+.side-dark .el-switch__core { min-width: 34px; height: 18px; }
+.side-dark .el-switch__core .el-switch__action { width: 14px; height: 14px; }
+/* 导航项文字与角标同行：用 flex 行承载，角标不再被 el-menu 的 inline-flex 挤到下一行 */
+.nav-title { display: inline-flex; align-items: center; gap: 8px; height: 100%; vertical-align: middle; }
+.nav-badge { display: inline-flex; align-items: center; }
+.nav-badge .el-badge__content { position: static; transform: none; vertical-align: middle; height: 18px; line-height: 16px; padding: 0 6px; }
 .app-main { flex: 1; min-width: 0; overflow-y: auto; padding: 24px 28px 40px; }
 .page-wrap { max-width: 980px; margin: 0 auto; }
+
+/* ===== 独立扫描页 ===== */
+.scan-stage { max-width: 760px; margin: 28px auto 0; display: flex; flex-direction: column; align-items: center; }
+.scan-stage.done { margin-top: 36px; }
+.lens-wrap { width: 150px; height: 150px; display: flex; align-items: center; justify-content: center; margin-bottom: 6px; }
+.lens { overflow: visible; }
+.scan-stage { --lens: var(--sec-green); --lens-soft: var(--sec-green-soft); }
+.scan-stage.done.bad { --lens: var(--sec-red); --lens-soft: rgba(217, 48, 37, .12); }
+.lens-ring, .lens-handle { fill: none; stroke: var(--lens); stroke-width: 7; stroke-linecap: round; }
+.lens-glint { fill: none; stroke: #fff; stroke-width: 3; stroke-linecap: round; opacity: .55; }
+.lens-pulse { fill: var(--lens-soft); stroke: none; transform-origin: 52px 50px; }
+/* 放大镜「晃动」：小幅旋转 + 位移循环（模拟扫视），脉冲同步呼吸 */
+.lens.sweep { animation: lensSweep 1.6s ease-in-out infinite; }
+.lens.sweep .lens-pulse { animation: lensPulse 1.6s ease-in-out infinite; }
+@keyframes lensSweep {
+  0%   { transform: translate(-7px, 3px) rotate(-9deg); }
+  25%  { transform: translate(6px, -4px) rotate(6deg); }
+  50%  { transform: translate(8px, 5px) rotate(9deg); }
+  75%  { transform: translate(-6px, -3px) rotate(-6deg); }
+  100% { transform: translate(-7px, 3px) rotate(-9deg); }
+}
+@keyframes lensPulse { 0%, 100% { transform: scale(.86); opacity: .9; } 50% { transform: scale(1.04); opacity: .6; } }
+.scan-title { font-size: 22px; font-weight: 600; color: var(--el-text-color-primary); display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.res-ic.good { color: var(--sec-green); }
+.res-ic.bad { color: var(--sec-red); }
+.scan-sub { margin-top: 6px; font-size: 13px; color: var(--el-text-color-secondary); font-variant-numeric: tabular-nums; text-align: center; }
+.scan-bar-wrap { width: 100%; margin-top: 22px; }
+.scan-cur { margin-top: 8px; font-size: 12px; color: var(--el-text-color-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.scan-live, .scan-result { width: 100%; margin-top: 22px; text-align: left; }
+.scan-actions { margin-top: 26px; display: flex; gap: 10px; }
+@media (prefers-reduced-motion: reduce) {
+  .lens.sweep, .lens.sweep .lens-pulse { animation: none; }
+}
 
 /* 安全状态横幅（Defender 风格大卡片） */
 .sec-hero {

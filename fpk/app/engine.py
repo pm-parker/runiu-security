@@ -367,6 +367,7 @@ class Engine:
             if ctl.opts.get("use_yara", True) and not self.yara_unavailable:
                 ctl.phase = "scanning"
                 self._flush_yara(ctl, None)
+            ctl.current = ""
         except ScanAbort:
             ctl.aborted = True
         except Exception as e:  # 引擎内部错误不能让线程死掉
@@ -379,6 +380,8 @@ class Engine:
                 except OSError:
                     pass
             ctl.done = True
+            ctl.phase = "done"
+            ctl.current = ""
             ctl.finished = time.time()
             if ctl.on_progress:
                 try:
@@ -388,14 +391,15 @@ class Engine:
             with self.lock:
                 self.active = None
 
-    def _scan(self, ctl):
-        opts = ctl.opts
-        bucket = TokenBucket(opts.get("max_read_bps", 0))
+    def _enumerate(self, ctl, opts):
+        """阶段 1：只做目录遍历 + lstat，收集待扫文件（不读内容），得到精确总量供进度条使用。
+        大目录下 lstat 本身很快（1 万文件 ~1s）；遍历期间每 0.5s 上报一次 phase=enumerate。"""
         max_size = int(opts.get("max_file_size", 256 * 1024 * 1024))
         follow = bool(opts.get("follow_symlinks", False))
         seen_dev_ino = set()
+        out = []
         n = 0
-        last_report: float = time.monotonic()
+        last_report = time.monotonic()
         for root in ctl.roots:
             root = os.path.realpath(root)
             if not os.path.isdir(root):
@@ -410,14 +414,14 @@ class Engine:
                     if depth >= int(opts["max_depth"]):
                         dirnames[:] = []
                 for fn in filenames:
-                    ctl.check()
-                    p = os.path.join(dirpath, fn)
                     n += 1
-                    if n % 32 == 0:
+                    if n % 64 == 0:
                         ctl.check()
                         if time.monotonic() - last_report > 0.5:
+                            ctl.current = "正在统计 " + dirpath
                             self._report(ctl)
                             last_report = time.monotonic()
+                    p = os.path.join(dirpath, fn)
                     try:
                         st = os.lstat(p)
                     except OSError:
@@ -434,18 +438,35 @@ class Engine:
                     if key in seen_dev_ino:
                         continue
                     seen_dev_ino.add(key)
-                    ctl.bytes_total += st.st_size
-                    ctl.check()
-                    hit = self._inspect(p, st, bucket, opts, ctl)
-                    if hit:
-                        ctl.findings.append(hit)
-                        if ctl.on_finding:
-                            try:
-                                ctl.on_finding(hit)
-                            except Exception:
-                                pass
-                        if opts.get("stop_on_first"):
-                            raise ScanAbort()
+                    out.append((p, st))
+        return out
+
+    def _scan(self, ctl):
+        opts = ctl.opts
+        bucket = TokenBucket(opts.get("max_read_bps", 0))
+        ctl.phase = "enumerate"
+        self._report(ctl)
+        files = self._enumerate(ctl, opts)
+        ctl.files_total = len(files)
+        ctl.bytes_total = sum(st.st_size for _, st in files)
+        ctl.phase = "scanning"
+        self._report(ctl)
+        last_report: float = time.monotonic()
+        for p, st in files:
+            ctl.check()
+            if time.monotonic() - last_report > 0.5:
+                self._report(ctl)
+                last_report = time.monotonic()
+            hit = self._inspect(p, st, bucket, opts, ctl)
+            if hit:
+                ctl.findings.append(hit)
+                if ctl.on_finding:
+                    try:
+                        ctl.on_finding(hit)
+                    except Exception:
+                        pass
+                if opts.get("stop_on_first"):
+                    raise ScanAbort()
         self._report(ctl)
 
     def _inspect(self, p, st, bucket, opts, ctl):
@@ -604,6 +625,7 @@ class Control:
         self.aborted = False
         self.error = None
         self.files_scanned = 0
+        self.files_total = 0      # 阶段 1 统计出的待扫文件总数（进度条分母）
         self.skipped = 0
         self.bytes_total = 0
         self.findings = []
@@ -651,8 +673,10 @@ class Control:
         return {
             "state": "cancelled" if (self.cancel_ev.is_set() or self.aborted) and self.done else ("done" if self.done else ("paused" if self.is_paused() else "running")),
             "phase": self.phase,
-            "files": files, "skipped": self.skipped, "bytes": self.bytes_total,
+            "files": files, "files_total": self.files_total, "skipped": self.skipped, "bytes": self.bytes_total,
             "findings": len(self.findings), "current": self.current,
+            # 真实进度：枚举阶段按 0 处理（很快），扫描阶段按已处理/总量
+            "progress": (round(files * 100.0 / self.files_total, 1) if self.files_total else (100.0 if self.done else 0.0)),
             "av_checked": self.av_checked, "av_errors": self.av_errors,
             "yara_checked": self.yara_checked, "yara_errors": self.yara_errors, "yara_error": self.yara_error,
             "elapsed": int((self.finished or time.time()) - self.started), "error": self.error,
