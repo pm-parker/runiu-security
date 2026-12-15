@@ -1,0 +1,113 @@
+<script setup>
+/* 4 · 目录防护：全局开关 + 受保护目录表（生效状态按：全局关 → 目录停用 → 无引擎 → 防护中）+ 添加/移除 */
+import { ref, reactive, computed, watch, onMounted } from 'vue'
+import { store, enginesEnabled, icon, toast, confirm, onPoll } from '../core.js'
+import { get, post, patch, del } from '../api.js'
+import Ic from '../components/Ic.vue'
+import Badge from '../components/Badge.vue'
+import Empty from '../components/Empty.vue'
+import Switch from '../components/Switch.vue'
+
+const prot = ref({ enabled: true, loading: true })
+const list = ref({ items: [], loading: true, err: '' })
+async function load() {
+  const [p, w] = await Promise.all([get('/protection'), get('/watches')])
+  prot.value.loading = false; list.value.loading = false
+  if (p.ok) prot.value.enabled = !!p.data.enabled
+  if (w.ok) { list.value.items = w.data.items || []; list.value.err = '' } else list.value.err = w.error.message
+}
+onMounted(load)
+onPoll(() => { load() })
+
+function blocked(w) {
+  if (!prot.value.enabled) return '全局防护已关闭'
+  if (!w.enabled) return '目录防护已停用'
+  if (!enginesEnabled.value.length) return '未启用检测引擎'
+  if (w.available === false) return '目录不可用'
+  return ''
+}
+const effectiveCount = computed(() => list.value.items.filter((w) => !blocked(w)).length)
+const globalBusy = ref(false)
+async function setGlobal(v) {
+  globalBusy.value = true
+  try {
+    const r = await patch('/protection', { enabled: v })
+    if (!r.ok) { toast(r.error.message); return }
+    prot.value.enabled = v
+  } finally { globalBusy.value = false }
+}
+async function toggleWatch(w, v) {
+  const r = await patch('/watches/' + encodeURIComponent(w.id), { enabled: v })
+  if (!r.ok) { toast(r.error.message); return }
+  w.enabled = v
+}
+function remove(w) {
+  confirm({
+    title: '移除防护目录？', confirmLabel: '确认移除', danger: true,
+    body: `将移除 <strong class="mono">${(w.displayPath || '').replace(/[&<>]/g, '')}</strong>，已有记录不受影响。`,
+    onConfirm: async () => { const r = await del('/watches/' + encodeURIComponent(w.id)); if (!r.ok) toast(r.error.message); toast('防护目录已移除'); await load() },
+  })
+}
+const picker = reactive({ open: false, items: [], value: '', loading: false, err: '' })
+async function openPicker() {
+  Object.assign(picker, { open: true, items: [], value: '', loading: true, err: '' })
+  const r = await get('/directories')
+  picker.loading = false
+  if (!r.ok) { picker.err = r.error.message; return }
+  picker.items = r.data.items || []
+}
+async function addDir() {
+  const d = picker.items.find((x) => x.id === picker.value)
+  if (!d) return
+  if (list.value.items.some((w) => w.directoryId === d.id)) { picker.err = '该目录已在防护列表中'; return }
+  const r = await post('/watches', { directoryId: d.id, enabled: true })
+  if (!r.ok) { picker.err = r.error.message; return }
+  picker.open = false
+  toast('已添加防护目录')
+  await load()
+}
+</script>
+
+<template>
+  <div class="wb-page ops-page">
+    <div class="page-heading"><div><h1>目录防护</h1><p>管理受保护目录，新文件写入后自动检查。</p></div>
+      <div class="heading-actions"><button type="button" class="btn primary" @click="openPicker"><Ic k="plus" :n="16" />添加目录</button></div></div>
+
+    <section class="panel ops-banner">
+      <span class="ops-icon"><Ic k="shield" :n="24" /></span>
+      <div><h2>全局目录防护</h2><p>{{ effectiveCount }} 个目录防护中 · {{ enginesEnabled.join(' + ') || '未启用检测引擎' }}</p></div>
+      <Switch :model-value="prot.enabled" label="全局目录防护" :disabled="globalBusy" @change="setGlobal" />
+    </section>
+
+    <section class="panel ops-panel">
+      <div class="panel-head"><div><h2>受保护目录</h2><p>已添加 {{ list.items.length }} 个目录</p></div></div>
+      <Empty v-if="list.loading" title="加载中" />
+      <div v-else-if="list.err" class="ops-note"><Ic k="alert" :n="16" /><span>{{ list.err }}</span></div>
+      <Empty v-else-if="!list.items.length" title="尚未添加目录" body="目录授权在飞牛「应用中心 → 儒牛安全中心 → 应用访问权限」中设置；授权后在这里启用防护。" />
+      <div v-else class="table-wrap"><table class="ops-table"><thead><tr><th>目录路径</th><th>生效状态</th><th>目录开关</th><th>操作</th></tr></thead>
+        <tbody><tr v-for="w in list.items" :key="w.id">
+          <td><div class="ops-dir"><Ic k="folder" :n="16" /><strong class="mono">{{ w.displayPath || w.directoryId }}</strong></div><small v-if="w.effectiveReason && w.effectiveReason !== 'active'">{{ w.effectiveReason }}</small></td>
+          <td><Badge :tone="blocked(w) ? 'neutral' : 'ok'">{{ blocked(w) || '防护中' }}</Badge></td>
+          <td><Switch :model-value="w.enabled" :label="w.displayPath" :disabled="!prot.enabled" @change="(v) => toggleWatch(w, v)" /></td>
+          <td><button type="button" class="btn quiet" @click="remove(w)"><Ic k="trash" :n="14" />移除</button></td>
+        </tr></tbody></table></div>
+    </section>
+    <div class="ops-note"><Ic k="info" :n="16" /><span>目录授权由飞牛管理：要新增监控目录，请先在飞牛应用设置中授权，再在这里添加。卷卸载或权限不足会显示为「目录不可用」。</span></div>
+
+    <dialog class="dialog" :open="picker.open" @cancel.prevent="picker.open = false">
+      <div class="dialog-head"><div><h2>添加受保护目录</h2></div><button class="icon-btn" type="button" aria-label="关闭弹窗" @click="picker.open = false"><Ic k="x" /></button></div>
+      <div class="dialog-body">
+        <p class="picker-intro">选择飞牛已授权给本应用的一个目录。</p>
+        <div v-if="picker.err" class="ops-note"><Ic k="alert" :n="16" /><span>{{ picker.err }}</span></div>
+        <Empty v-else-if="picker.loading" title="加载中" />
+        <Empty v-else-if="!picker.items.length" title="没有可用目录" body="请先在飞牛「应用中心 → 儒牛安全中心 → 应用访问权限」授权目录。" />
+        <div v-else class="path-list">
+          <label v-for="d in picker.items" :key="d.id" class="path-row" :class="{ selected: picker.value === d.id }">
+            <input v-model="picker.value" type="radio" name="watch-dir" :value="d.id"><Ic k="folder" :n="14" /><span class="mono">{{ d.displayPath }}</span>
+          </label>
+        </div>
+      </div>
+      <div class="dialog-footer"><button type="button" class="btn" @click="picker.open = false">取消</button><button type="button" class="btn primary" :disabled="!picker.value" @click="addDir">添加目录</button></div>
+    </dialog>
+  </div>
+</template>

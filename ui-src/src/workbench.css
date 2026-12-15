@@ -1,0 +1,54 @@
+/* The shell owns the window, page gutters and shared controls. */
+.wb-page {min-width:0; color:var(--fg); font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif; overflow-wrap:anywhere}
+.wb-page :where(h1,h2,p) {margin:0}
+.wb-page h1 {font-size:22px;font-weight:400}
+.wb-page h2 {font-size:16px;font-weight:400}
+.wb-page :where(strong,b) {font-weight:500}
+.wb-page .page-heading {margin:0;padding:0 0 18px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.wb-page .head-code {display:none}
+.wb-page .panel {min-width:0;margin:0;padding:0;border:0;border-top:1px solid var(--line);border-radius:0;background:transparent;box-shadow:none}
+.wb-page .panel-head {padding:17px 0 10px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border:0}
+.wb-page .panel-head p,.wb-page .page-heading p,.ops-banner p,.adm-release p,.ops-range,.ops-file,.adm-label {color:var(--sub)}
+.wb-page small {display:block;color:var(--sub);font-size:12px;line-height:1.6}
+.wb-page .empty {display:block;margin:0;padding:12px 0 18px;text-align:start;border:0;border-radius:0;background:none;box-shadow:none}
+.wb-page .empty-icon {display:none}
+.wb-page .empty p {margin:3px 0 0;color:var(--sub)}
+.ops-commands {border-block:1px solid var(--line)}
+.ops-command {display:grid;grid-template-columns:22px minmax(0,1fr) minmax(0,1fr) auto;align-items:center;gap:16px;padding:13px 0}
+.ops-command + .ops-command,.adm-line + .adm-line {border-top:1px solid var(--line)}
+.ops-icon,.adm-emblem,.adm-glyph {display:inline-flex;align-items:center;color:var(--sub);flex:none}
+.ops-actions,.adm-buttons,.ops-dir,.ops-counts,.ops-line,.adm-file,.adm-toolbar,.adm-number,.adm-search {display:flex;align-items:center;gap:8px}
+.ops-actions,.adm-buttons,.ops-counts,.adm-toolbar {flex-wrap:wrap}
+.ops-actions .btn,.adm-buttons .btn,.ops-command .btn {white-space:nowrap}
+.ops-note,.adm-note {display:flex;align-items:flex-start;gap:8px;color:var(--sub);font-size:13px;padding:12px 0}
+.ops-note svg,.adm-note svg,.ops-dir svg {flex:none;margin-top:2px}
+.adm-warn {color:var(--warn)}
+.ops-live {display:grid;gap:8px;padding:3px 0 18px;font-variant-numeric:tabular-nums}
+.ops-line,.adm-footer,.adm-line {justify-content:space-between}
+.ops-live progress {display:block;width:100%;height:6px;border:0;border-radius:0;background:#d7d9da;accent-color:#697174}
+.ops-live progress::-webkit-progress-bar {background:#d7d9da}
+.ops-live progress::-webkit-progress-value {background:#697174}
+.ops-live progress::-moz-progress-bar {background:#697174}
+.ops-counts {gap:5px;color:var(--sub);font-size:13px}.ops-counts b {margin-right:12px;color:var(--ink)}
+.ops-banner.panel,.adm-release.panel {display:flex;gap:14px;align-items:center;flex-wrap:wrap;padding:16px 0}
+.ops-banner .ops-toggle,.adm-release>.badge {margin-inline-start:auto}
+.ops-toggle i {width:12px;height:12px;display:inline-grid;place-content:center;border:1px solid currentColor;color:var(--sub)}
+.ops-toggle[aria-checked=true] i::after {content:'✓';font:13px/1 sans-serif;color:var(--good)}
+.ops-panel .table-wrap,.adm-scroll {display:block;width:100%;min-width:0;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain}
+.ops-table,.adm-table {width:100%;min-width:590px;border-collapse:collapse;font-size:14px;text-align:left;font-variant-numeric:tabular-nums}
+.wb-page :is(.ops-table,.adm-table) :is(th,td) {padding:9px 10px;vertical-align:middle;border:0;border-bottom:1px solid var(--line);text-align:start}
+.wb-page :is(.ops-table,.adm-table) th {white-space:nowrap;background:linear-gradient(#f4f4f4,#e8e9ea);color:var(--sub);font-weight:400;font-size:13px}
+.wb-page :is(.ops-table,.adm-table) tbody tr:last-child td {border-bottom:0}
+.ops-table .ops-dir,.adm-file>div {min-width:0}.ops-table td:first-child {max-width:330px}.adm-file {min-width:145px}.adm-path,.adm-sign {max-width:240px}.adm-path {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.adm-table .mono {white-space:nowrap}
+.ops-form,.ops-field,.adm-block {display:grid;min-width:0;gap:6px}.ops-form {gap:14px}.ops-field[hidden],#adm-degrade[hidden] {display:none}
+.ops-form input,.ops-form select,.adm-search,.adm-toolbar select,.adm-number input {box-sizing:border-box;min-width:0;max-width:100%;border:1px solid var(--line);border-radius:3px;background:#fafafa;color:var(--ink);padding:6px 9px;font:inherit}
+.ops-form :is(input,select) {width:100%}.ops-field .ops-actions input {flex:1}.ops-form .mono,.adm-detail dd {overflow-wrap:anywhere}
+.adm-search {flex:0 1 310px;padding:0 8px}.adm-search input {min-width:0;width:100%;color:inherit;border:0;background:transparent;font:inherit;padding:7px 0}.adm-search:focus-within {outline:2px solid var(--ink);outline-offset:1px}.adm-search input:focus {outline:none}
+.adm-toolbar {padding:4px 0 14px}.adm-count,.adm-footer>span {color:var(--sub);font-size:13px}.adm-count {padding:10px 0;border-top:1px solid var(--line)}
+.adm-line,.adm-footer {display:flex;align-items:center;gap:14px;padding:12px 0}.adm-footer {border-top:1px solid var(--line);flex-wrap:wrap}.adm-block {justify-items:start;padding:0 0 16px}.adm-block>.adm-note {padding:0 0 6px}
+.about-brand{display:block;flex:0 0 auto;line-height:0}.about-brand .app-icon-mark{display:block;width:58px;height:58px}.adm-product.panel{padding-block:20px}.adm-release h2 {font-size:21px}.adm-release p {font-size:13px}.adm-number {white-space:nowrap;color:var(--sub)}.adm-number input {width:78px}.adm-switch {width:17px;height:17px;flex:none;accent-color:var(--good)}
+.adm-detail {margin:0}.adm-detail>div {display:grid;grid-template-columns:5em minmax(0,1fr);gap:12px;padding:9px 0;border-bottom:1px solid var(--line)}.adm-detail dt {color:var(--sub)}.adm-detail dd {margin:0}.adm-notes {padding-inline-start:1.5em;line-height:1.8}
+@media(max-width:650px){
+ .ops-command {grid-template-columns:20px minmax(0,1fr) auto;gap:3px 10px}.ops-icon {grid-column:1}.ops-command .btn {grid-column:3;grid-row:1/3}.ops-range {grid-column:2;font-size:12px}.ops-range small {display:inline;margin-inline-start:5px}
+ .wb-page .panel-head {padding-top:14px}.adm-search {flex-basis:100%}.adm-file,.adm-table .mono {min-width:0}.adm-path {max-width:160px}.adm-number input {width:67px}
+}

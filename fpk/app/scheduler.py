@@ -115,7 +115,7 @@ class Scheduler:
             return [dict(v, id=k) for k, v in sorted(self.jobs.items())]
 
     def put(self, job):
-        """新增或更新。job: {id?, cron, mode, roots?, max_read_bps?, enabled?}。返回 job dict 或抛 ValueError。"""
+        """新增或更新。job: {id?, cron, mode, roots?, max_read_bps?, enabled?, name?, timezone?}。返回 job dict 或抛 ValueError。"""
         spec = parse_cron(job["cron"])
         jid = str(job.get("id") or ("job_" + time.strftime("%Y%m%d%H%M%S")))
         rec = {
@@ -125,6 +125,8 @@ class Scheduler:
             "roots": list(job.get("roots") or []),
             "max_read_bps": int(job.get("max_read_bps") or 0),
             "enabled": bool(job.get("enabled", True)),
+            "name": job.get("name") or None,
+            "timezone": job.get("timezone") or None,
             "next": next_run(spec, time.time()),
         }
         with self.lock:

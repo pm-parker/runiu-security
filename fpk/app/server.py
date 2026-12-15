@@ -28,6 +28,9 @@ import guard  # noqa: E402
 import scheduler  # noqa: E402
 import clamd  # noqa: E402
 import engine_yara  # noqa: E402
+import tasks  # noqa: E402
+import detections as detmod  # noqa: E402
+import api_v1  # noqa: E402
 
 APP_DEST = os.environ.get("TRIM_APPDEST", os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.environ.get("TRIM_PKGVAR") or os.path.join(APP_DEST, "var")
@@ -35,6 +38,12 @@ SOCKET_PATH = os.environ.get("DEFEND_SOCKET", os.path.join(APP_DEST, "app.sock")
 
 
 import quarantine
+
+
+# 隔离区目录名：儒牛安全中心-隔离区（兼容改名前的「飞牛安全中心-隔离区」），后缀 .runiu
+QUARANTINE_DIRNAME = "\u9646\u725b\u5b89\u5168\u4e2d\u5fc3-\u9694\u79bb\u533a"
+QUARANTINE_DIRNAMES = (QUARANTINE_DIRNAME, "\u98de\u725b\u5b89\u5168\u4e2d\u5fc3-\u9694\u79bb\u533a")
+QUAR_SUFFIX = ".runiu"
 
 
 def _pkg_version() -> str:
@@ -63,6 +72,7 @@ SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
 WATCH_QUEUE = os.path.join(DATA_DIR, "watch-queue.jsonl")
 WATCH_PID = os.path.join(DATA_DIR, "watcher.pid")
 WATCH_ROOTS = os.path.join(DATA_DIR, "watch-roots.json")
+WATCH_DISABLED = os.path.join(DATA_DIR, "watch-disabled.json")   # 用户逐目录关闭的监控（v1 /watches PATCH enabled=false）
 WATCH_STATE = os.path.join(DATA_DIR, "watcher-state.json")  # 守护状态：退出原因/重启次数/上次启动时间
 # watcher 子进程退出后的退避重启节奏（秒）。连续失败超过 WATCH_MAX_FAILS 次才置 faulted，不再无限拉起。
 WATCH_BACKOFF = (2, 5, 10, 30, 60, 120)
@@ -92,6 +102,9 @@ DEFAULTS = {
 
 _lock = threading.RLock()
 _engine = engine.Engine(DATA_DIR)
+_tasks = tasks.ScanStore(DATA_DIR)
+_idem = tasks.IdempotencyStore(DATA_DIR)
+_dets = detmod.DetectionStore(DATA_DIR)
 _ctl = None  # 当前扫描 Control
 _last = None  # 上次扫描快照
 _findings = []  # 本次/上次扫描发现（内存 + history 落盘）
@@ -234,12 +247,34 @@ def path_allowed(path, uid, roots_cache):
     return False
 
 
-def _opts_for(mode, s):
+def _opts_for(mode, s, extra=None):
     o = {"max_read_bps": s.get("max_read_bps", 0), "max_file_size": s.get("max_file_size", 0),
          "use_av": bool(s.get("engine_av", True)), "use_yara": bool(s.get("engine_yara", True))}
     if mode == "quick":
         o["max_depth"] = int(s.get("quick_depth", 6))
+    if extra:
+        o.update(extra)
     return o
+
+
+def path_allowed_for(uid):
+    """返回 path -> bool 判定器（契约：按读取者授权裁剪 displayPath，聚合接口不泄露未授权路径）。"""
+    cache = {"roots": authorized_roots(uid)}
+
+    def _vis(p):
+        if not p:
+            return False
+        try:
+            # 已授权目录本身或其子路径可见；不要求是目录（文件也要能判定）
+            rp = os.path.realpath(p)
+            for r in cache["roots"] or []:
+                rr = os.path.realpath(r)
+                if rp == rr or rp.startswith(rr.rstrip("/") + "/"):
+                    return True
+        except OSError:
+            return False
+        return False
+    return _vis
 
 
 def _on_progress(snap):
@@ -247,6 +282,19 @@ def _on_progress(snap):
     prev = (_last or {}).get("state")
     _last = dict(snap, mode=(_last or {}).get("mode") if _last else None)
     _last["state"] = snap["state"]
+    # 同步扫描任务（契约 /scans）：运行期计数每 0.5s 落一次；终态由 finish() 一次性写入
+    tid = snap.get("scan_id") or _current_task_id()
+    if tid:
+        tstate = snap.get("task_state") or snap.get("state")
+        if tstate in tasks.TERMINAL:
+            _tasks.finish(tid, tstate, error={"code": "SCAN_FAILED", "message": snap.get("error")} if snap.get("error") else None,
+                          stop_reason="user" if tstate == "stopped" else None,
+                          counts={"scanned_files": snap.get("files", 0), "skipped_files": snap.get("skipped", 0),
+                                  "detected_files": snap.get("findings", 0), "progress_percent": snap.get("progress")})
+        else:
+            _tasks.update(tid, state=tstate, progress_percent=snap.get("progress"),
+                          scanned_files=snap.get("files", 0), skipped_files=snap.get("skipped", 0),
+                          detected_files=snap.get("findings", 0), current_file_path=snap.get("current") or None)
     # 终态落一条 history（UI「上次扫描」面板与日志页都消费它）；每秒多次回调只会在跨到终态时触发一次
     if snap.get("state") in ("done", "cancelled") and prev not in ("done", "cancelled"):
         _append_history({
@@ -257,9 +305,26 @@ def _on_progress(snap):
         })
 
 
+def _current_task_id():
+    t = _tasks.active()
+    return t["id"] if t else None
+
+
 def _on_finding(hit):
     _findings.append(hit)
     _append_history({"kind": "finding", "mode": (_last or {}).get("mode"), **hit})
+    # 检出与隔离对象是两个资源：这里只建检出（不可变），隔离由 /quarantine 另建
+    tid = _current_task_id()
+    try:
+        d = _dets.record(hit, source="scan", scan_id=tid)
+        hit["det_id"] = d["id"]
+        if tid:
+            t = _tasks.get(tid) or {}
+            ids = list(t.get("detection_ids") or [])
+            ids.append(d["id"])
+            _tasks.update(tid, detection_ids=ids[-200:])
+    except Exception as e:  # noqa: BLE001 - 检出落盘失败不应中断扫描
+        _append_history({"kind": "detection_persist_failed", "error": repr(e)[:200]})
 
 
 def _finding_meta(path, sha256):
@@ -287,13 +352,36 @@ def _quarantine_roots(uid):
     return [p for p in (r or []) if p and os.path.isdir(p)]
 
 
-def start_scan(mode, paths=None, uid=None, source="manual"):
-    """mode: quick | full | custom。custom 必须给 paths 且每个都在授权边界内。"""
+def quarantine_finding(d):
+    """按 detection 记录隔离一个文件（v1 契约层用）。d: DetectionStore 里的记录（含 path/sha256）。返回 quarantine.quarantine() 的结果。"""
+    p = d.get("path") or ""
+    if not p:
+        raise quarantine.QuarantineError("bad_request", "检出记录缺少文件路径")
+    meta = _finding_meta(p, d.get("sha256"))
+    meta.update({"signature": d.get("signature") or meta.get("signature"), "engine": d.get("engine") or meta.get("engine")})
+    r = quarantine.quarantine(DATA_DIR, p, _quarantine_roots(None), meta)
+    _findings[:] = [f for f in _findings if not (isinstance(f, dict) and (f.get("path") == p or (r.get("sha256") and f.get("sha256") == meta.get("sha256"))))]
+    _append_history({"kind": "quarantine", "action": "quarantine", "path": p, "to": r["qpath"], "size": r.get("size"),
+                     "signature": meta.get("signature"), "engine": meta.get("engine"), "detection_id": d.get("id")})
+    # 检出与隔离对象是两个资源，用 quarantineId 关联：必须把关联写回检出，否则 UI 拿不到 disposition 状态
+    did = d.get("id")
+    if did:
+        _dets.set_quarantine(did, detmod.quarantine_id(r["qpath"]), qpath=r["qpath"], orig=p)
+    return r
+
+
+def scheduler_parse_cron(expr):
+    return scheduler.parse_cron(expr)
+
+
+def start_scan(mode, paths=None, uid=None, source="manual", extra_opts=None, directory_id=None, schedule_id=None):
+    """mode: quick | full | custom。custom 必须给 paths 且每个都在授权边界内。
+    返回 (ok, msg, task|None)；task 是 tasks.ScanStore 的持久任务（契约 /api/v1/scans）。"""
     global _ctl, _last, _findings
     s = settings()
     with _lock:
         if _ctl and not _ctl.done:
-            return False, "已有扫描在进行中", _ctl.snapshot()
+            return False, "已有扫描在进行中", _tasks.active()
         if mode == "custom":
             if not paths:
                 return False, "未选择扫描目录", None
@@ -310,14 +398,31 @@ def start_scan(mode, paths=None, uid=None, source="manual"):
             return False, "没有可扫描的目录（未授权或存储卷未挂载）", None
         if not s.get("engine_av", True) and not s.get("engine_yara", True):
             return False, "两个引擎都已关闭，请在「设置」里至少开启一个", None
+        opts = _opts_for(mode, s, extra_opts)
+        try:
+            task = _tasks.create(mode, source=source, schedule_id=schedule_id, target_directory_id=directory_id,
+                                 display_paths=list(roots), paths=list(roots), opts=opts,
+                                 snapshot={"clamav": clamd.db_version(), "yara": engine_yara.db_version()})
+        except tasks.TaskError as e:
+            return False, e.message, None
         _findings = []
         _last = {"mode": mode, "source": source, "started": int(time.time()), "state": "running", "paths": list(roots)}
-        _ctl = _engine.start(roots, _opts_for(mode, s), on_progress=_on_progress, on_finding=_on_finding)
+        _ctl = _engine.start(roots, opts, on_progress=_on_progress, on_finding=_on_finding, scan_id=task["id"])
         if _ctl is None:
+            _tasks.finish(task["id"], "failed", error={"code": "ENGINE_BUSY", "message": "引擎忙", "retryable": True})
             return False, "引擎忙", None
-        _append_history({"kind": "scan_start", "mode": mode, "source": source, "roots": roots[:8]})
+        _ctl.on_pause = _on_pause_state
+        _tasks.update(task["id"], state="running", started_ts=time.time())
+        _append_history({"kind": "scan_start", "mode": mode, "source": source, "roots": roots[:8], "scan_id": task["id"]})
     touch_av()
-    return True, "ok", _ctl.snapshot()
+    return True, "ok", _tasks.get(task["id"])
+
+
+def _on_pause_state(ctl, paused):
+    """引擎在文件安全边界真正进入/离开 paused 时的回执（契约：服务确认前 UI 不能显示已暂停）。"""
+    tid = getattr(ctl, "scan_id", None)
+    if tid and not ctl.done:
+        _tasks.update(tid, state="paused" if paused else "running")
 
 
 def scan_status():
@@ -346,28 +451,34 @@ def scan_status():
         return snap
 
 
-def scan_control(action):
+def scan_control(action, task_id=None):
+    """pause / resume / cancel（stop）。只表达意图，真实状态由引擎回执落库。"""
     with _lock:
         c = _ctl
     if not c or c.done:
         return False, "没有进行中的扫描"
+    if task_id and getattr(c, "scan_id", None) != task_id:
+        return False, "扫描任务不在活动队列"
     if action == "pause":
-        c.pause()
+        ok, msg = c.pause()
     elif action == "resume":
-        c.resume()
+        ok, msg = c.resume()
     elif action == "cancel":
-        c.cancel()
+        ok, msg = c.cancel()
     else:
         return False, "未知操作"
-    return True, "ok"
+    return bool(ok), msg
 
 
 # ---------------- 落地监控（inotify 子进程） ----------------
 
 def _watch_roots(uid=None):
-    """监控根 = 用户授权目录 + 共享授权目录。"""
+    """监控根 = 用户授权目录 + 共享授权目录 − 用户逐目录关闭的（v1 /watches enabled=false）。"""
     r = authorized_roots(uid)
-    return list(r) if r else []
+    if not r:
+        return []
+    off = set(_load_json(WATCH_DISABLED, []) or [])
+    return [p for p in r if p not in off]
 
 
 def _read_pid(path):
@@ -605,6 +716,7 @@ def drain_watch_queue():
             hit["source"] = "realtime"
             _findings.insert(0, hit)
             _append_history({"kind": "finding", "mode": "realtime", **hit})
+            _record_monitor_detection(hit)
     # 实时场景把攒下的 YARA 批次立刻冲掉（不等 512），否则要等下次事件
     if _engine._yara_pending:
         hits, err = engine_yara.scan_batch([q for q, _ in _engine._yara_pending])
@@ -621,7 +733,17 @@ def drain_watch_queue():
                 hit["engine"], hit["source"] = "yara", "realtime"
                 _findings.insert(0, hit)
                 _append_history({"kind": "finding", "mode": "realtime", **hit})
+                _record_monitor_detection(hit)
     return n
+
+
+def _record_monitor_detection(hit):
+    """落地监控检出 → 不可变检出（source=monitor，与扫描检出同表，隔离/恢复走同一套处置）。"""
+    try:
+        d = _dets.record(hit, source="monitor")
+        hit["det_id"] = d["id"]
+    except Exception as e:  # noqa: BLE001 - 检出落盘失败不影响监控
+        _append_history({"kind": "detection_persist_failed", "error": repr(e)[:200]})
 
 
 def _watch_opts(s):
@@ -678,7 +800,7 @@ def _on_schedule(job):
     if mode == "custom" and not paths:
         paths = _watch_roots() or None
         mode = "custom" if paths else "quick"
-    start_scan(mode, paths=paths, uid=None, source="schedule:%s" % job.get("id"))
+    start_scan(mode, paths=paths, uid=None, source="schedule", schedule_id=job.get("id"))
 
 
 _sched = scheduler.Scheduler(DATA_DIR, _on_schedule)
@@ -1034,6 +1156,119 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeDecodeError):
             return {}
 
+    # ---------------- /api/v1（银霧版契约） ----------------
+    def _v1(self, method):
+        """返回 True 表示已处理。错误统一为 {error:{code,message,fields}}，与旧 /api 的扁平 {error} 区分。"""
+        u = urlparse(self.path)
+        path = self._norm_path(self.path)
+        if not path.startswith(api_v1.V1 + "/"):
+            return False
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        seg = path[len(api_v1.V1) + 1:].strip("/").split("/")
+        uid = self._uid()
+        body = self._read_json() if method in ("POST", "PUT", "PATCH", "DELETE") else {}
+        try:
+            out = self._v1_dispatch(method, seg, q, uid, body)
+            if out is None:
+                self._json({"error": {"code": "NOT_FOUND", "message": "资源不存在"}}, HTTPStatus.NOT_FOUND)
+            elif isinstance(out, tuple):
+                self._json(out[0], out[1])
+            else:
+                self._json(out)
+        except api_v1.V1Error as e:
+            self._json({"error": {"code": e.code, "message": e.message, "fields": e.fields}}, e.http)
+        except tasks.TaskError as e:
+            self._json({"error": {"code": e.code, "message": e.message, "fields": e.details}}, e.http)
+        except Exception as e:  # noqa: BLE001 - 契约层不能把 500 裸成 HTML
+            traceback.print_exc()
+            self._json({"error": {"code": "INTERNAL", "message": repr(e)[:200]}}, HTTPStatus.INTERNAL_SERVER_ERROR)
+        return True
+
+    def _v1_dispatch(self, method, seg, q, uid, body):
+        A = api_v1
+        srv = sys.modules[__name__]      # 契约层复用 server 模块级函数/单例（globals() 是 dict，不能当模块用）
+        r0 = seg[0] if seg else ""
+        r1 = seg[1] if len(seg) > 1 else ""
+        r2 = seg[2] if len(seg) > 2 else ""
+        if r0 == "overview" and method == "GET":
+            return A.overview(srv, uid)
+        if r0 == "directories" and method == "GET":
+            return A.directories(srv, uid)
+        if r0 == "scans":
+            if method == "GET" and not r1:
+                return A.scans_page(srv, q)
+            if method == "POST" and not r1:
+                return A.start_scan(srv, uid, body, self.headers.get("Idempotency-Key"))
+            if method == "GET" and r1 and not r2:
+                return A.scan_get(srv, r1)
+            if method == "POST" and r2 == "actions":
+                return A.scan_action(srv, r1, body.get("action") or "")
+        if r0 == "schedules":
+            if method == "GET" and not r1:
+                return A.schedules(srv, uid)
+            if method == "POST" and not r1:
+                return A.put_schedule(srv, uid, body), 201
+            if r1 and method == "PATCH":
+                return A.put_schedule(srv, uid, body, r1)
+            if r1 and method == "DELETE":
+                A.delete_schedule(srv, r1)
+                return {"ok": True}, 204
+            if r1 and r2 == "run" and method == "POST":
+                return A.run_schedule(srv, uid, r1)
+        if r0 == "watches":
+            if method == "GET" and not r1:
+                return A.watches(srv, uid)
+            if method == "POST" and not r1:
+                return A.create_watch(srv, uid, body)
+            if r1 and method == "PATCH":
+                return A.patch_watch(srv, uid, r1, body)
+            if r1 and method == "DELETE":
+                A.delete_watch(srv, uid, r1)
+                return {"ok": True}, 204
+        if r0 == "protection":
+            if method == "GET":
+                return A.protection(srv, uid)
+            if method == "PATCH":
+                return A.set_protection(srv, uid, body)
+        if r0 == "detections":
+            if method == "GET" and not r1:
+                return A.detections(srv, uid, q)
+            if method == "GET" and r1 and not r2:
+                return A.detection(srv, uid, r1)
+            if method == "POST" and not r1 and r1 == "" and seg == ["detections", "actions"]:
+                return A.detections_actions(srv, uid, body)
+            if method == "POST" and r1 == "actions" and not r2:
+                return A.detections_actions(srv, uid, body)
+            if method == "POST" and r2 == "quarantine":
+                return A.quarantine_create(srv, uid, r1)
+            if method == "POST" and r2 == "ignore":
+                return A.detection_ignore(srv, uid, r1)
+        if r0 == "quarantine":
+            if method == "GET" and not r1:
+                return A.quarantine_list(srv, uid, q)
+            if method == "POST" and r2 == "actions":
+                return A.quarantine_action(srv, uid, r1, body.get("action") or "")
+        if r0 == "settings":
+            if method == "GET":
+                return A.get_settings(srv, uid)
+            if method == "PUT":
+                return A.put_settings(srv, uid, body)
+        if r0 == "definitions":
+            if method == "GET" and not r1:
+                return A.definitions(srv)
+            if r1 == "check" and method == "POST":
+                return A.check_definitions(srv)
+            if r1 == "install" and method == "POST":
+                return A.install_definitions(srv, body)
+            if r1 == "logs" and method == "GET":
+                return A.update_logs(srv, q)
+            if r1 == "jobs" and r2 and method == "GET":
+                return A.install_job(srv, r2)
+        if r0 == "components" and method == "GET":
+            return A.components(srv)
+        if r0 == "activities" and method == "GET":
+            return A.activities(srv, q)
+        return None
     def _static(self, rel):
         rel = unquote(rel).lstrip("/") or "index.html"
         if rel in ("", "index.html"):
@@ -1074,6 +1309,8 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         path, q = self._norm_path(self.path), parse_qs(u.query)
         try:
+            if path.startswith(api_v1.V1 + "/"):
+                return self._v1("GET")
             if not path.startswith("/api/"):
                 return self._static(path)
             uid = self._uid()
@@ -1201,8 +1438,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         u = urlparse(self.path)
         path = self._norm_path(self.path)
-        body = self._read_json()
         try:
+            if path.startswith(api_v1.V1 + "/"):
+                return self._v1("POST")
+            body = self._read_json()
             if not path.startswith("/api/"):
                 return self._json({"error": "forbidden"}, HTTPStatus.FORBIDDEN)
             uid = self._uid()
@@ -1301,10 +1540,22 @@ class Handler(BaseHTTPRequestHandler):
             traceback.print_exc()
             return self._json({"error": repr(e)}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
+    def do_PUT(self):
+        # 契约：PUT /settings、PUT /schedules（新整）——基类默认 501，必须显式实现
+        if not self._v1("PUT"):
+            self._json({"error": "forbidden"}, HTTPStatus.FORBIDDEN)
+
+    def do_PATCH(self):
+        # 契约：PATCH /protection、/schedules/{id}、/watches/{id}
+        if not self._v1("PATCH"):
+            self._json({"error": "forbidden"}, HTTPStatus.FORBIDDEN)
+
     def do_DELETE(self):
         u = urlparse(self.path)
         path, q = self._norm_path(self.path), parse_qs(u.query)
         try:
+            if path.startswith(api_v1.V1 + "/"):
+                return self._v1("DELETE")
             if path == "/api/schedule":
                 jid = (q.get("id") or [""])[0]
                 return self._json({"ok": _sched.delete(jid)})
@@ -1342,6 +1593,10 @@ def main():
             os.unlink(SOCKET_PATH)
     except OSError:
         pass
+    interrupted = _tasks.reconcile_after_restart()
+    if interrupted:
+        for i in interrupted:
+            _append_history({"kind": "scan_interrupted", "scan_id": i, "error": "服务重启，任务被中断"})
     srv = Server(SOCKET_PATH, Handler)
     os.chmod(SOCKET_PATH, 0o660)  # 同组可连（飞牛网关以同组身份连入）
     # 飞牛停应用/升级发 SIGTERM：Python 默认直接死、不跑 finally → clamd 变孤儿（真机 3.2.1 实测）。

@@ -2,14 +2,15 @@
   "name": "fnos-sec-ui",
   "private": true,
   "type": "module",
-  "scripts": { "build": "vite build", "dev": "vite" },
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite"
+  },
   "dependencies": {
-    "vue": "^3.5.13",
-    "element-plus": "^2.14.9",
-    "@element-plus/icons-vue": "^2.3.1"
+    "vue": "^3.5.13"
   },
   "devDependencies": {
-    "vite": "^6.0.0",
-    "@vitejs/plugin-vue": "^5.2.1"
+    "@vitejs/plugin-vue": "^5.2.1",
+    "vite": "^6.0.0"
   }
 }

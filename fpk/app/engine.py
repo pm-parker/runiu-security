@@ -15,6 +15,7 @@ import re
 import stat
 import threading
 import time
+from typing import Callable, Optional
 
 import clamd
 import engine_yara
@@ -52,7 +53,33 @@ def _name(path):
 
 def _ext(path):
     i = path.rfind(".")
-    return path[i:] if i >= 0 else ""
+    return path[i:].lower() if i >= 0 else ""
+
+
+# 快速扫描只看「可执行类」文件（用户 m06032：排除非可执行文件）。
+# 判定：扩展名命中可执行/脚本/宏/压缩包白名单，或 POSIX 可执行位，或 PE/ELF/shebang 魔数。
+EXEC_EXTS = frozenset({
+    ".exe", ".dll", ".sys", ".scr", ".com", ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh",
+    ".msi", ".msp", ".jar", ".class", ".sh", ".bash", ".zsh", ".fish", ".py", ".pyc", ".rb", ".pl", ".php",
+    ".so", ".o", ".a", ".bin", ".run", ".app", ".apk", ".deb", ".rpm", ".pkg", ".dmg", ".iso", ".img",
+    ".docm", ".xlsm", ".pptm", ".dotm", ".xlam", ".xll", ".wll", ".doc", ".xls", ".ppt",
+    ".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".cab",
+    ".lnk", ".url", ".desktop", ".elf", ".ko", ".efi",
+})
+
+
+def _is_executable_candidate(path, st=None):
+    """快速扫描的文件过滤器：扩展名白名单 / 可执行位 / 文件头魔数 任一命中即算可执行类。"""
+    if _ext(path) in EXEC_EXTS:
+        return True
+    try:
+        if st is not None and st.st_mode & 0o111:
+            return True
+        with open(path, "rb") as f:
+            head = f.read(4)
+    except OSError:
+        return False
+    return head[:2] in (b"MZ", b"#!") or head == b"\x7fELF"
 
 
 def r_double_ext(path):
@@ -340,12 +367,12 @@ class Engine:
         self.yara_unavailable = ""
         return True, ""
 
-    def start(self, roots, opts, on_progress=None, on_finding=None):
+    def start(self, roots, opts, on_progress=None, on_finding=None, scan_id=None):
         """启动扫描（非阻塞）。返回 Control。同时间只允许一个扫描。"""
         with self.lock:
             if self.active and not self.active.done:
                 return None
-            ctl = Control(roots, opts, on_progress, on_finding, engine=self)
+            ctl = Control(roots, opts, on_progress, on_finding, engine=self, scan_id=scan_id)
             self.active = ctl
             self._yara_pending = []
             self._yara_pid = None
@@ -359,8 +386,10 @@ class Engine:
                 ctl.phase = "loading"
                 self._report(ctl)
                 self.ensure_av()
+                ctl.check()          # 引擎加载（clamd 冷启动可达 10s+）期间不接受暂停；加载完立即兑现暂停意图
             if ctl.opts.get("use_yara", True):
                 self.ensure_yara()
+                ctl.check()
             ctl.phase = "scanning"
             self._scan(ctl)
             # 收尾：把剩余不足一批的文件也扫掉
@@ -393,9 +422,11 @@ class Engine:
 
     def _enumerate(self, ctl, opts):
         """阶段 1：只做目录遍历 + lstat，收集待扫文件（不读内容），得到精确总量供进度条使用。
-        大目录下 lstat 本身很快（1 万文件 ~1s）；遍历期间每 0.5s 上报一次 phase=enumerate。"""
+        大目录下 lstat 本身很快（1 万文件 ~1s）；遍历期间每 0.5s 上报一次 phase=enumerate。
+        opts.executable_only=True（快速扫描，用户 m06032）：只收可执行类文件，跳过的计入 ctl.skipped。"""
         max_size = int(opts.get("max_file_size", 256 * 1024 * 1024))
         follow = bool(opts.get("follow_symlinks", False))
+        exec_only = bool(opts.get("executable_only"))
         seen_dev_ino = set()
         out = []
         n = 0
@@ -432,6 +463,9 @@ class Engine:
                     if stat.S_ISLNK(st.st_mode) and not follow:
                         continue
                     if st.st_size > max_size:
+                        ctl.skipped += 1
+                        continue
+                    if exec_only and not _is_executable_candidate(p, st):
                         ctl.skipped += 1
                         continue
                     key = (st.st_dev, st.st_ino)
@@ -475,7 +509,10 @@ class Engine:
         # 1) ClamAV（权威：Elastic Defend 同款引擎，3.6M 签名 + 勒索/蠕虫/木马家族 + 压缩包内部）
         if use_av and clamd.ping():
             try:
-                bucket.take(min(st.st_size, 4 * CHUNK))
+                # 落地监控调用方传 bucket=None（不限速/不算哈希）；其他 bucket 使用点都已做 None 保护，这里之前漏了，
+                # 导致每个落地文件在 ClamAV 阶段 AttributeError 崩掉，落地监控实际从未检出过任何文件。
+                if bucket:
+                    bucket.take(min(st.st_size, 4 * CHUNK))
             except ScanAbort:
                 raise
             verdict, sig = clamd.scan_file(p)
@@ -613,7 +650,8 @@ class Engine:
 class Control:
     STATE_RUNNING, STATE_PAUSED, STATE_CANCELLED, STATE_DONE = "running", "paused", "cancelled", "done"
 
-    def __init__(self, roots, opts, on_progress, on_finding, engine: "Engine | None" = None):
+    def __init__(self, roots, opts, on_progress, on_finding, engine: "Engine | None" = None, scan_id=None):
+        self.scan_id = scan_id
         self.roots = list(roots)
         self.opts = dict(opts or {})
         self.engine: "Engine | None" = engine      # 用于 cancel() 时打断正在跑的 yr 子进程
@@ -621,6 +659,11 @@ class Control:
         self.on_finding = on_finding
         self.pause_ev = threading.Event()
         self.cancel_ev = threading.Event()
+        # 暂停意图（契约：服务确认前 UI 显示「正在暂停」，不能伪造为已暂停）。
+        # pause() 只置意图；扫描循环在文件安全边界调用 check() 时才真正进入 paused（置 pause_ev 并回调 on_pause）。
+        self.pause_intent = False
+        self.stopping = False            # 已请求停止、尚未到终态（契约 stopping 态）
+        self.on_pause: Optional[Callable[["Control", bool], None]] = None   # 进入/离开 paused 时回调 (ctl, paused: bool)
         self.done = False
         self.aborted = False
         self.error = None
@@ -641,20 +684,47 @@ class Control:
         self.yara_error = ""
 
     def check(self):
+        """文件处理安全边界：有暂停意图 → 真正进入 paused（阻塞到 resume）；有取消 → 抛 ScanAbort。"""
+        if self.pause_intent and not self.cancel_ev.is_set() and not self.done:
+            self.pause_ev.set()
+            self._notify_pause(True)
         while self.pause_ev.is_set() and not self.cancel_ev.is_set():
             time.sleep(0.2)
         if self.cancel_ev.is_set():
             raise ScanAbort()
 
+    def _notify_pause(self, paused):
+        if self.on_pause:
+            try:
+                self.on_pause(self, paused)
+            except Exception:
+                pass
+
     def pause(self):
-        self.pause_ev.set()
+        """请求暂停：只置意图，不立即生效；下一次 check()（文件边界）才进入 paused。"""
+        if self.done or self.cancel_ev.is_set():
+            return False, "任务已结束"
+        if self.is_paused():
+            return True, "already_paused"
+        self.pause_intent = True
+        return True, "pausing"
 
     def resume(self):
-        self.pause_ev.clear()
+        if self.done or self.cancel_ev.is_set():
+            return False, "任务已结束"
+        self.pause_intent = False
+        if self.pause_ev.is_set():
+            self.pause_ev.clear()
+            self._notify_pause(False)
+        return True, "ok"
 
     def cancel(self):
+        if self.done:
+            return False, "任务已结束"
+        self.stopping = True
         self.cancel_ev.set()
         self.pause_ev.clear()
+        self.pause_intent = False
         # 立刻打断正在跑的 yr 批次（否则要等它扫完最多 512 个文件才会回到 check()）
         pid = None
         if self.engine is not None:
@@ -664,19 +734,46 @@ class Control:
                 os.kill(pid, 15)
             except OSError:
                 pass
+        return True, "stopping"
 
     def is_paused(self):
         return self.pause_ev.is_set() and not self.done
 
+    def is_pausing(self):
+        """已请求暂停但尚未到文件边界确认。"""
+        return self.pause_intent and not self.pause_ev.is_set() and not self.done and not self.cancel_ev.is_set()
+
+    def state(self):
+        """契约七态：queued / running / paused / stopping / completed / stopped / failed（queued 由上层在启动前使用）"""
+        if self.done:
+            if self.error:
+                return "failed"
+            if self.cancel_ev.is_set() or self.aborted:
+                return "stopped"
+            return "completed"
+        if self.cancel_ev.is_set():
+            return "stopping"
+        if self.is_paused():
+            return "paused"
+        return "running"
+
     def snapshot(self):
         files = self.files_scanned + len(self.findings)
+        st = self.state()
+        # 进度：枚举未结束（files_total=0）且未终态 → None（契约：分母未知不得伪造百分比）
+        progress = (round(files * 100.0 / self.files_total, 1) if self.files_total else (100.0 if st == "completed" else None))
         return {
-            "state": "cancelled" if (self.cancel_ev.is_set() or self.aborted) and self.done else ("done" if self.done else ("paused" if self.is_paused() else "running")),
+            # 兼容旧 UI 的 state：paused / running / done / cancelled
+            "state": {"completed": "done", "stopped": "cancelled", "failed": "done"}.get(st, st),
+            "task_state": st,
+            "scan_id": self.scan_id,
+            "pausing": self.is_pausing(),
             "phase": self.phase,
             "files": files, "files_total": self.files_total, "skipped": self.skipped, "bytes": self.bytes_total,
             "findings": len(self.findings), "current": self.current,
-            # 真实进度：枚举阶段按 0 处理（很快），扫描阶段按已处理/总量
-            "progress": (round(files * 100.0 / self.files_total, 1) if self.files_total else (100.0 if self.done else 0.0)),
+            # 真实进度：枚举阶段按 None（未知），扫描阶段按已处理/总量
+            "progress": progress,
+            "progress_known": progress is not None,
             "av_checked": self.av_checked, "av_errors": self.av_errors,
             "yara_checked": self.yara_checked, "yara_errors": self.yara_errors, "yara_error": self.yara_error,
             "elapsed": int((self.finished or time.time()) - self.started), "error": self.error,

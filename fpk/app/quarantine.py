@@ -216,23 +216,25 @@ def list_items(roots):
                 walk = list(os.walk(qdir))
             except OSError:
                 continue
-        for dp, _dns, fns in walk:
-            for fn in fns:
-                if not fn.endswith(SUFFIX):
-                    continue
-                qp = os.path.join(dp, fn)
-                meta = _read_meta(qp)
-                size, mt = _stat_safe(qp)
-                rel = os.path.relpath(qp, qdir)
-                if rel.endswith(SUFFIX):
-                    rel = rel[: -len(SUFFIX)]
-                orig = meta.get("orig") or os.path.join(r, rel)
-                items.append({
-                    "qpath": qp, "orig": orig, "name": os.path.basename(orig),
-                    "size": meta.get("size") or size, "mtime": meta.get("mtime") or mt,
-                    "sha256": meta.get("sha256"), "signature": meta.get("signature"), "engine": meta.get("engine"),
-                    "severity": meta.get("severity"), "quarantined_at": meta.get("quarantined_at") or mt, "root": r,
-                })
+            # 注意缩进：遍历必须属于每个 qdir。原来放在 for qdir 外面 → 无隔离目录时 walk 未绑定直接抛
+            # UnboundLocalError，多根目录时只处理最后一个（3.8.x 实测发现的既有 bug）。
+            for dp, _dns, fns in walk:
+                for fn in fns:
+                    if not fn.endswith(SUFFIX):
+                        continue
+                    qp = os.path.join(dp, fn)
+                    meta = _read_meta(qp)
+                    size, mt = _stat_safe(qp)
+                    rel = os.path.relpath(qp, qdir)
+                    if rel.endswith(SUFFIX):
+                        rel = rel[: -len(SUFFIX)]
+                    orig = meta.get("orig") or os.path.join(r, rel)
+                    items.append({
+                        "qpath": qp, "orig": orig, "name": os.path.basename(orig),
+                        "size": meta.get("size") or size, "mtime": meta.get("mtime") or mt,
+                        "sha256": meta.get("sha256"), "signature": meta.get("signature"), "engine": meta.get("engine"),
+                        "severity": meta.get("severity"), "quarantined_at": meta.get("quarantined_at") or mt, "root": r,
+                    })
     items.sort(key=lambda x: -(x["quarantined_at"] or 0))
     return items
 

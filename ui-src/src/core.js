@@ -1,0 +1,188 @@
+/* 儒牛安全 · 共享层：图标、弹窗、提示、轮询存储（Vue 3 组合式）。无外部请求。 */
+import { reactive, ref, computed } from 'vue'
+
+export const SH = {
+ grid:'<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+ scan:'<path d="M3 9V5a2 2 0 0 1 2-2h4m6 0h4a2 2 0 0 1 2 2v4m0 6v4a2 2 0 0 1-2 2h-4m-6 0H5a2 2 0 0 1-2-2v-4M3 12h18"/>',
+ zap:'<path d="m14 2-10 12h7l-1 8 10-13h-7l1-7Z"/>',folder:'<path d="M3 7V5a1.5 1.5 0 0 1 1.5-1.5h5l2.2 2.5h7.8A1.5 1.5 0 0 1 21 7.5v11a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5V7Zm0 2h18"/>',
+ 'hard-drive':'<path d="m4 7-2 8v3a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-3l-2-8a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2ZM3 14h18m-4 3h.01M7 17h4"/>',
+ calendar:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18m-14 5h2m3 0h2"/>',shield:'<path d="M12 2.5c3.2 2.2 6.5 3 9 3.5v6c0 5-4.3 8.3-9 10-4.7-1.7-9-5-9-10V6c2.5-.5 5.8-1.3 9-3.5Z"/><path d="m8.5 12 2.4 2.4 4.8-5"/>',
+ clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>',play:'<path d="m7 4 13 8-13 8z"/>',pause:'<path d="M8 5v14m8-14v14" stroke-width="3"/>',square:'<rect x="5" y="5" width="14" height="14" rx="1.5"/>',plus:'<path d="M12 5v14M5 12h14"/>',trash:'<path d="M3 6h18M9 6V3h6v3M6 6l1 14h10l1-14M10 10v6m4-6v6"/>',check:'<path d="m4 12 5 5L20 6"/>',
+ 'chevron-right':'<path d="m9 5 7 7-7 7"/>','chevron-down':'<path d="m5 9 7 7 7-7"/>','arrow-right':'<path d="M4 12h15m-6-6 6 6-6 6"/>','arrow-up-right':'<path d="M6 18 18 6M7 6h11v11"/>',refresh:'<path d="M20.5 8a9 9 0 0 0-15-3l-2.5 3m0-5v5h5m-4.5 8a9 9 0 0 0 15 3l2.5-3m0 5v-5h-5"/>',
+ settings:'<path d="m9.5 3-.5 2.5-2.2 1.3L4.4 6l-2.1 3.6 1.9 1.6v2l-1.9 1.6 2.1 3.6 2.4-.8 2.2 1.3.5 2.1h5l.5-2.1 2.2-1.3 2.4.8 2.1-3.6-1.9-1.6v-2l1.9-1.6L19.6 6l-2.4.8L15 5.5 14.5 3Z"/><circle cx="12" cy="12" r="3"/>',
+ activity:'<path d="M2 13h5l3-8 4 14 3-7h5"/>',eye:'<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/>',more:'<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',edit:'<path d="m4 16 12-12a2 2 0 0 1 4 4L8 20l-5 1zM14 6l4 4"/>',alert:'<path d="m10.3 4-8 14a2 2 0 0 0 1.7 3h16a2 2 0 0 0 1.7-3l-8-14a2 2 0 0 0-3.4 0Z"/><path d="M12 9v5m0 3v.1"/>',archive:'<rect x="3" y="3" width="18" height="5" rx="1"/><path d="M5 8v12h14V8m-10 4h6"/>',file:'<path d="M5 3h9l5 5v13H5zM14 3v6h5M8 14h8m-8 3h5"/>',search:'<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',upload:'<path d="M12 16V3m-5 5 5-5 5 5M4 16v5h16v-5"/>',history:'<path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v5l4 2"/>',x:'<path d="m6 6 12 12m0-12L6 18"/>',info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v.1"/>',server:'<rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.1m-.1 11h.1m6-11h4m-4 11h4"/>',sliders:'<path d="M4 7h4m5 0h7M4 17h9m5 0h2"/><circle cx="10.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/>',lock:'<rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/>',download:'<path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/>',restore:'<path d="m7 4-5 5 5 5M2 9h11a7 7 0 1 1 0 14" transform="translate(1 -2)"/>',database:'<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0"/>',bug:'<rect x="7" y="7" width="10" height="13" rx="5"/><path d="m9 7-2-3m8 3 2-3M3 10l4 1m10 0 4-1M3 15h4m10 0h4M4 20l4-3m9 0 3 3m-8-10v5"/>',filter:'<path d="M3 5h18l-7 8v6l-4 2v-8z"/>',layers:'<path d="m12 3 10 5-10 5L2 8zM3 12l9 5 9-5M3 16l9 5 9-5"/>',menu:'<path d="M3 6h18M3 12h18M3 18h18"/>',cpu:'<rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/>',pulse:'<path d="m2 13 4-1 2 3 4-10 3 12 3-6 4 1"/>',book:'<path d="M3 3h6c1.5 0 3 .8 3 2 .3-1 1.5-2 3-2h6v16h-6c-1.7 0-2.3.4-3 1.8-.7-1.4-1.4-1.8-3-1.8H3zM12 5v16"/>',bell:'<path d="M4 17h16l-2-3V9A6 6 0 0 0 6 9v5zM10 20a2.3 2.3 0 0 0 4 0"/>',terminal:'<rect x="2.5" y="4.5" width="19" height="15" rx="2"/><path d="m6 9 3 3-3 3m6 0h5"/>',box:'<path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10M7 4.8l9.5 5"/>',circle:'<circle cx="12" cy="12" r="8"/>',monitor:'<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4m-4 0h8"/>',expand:'<path d="M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6"/>',list:'<path d="M8 6h13M8 12h13M8 18h13M3 6h.2M3 12h.2M3 18h.2"/>'}
+
+export const ICON_KEY = (k) => {
+  // 必须返回「key」而不是 value：之前写成 SH[k] || … 会把整段 SVG 字符串当 key 回传，
+  // 导致 icon() 里 SH[key] 全部 undefined（页面上所有图标渲染成字面 "undefined"）。
+  if (typeof k === 'string' && Object.prototype.hasOwnProperty.call(SH, k)) return k
+  const alias = {'layout-dashboard':'grid',dashboard:'grid',scanner:'scan','scan-line':'scan','shield-check':'shield','shield-alert':'alert','folder-open':'folder','folder-plus':'folder','file-text':'file','circle-check':'shield','check-circle':'shield','chevrons-right':'chevron-right',chip:'cpu','hardDrive':'hard-drive',timer:'clock','rotate-ccw':'restore','trash-2':'trash',stop:'square',chevron:'chevron-right',chevronDown:'chevron-down','calendar-clock':'calendar','external-link':'arrow-up-right','circle-alert':'alert','file-search':'search','database-zap':'database','list-filter':'filter',drive:'hard-drive','more-horizontal':'more',flask:'box'}
+  return alias[k] || 'circle'
+}
+
+/** 渲染 SVG 图标（stroke 风格，与原型一致） */
+export function icon(k, n = 16) {
+  const key = ICON_KEY(k)
+  return `<svg class="icon" width="${n}" height="${n}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${SH[key]}</svg>`
+}
+
+export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+export const num = (n) => Number(n || 0).toLocaleString('zh-CN')
+export const p2 = (n) => String(n).padStart(2, '0')
+export function fmt(t) {
+  const d = new Date(t)
+  return Number.isNaN(+d) ? '—' : `${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`
+}
+export const modeLabel = (m) => ({ quick: '快速扫描', custom: '指定目录扫描', full: '全盘扫描' }[m] || '扫描')
+
+/* ---------- Toast（polite 状态区） ---------- */
+const toasts = ref([])
+let seq = 0
+export function toast(text, tone = 'info') {
+  const id = ++seq
+  toasts.value.push({ id, text: String(text), tone })
+  while (toasts.value.length > 3) toasts.value.shift()
+  setTimeout(() => { toasts.value = toasts.value.filter((t) => t.id !== id) }, 3800)
+}
+export const useToasts = () => toasts
+
+/* ---------- 对话框（原生 <dialog>，危险确认默认聚焦「取消」） ---------- */
+export const dlg = reactive({
+  open: false, title: '', eyebrow: '', body: '', footer: '', danger: false,
+  confirmLabel: '确认', cancelLabel: '取消', busy: false,
+  _onConfirm: null, _focusBack: null,
+})
+export function closeModal() {
+  dlg.open = false
+  dlg._onConfirm = null
+  dlg.busy = false
+  const b = dlg._focusBack
+  dlg._focusBack = null
+  if (b && b.isConnected) b.focus({ preventScroll: true })
+}
+function openModal(o) {
+  if (!dlg.open) dlg._focusBack = document.activeElement
+  Object.assign(dlg, {
+    open: true, title: o.title || '', eyebrow: o.eyebrow || '操作确认', body: o.body || '',
+    footer: o.footer || '', danger: !!o.danger, confirmLabel: o.confirmLabel || '确认',
+    cancelLabel: o.cancelLabel || '取消', busy: false, _onConfirm: o.onConfirm || null,
+  })
+}
+/** 确认框：danger 时默认聚焦「取消」 */
+export function confirm({ title, body, confirmLabel, cancelLabel, onConfirm, danger = false, eyebrow }) {
+  openModal({ title, body, confirmLabel, cancelLabel, onConfirm, danger, eyebrow: eyebrow || '操作确认' })
+}
+/** 通用模态：body 是 HTML 字符串（调用方用 esc 转义用户数据）；footer 留空只有关闭 */
+export function modal({ title, body, footer = '', eyebrow = '操作确认' }) {
+  openModal({ title, body, footer, eyebrow, onConfirm: null })
+}
+export async function _dlgConfirm() {
+  const cb = dlg._onConfirm
+  if (!cb) return closeModal()
+  dlg.busy = true
+  try { await cb() } finally { dlg.busy = false }
+}
+
+/* ---------- 共享轮询存储（FRONTEND.md：有非终态任务才 2s 轮询，任务条与详情订阅同一结果） ---------- */
+export const store = reactive({
+  ready: false,          // 首载是否已返回（之前显示「加载中」，不渲染零计数）
+  failed: null,          // 首载失败文案；有值显示错误、不显示绿勾
+  stale: false,          // 刷新失败时保留最后可信值并标过时
+  staleAt: null,
+  overview: null,
+  active: null,          // 活动扫描（非终态）
+  quarantineCount: 0,
+  productVersion: '',
+  pollError: '',
+})
+let pollTimer = null, pollInFlight = false, lastOverviewOk = null
+const subscribers = new Set()
+/** 订阅每轮刷新（页面在 onMounted 订阅、onBeforeUnmount 退订，用于局部刷新列表） */
+export function onPoll(fn) { subscribers.add(fn); return () => subscribers.delete(fn) }
+
+export function markStale(msg) {
+  if (lastOverviewOk) { store.stale = true; store.staleAt = new Date().toISOString(); store.pollError = msg || '' }
+}
+export function markFresh() { store.stale = false; store.staleAt = null; store.pollError = '' }
+
+async function tick() {
+  if (pollInFlight || document.hidden) return
+  pollInFlight = true
+  try {
+    const r = await import('./api.js').then((m) => m.get('/overview'))
+    if (r.ok) {
+      lastOverviewOk = r.data
+      store.overview = r.data
+      store.active = r.data.activeScanId ? store.active : null
+      if (!store.ready) { store.ready = true; store.failed = null }
+      markFresh()
+      subscribers.forEach((fn) => { try { fn(r.data) } catch (e) { console.warn('[poll]', e) } })
+    } else if (store.ready) {
+      markStale(r.error.message)
+    } else {
+      store.failed = r.error.message || '加载失败'
+    }
+  } finally { pollInFlight = false }
+}
+
+const TERMINAL = new Set(['completed', 'stopped', 'failed'])
+export function scanTerminal(s) { return !s || TERMINAL.has(s.state) }
+
+/** 启动共享轮询：有活动任务 2s，否则 10s（总览轻量刷新）。后台标签降频由 tick 的 document.hidden 保证。 */
+let pollPeriod = 0
+export function ensurePoll(activeFast) {
+  const period = activeFast ? 2000 : 10000
+  // 浏览器里 setInterval 返回 number，不能住属性（曾导致首页轮询管炸 TypeError）
+  if (pollTimer && pollPeriod === period) return
+  if (pollTimer) clearInterval(pollTimer)
+  pollTimer = setInterval(tick, period)
+  pollPeriod = period
+}
+export function stopPoll() { if (pollTimer) clearInterval(pollTimer); pollTimer = null; pollPeriod = 0 }
+
+export const enginesEnabled = computed(() => {
+  const o = store.overview
+  if (!o) return []
+  const e = []
+  if (o.clamav) e.push('ClamAV')
+  if (o.yaraX) e.push('YARA-X')
+  return e
+})
+export const hasEngine = computed(() => enginesEnabled.value.length > 0)
+
+/* 首载：等待 /overview 返回后再渲染（不显示零计数） */
+export async function bootstrap() {
+  await tick()
+  if (!store.ready) return false
+  // 活动任务详情一次（任务条需要进度/方式）
+  const id = store.overview.activeScanId
+  if (id) {
+    const m = await import('./api.js').then((x) => x.get('/scans/' + encodeURIComponent(id)))
+    if (m.ok) store.active = m.data
+  }
+  ensurePoll(!!store.active)
+  return true
+}
+
+/** 轮询时同步活动任务详情（供任务条与扫描页用） */
+export async function refreshActive() {
+  const id = store.active?.id || store.overview?.activeScanId
+  if (!id) { store.active = null; ensurePoll(false); return null }
+  const m = await import('./api.js').then((x) => x.get('/scans/' + encodeURIComponent(id)))
+  if (m.ok) {
+    store.active = m.data
+    ensurePoll(!scanTerminal(m.data))
+  }
+  return store.active
+}
+
+onPoll(() => { if (store.overview?.activeScanId) refreshActive() })
+
+/* ---------- 文案常量（与后端枚举一一对应） ---------- */
+export const MODE_LABEL = { quick: '快速扫描', custom: '指定目录扫描', full: '全盘扫描' }
+export const DOW = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+export const ENGINE_LABEL = { clamav: 'ClamAV', yaraX: 'YARA-X' }
+export const SOURCE_LABEL = { scan: '扫描任务', monitor: '实时监控' }
+export const DISPOSITION_LABEL = { quarantined: '已隔离', restored: '已恢复', deleted: '已删除', quarantine_failed: '隔离失败', not_quarantined: '未处置' }
+export const SCAN_STATE_LABEL = { queued: '排队中', running: '进行中', paused: '已暂停', stopping: '正在停止', completed: '已完成', stopped: '已停止', failed: '失败' }
+export { fmtSize, fmtDur, fmtNext } from './api.js'
