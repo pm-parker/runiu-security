@@ -43,11 +43,11 @@ with sync_playwright() as p:
     pg.screenshot(path=os.path.join(out, "gw-01-landing.png"))
     print("title:", pg.title())
     print("url after load:", pg.url)
-    print("ver text:", pg.inner_text("#ver") if pg.query_selector("#ver") else "(no #ver)")
-    print("status text:", pg.inner_text("#statusbar") if pg.query_selector("#statusbar") else "(no #statusbar)")
-    vals = {"ver": pg.inner_text("#ver") if pg.query_selector("#ver") else None,
-            "status": pg.inner_text("#statusbar") if pg.query_selector("#statusbar") else None,
-            "nav_count": len(pg.query_selector_all(".navitem")),
+    print("ver text:", pg.inner_text(".app-topbar .el-tag") if pg.query_selector(".app-topbar .el-tag") else "(no ver tag)")
+    print("hero:", pg.inner_text(".hero-title") if pg.query_selector(".hero-title") else "(no hero)")
+    vals = {"ver": pg.inner_text(".app-topbar .el-tag") if pg.query_selector(".app-topbar .el-tag") else None,
+            "hero": pg.inner_text(".hero-title") if pg.query_selector(".hero-title") else None,
+            "nav_count": len(pg.query_selector_all(".el-menu-item")),
             "api_probe": None}
     # 页面内直接 fetch 一个 API，看 BASE 拼接是否正确
     vals["api_probe"] = pg.evaluate("""async () => {
@@ -58,20 +58,25 @@ with sync_playwright() as p:
       return {base: base, status: r1.status, body: t1.slice(0, 300)};
     }""")
     print("api_probe:", json.dumps(vals["api_probe"], ensure_ascii=False))
-    # 真实点击导航
-    for page_id in ["protect", "virus", "db", "schedule", "logs", "settings", "home"]:
-        nav = pg.query_selector('.navitem[data-page="%s"]' % page_id)
-        if not nav:
+    # MIME 断言：CSS/JS 回 octet-stream 会被浏览器静默丢弃（3.5.1 实机「页面错乱」根因）
+    vals["bad_mime"] = pg.evaluate("""() => Array.from(document.querySelectorAll('link[rel=stylesheet]')).map(l => l.sheet ? 'ok' : 'NOT-LOADED:' + l.getAttribute('href'))""")
+    vals["styled"] = pg.evaluate("() => getComputedStyle(document.querySelector('.el-card') || document.body).borderRadius")
+    print("stylesheet sheets:", vals["bad_mime"], "| .el-card border-radius:", vals["styled"])
+    # 真实点击导航（el-menu-item 按 index）
+    for i, page_id in enumerate(["protect", "virus", "db", "schedule", "logs", "settings", "home"], 1):
+        item = pg.query_selector('.el-menu-item:nth-of-type(%d)' % i)
+        if not item:
             errors.append("nav missing: " + page_id); continue
-        nav.click(); pg.wait_for_timeout(900)
-        active = pg.evaluate("() => (document.querySelector('.page.active')||{}).id")
-        print("click", page_id, "-> active:", active)
+        item.click(); pg.wait_for_timeout(900)
+        active = pg.evaluate("() => (document.querySelector('.el-menu-item.is-active')||{}).textContent")
+        print("click", page_id, "-> active:", (active or '').strip())
         pg.screenshot(path=os.path.join(out, "gw-" + page_id + ".png"))
-    # 点「指定目录」看弹窗
-    pg.click('.scan-btn[data-mode=custom]'); pg.wait_for_timeout(2000)
-    print("tree dialog present:", bool(pg.query_selector(".mask.tree")))
+    # 点「指定目录扫描」看弹窗 + 懒加载树
+    pg.click('.scan-tile:nth-child(2)'); pg.wait_for_timeout(2500)
+    vals["tree_dialog"] = bool(pg.query_selector(".el-dialog"))
+    vals["tree_nodes"] = len(pg.query_selector_all(".el-tree-v2 .el-tree-node"))
+    print("tree dialog:", vals["tree_dialog"], "nodes:", vals["tree_nodes"])
     pg.screenshot(path=os.path.join(out, "gw-tree.png"))
-    vals["tree_dialog"] = bool(pg.query_selector(".mask.tree"))
     print("\n== console ==")
     for l in logs[-30:]:
         print(" ", l[:300])

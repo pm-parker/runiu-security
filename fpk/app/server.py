@@ -720,8 +720,19 @@ class Handler(BaseHTTPRequestHandler):
             p = os.path.join(UI_DIR, "index.html")
             if not os.path.isfile(p):
                 return self._json({"error": "not found"}, HTTPStatus.NOT_FOUND)
-        ctype = "text/html; charset=utf-8" if p.endswith(".html") else "application/javascript; charset=utf-8" if p.endswith((".js", ".mjs")) else \
-            "image/svg+xml" if p.endswith(".svg") else "image/png" if p.endswith(".png") else "application/octet-stream"
+        # 明确的 MIME 表：浏览器对 <link rel=stylesheet> 启用严格 MIME 检查，CSS 回 octet-stream 会整张丢弃
+        # （3.5.1 实机「页面错乱」根因）。不要用一行三元链，漏一个扩展名就是整站裸奔。
+        _MIME = {
+            ".html": "text/html; charset=utf-8",
+            ".js": "application/javascript; charset=utf-8", ".mjs": "application/javascript; charset=utf-8",
+            ".css": "text/css; charset=utf-8",
+            ".json": "application/json; charset=utf-8", ".map": "application/json; charset=utf-8",
+            ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+            ".gif": "image/gif", ".webp": "image/webp", ".ico": "image/x-icon",
+            ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf", ".otf": "font/otf",
+            ".txt": "text/plain; charset=utf-8", ".md": "text/plain; charset=utf-8",
+        }
+        ctype = next((v for k, v in _MIME.items() if p.lower().endswith(k)), "application/octet-stream")
         try:
             with open(p, "rb") as f:
                 data = f.read()

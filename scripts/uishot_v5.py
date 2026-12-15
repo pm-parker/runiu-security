@@ -14,10 +14,12 @@ UI = pathlib.Path(__file__).resolve().parents[1] / "fpk/app/ui"
 
 
 def _unix(method, path, body=None):
+    """原样转发到 server.py 的 unix socket，返回 (status, headers[(k,v)], body)。
+    body 传 bytes 时原样发送（静态代理），传 dict 时 JSON 编码，None 时空。"""
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(180)
     s.connect(sock)
-    payload = json.dumps(body).encode() if body is not None else b""
+    payload = body if isinstance(body, (bytes, bytearray)) else (json.dumps(body).encode() if body is not None else b"")
     hdr = "%s %s HTTP/1.0\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % (method, path, len(payload))
     s.sendall(hdr.encode() + payload)
     buf = b""
@@ -28,7 +30,14 @@ def _unix(method, path, body=None):
         buf += c
     s.close()
     head, _, data = buf.partition(b"\r\n\r\n")
-    return int(head.split()[1]), data
+    lines = head.split(b"\r\n")
+    code = int(lines[0].split()[1])
+    headers = []
+    for ln in lines[1:]:
+        k, _, v = ln.partition(b":")
+        if k:
+            headers.append((k.strip(), v.strip()))
+    return code, headers, data
 
 
 class H(http.server.SimpleHTTPRequestHandler):
@@ -38,37 +47,30 @@ class H(http.server.SimpleHTTPRequestHandler):
     def log_message(self, format, *args):  # noqa: A002
         return
 
-    def _api(self, method):
+    def _proxy(self, method):
+        """静态 + API 全部原样转发给 server.py：让它自己的 MIME/头逻辑生效，沙箱才能复现实机问题。"""
         n = int(self.headers.get("Content-Length") or 0)
-        raw = self.rfile.read(n) if n else b"{}"
+        raw = self.rfile.read(n) if n else b""
         try:
-            body = json.loads(raw or b"{}")
-        except ValueError:
-            body = {}
-        try:
-            code, data = _unix(method, self.path, body)
+            code, headers, data = _unix(method, self.path, raw)
         except Exception as e:  # noqa
-            code, data = 502, json.dumps({"error": repr(e)}).encode()
+            code, headers, data = 502, [(b"Content-Type", b"application/json")], json.dumps({"error": repr(e)}).encode()
         self.send_response(code)
-        self.send_header("Content-Type", "application/json")
+        for k, v in headers:
+            if k.lower() in (b"content-type", b"cache-control"):
+                self.send_header(k.decode(), v.decode())
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
     def do_GET(self):
-        if self.path.startswith("/api/"):
-            return self._api("GET")
-        return super().do_GET()
+        return self._proxy("GET")
 
     def do_POST(self):
-        if self.path.startswith("/api/"):
-            return self._api("POST")
-        self.send_error(405)
+        return self._proxy("POST")
 
     def do_DELETE(self):
-        if self.path.startswith("/api/"):
-            return self._api("DELETE")
-        self.send_error(405)
+        return self._proxy("DELETE")
 
 
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
@@ -83,6 +85,9 @@ with sync_playwright() as p:
     pg.on("console", lambda m: console.append(m.type + ": " + m.text[:200]))
     pg.on("requestfailed", lambda r: errors.append("reqfail: " + r.url))
     pg.on("response", lambda r: errors.append("http%d: %s" % (r.status, r.url)) if r.status >= 400 else None)
+    # CSS/JS 的 MIME 必须正确：浏览器严格检查，octet-stream 的样式表会被静默丢弃（3.5.1 实机根因）
+    pg.on("response", lambda r: errors.append("BAD-MIME %s: %s" % (r.url[-48:], r.headers.get("content-type")))
+        if r.url.split("?")[0].endswith((".css", ".js", ".mjs")) and "octet-stream" in (r.headers.get("content-type") or "") else None)
 
     pg.goto("http://127.0.0.1:%d/" % port, wait_until="networkidle", timeout=30000)
     pg.wait_for_timeout(2200)

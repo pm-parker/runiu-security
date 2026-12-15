@@ -22,16 +22,26 @@ build() {
   [ -f app/ui/index.html ] && [ -d app/ui/assets ] || { echo "app/ui 缺 Vue 构建产物（先 cd ui-src && npm run build）" >&2; exit 1; }
   # 版本号随包：server /api/health 读 app/VERSION（飞牛不把 manifest 装进应用目录）
   printf '%s\n' "$VER" > app/VERSION
-  rm -f "$OUT"
-  fnpack build --nosign --directory . 2>&1 | tail -1
+  # 清理多次构建残留的旧 hash 产物，只保留 index.html 实际引用的
+  (cd app/ui && for f in assets/*; do grep -q "$(basename "$f")" index.html || rm -f "$f"; done)
+  # 用 scripts/pack-fpk.py：fnpack build --directory . 不写 checksum；pack-fpk.py 按验证过的
+  # 结构（app.tgz + manifest + cmd/config + ICON，checksum=app.tgz md5）打包到 dist/
+  python3 "$ROOT/scripts/pack-fpk.py" "$VER"
   local built
-  built="$(ls -t "$FPK"/*.fpk | head -1)"
-  [ "$built" = "$OUT" ] || mv -f "$built" "$OUT"
+  built="$ROOT/dist/$NAME-$VER.fpk"
+  [ -f "$built" ] || { echo "pack-fpk 没有产出 $built" >&2; exit 1; }
+  rm -f "$OUT"; cp -f "$built" "$OUT"
   ls -la "$OUT"
 }
 
 case "${1:-}" in
   --build) build; exit 0 ;;
+  --mime)
+    # 实机静态资源 MIME 自检：CSS/JS 回 octet-stream 浏览器会丢弃（3.5.1 页面错乱根因）
+    css="$(fnos-ssh "curl -s --noproxy '*' --unix-socket /vol1/@appcenter/$NAME/app.sock http://x/app/$NAME/" | grep -o 'assets/[^"]*\.css' | head -1)"
+    fnos-ssh "curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{content_type} $css\\n' --unix-socket /vol1/@appcenter/$NAME/app.sock http://x/app/$NAME/$css"
+    fnos-ssh "curl -s --noproxy '*' --unix-socket /vol1/@appcenter/$NAME/app.sock http://x/api/health"
+    exit 0 ;;
   --watch)
     fnos-ssh "curl -s --unix-socket /vol1/@appcenter/$NAME/app.sock 'http://localhost/api/bootstrap/log?name=bootstrap.log&lines=400'" \
       | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("error","")); [print(l[:260]) for l in (d.get("lines") or [])]' \
