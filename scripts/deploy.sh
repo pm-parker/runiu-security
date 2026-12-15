@@ -35,6 +35,59 @@ build() {
 }
 
 case "${1:-}" in
+  --release)
+    # 上架级打包：清理运行态垃圾 → fnpack build（开发者证书签名）→ 结构与签名自检
+    # 与 --build 的区别：--build 走 pack-fpk.py 出无签名调试包；上架必须用 fnpack 签名包
+    # （开发者中心不接受 --nosign 包，缺少 META-INF/signature.json 直接解析失败）。
+    cd "$FPK"
+    bash -n cmd/main cmd/*_init cmd/*_callback
+    python3 -m py_compile app/server.py app/engine.py app/engine_yara.py app/clamd.py app/watcher.py app/scheduler.py app/fnos_api.py app/guard.py
+    if [ -d "$ROOT/ui-src/src" ]; then
+      (cd "$ROOT/ui-src" && npm run build >/dev/null 2>&1) || { echo "ui-src build FAILED" >&2; exit 1; }
+    fi
+    printf '%s\n' "$VER" > app/VERSION
+    (cd app/ui && for f in assets/*; do grep -q "$(basename "$f")" index.html || rm -f "$f"; done)
+    # 运行态垃圾绝不能进包：本地沙箱跑出来的库副本/历史/日志/缓存会让包体积翻倍且泄状态
+    rm -rf app/var app/appdata app/__pycache__ "$FPK"/*.fpk
+    mkdir -p wizard
+    [ -f wizard/README ] || printf '# 本应用无安装向导（无需用户填写端口/路径）\n# fnpack 打包检查要求 wizard/ 目录存在，保留本文件占位。\n' > wizard/README
+    chmod +x cmd/*
+    fnpack cert status | head -3
+    fnpack build
+    mkdir -p "$ROOT/dist"
+    mv -f elastic-defend.fpk "$ROOT/dist/$NAME-$VER.fpk"
+    python3 - "$ROOT/dist/$NAME-$VER.fpk" <<'PY'
+import hashlib, io, json, sys, tarfile
+p = sys.argv[1]
+ok = True
+with tarfile.open(p) as t:
+    names = {m.name for m in t.getmembers()}
+    for need in ("manifest", "config/privilege", "config/resource", "ICON.PNG", "ICON_256.PNG",
+                 "app.tgz", "cmd/main", "wizard", "META-INF/signature.json",
+                 "META-INF/checksums.json", "META-INF/developer.crt"):
+        if need not in names:
+            print("缺文件:", need); ok = False
+    sig = json.loads(t.extractfile("META-INF/signature.json").read())
+    sums = json.loads(t.extractfile("META-INF/checksums.json").read())
+    app = t.extractfile("app.tgz").read()
+    want = next(f["sha256"] for f in sums["files"] if f["path"] == "app.tgz")
+    got = hashlib.sha256(app).hexdigest()
+    print("签名算法:", sig["algorithm"], "证书指纹:", sig["certificate_sha256"][:16], "…")
+    print("app.tgz sha256 校验:", "OK" if got == want else "MISMATCH")
+    ok = ok and got == want
+    inner = tarfile.open(fileobj=io.BytesIO(app))
+    inames = [m.name for m in inner.getmembers()]
+    junk = [x for x in inames if x.startswith(("app/", "var/", "appdata/")) or "__pycache__" in x or x.endswith((".sock", ".pid", ".pyc"))]
+    print("app.tgz 条目:", len(inames), "运行态垃圾:", junk[:5] or "无")
+    ok = ok and not junk
+    for need in ("server.py", "ui/index.html", "cav/clamd", "yara/yr"):
+        if need not in inames:
+            print("app.tgz 缺:", need); ok = False
+print("RELEASE PACKAGE:", "PASS" if ok else "FAIL")
+sys.exit(0 if ok else 1)
+PY
+    ls -la "$ROOT/dist/$NAME-$VER.fpk"
+    exit 0 ;;
   --build) build; exit 0 ;;
   --mime)
     # 实机静态资源 MIME 自检：CSS/JS 回 octet-stream 浏览器会丢弃（3.5.1 页面错乱根因）
