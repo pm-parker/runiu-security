@@ -3,6 +3,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { store, icon, fmt, fmtSize, num, onPoll, toast, confirm, useList } from '../core.js'
 import { get, post } from '../api.js'
+import { signatureLabel } from '../detectionDisplay.js'
 import Ic from '../components/Ic.vue'
 import Empty from '../components/Empty.vue'
 
@@ -28,7 +29,7 @@ function dispose(q, restore) {
       <div class="ops-note adm-warn"><span>${restore ? '仅当已确认误报时恢复。文件将重新暴露于原路径，不再受隔离保护。' : '删除后不可恢复。威胁记录仍会保留。'}</span></div>`,
     onConfirm: async () => {
       const r = await post(`/quarantine/${encodeURIComponent(q.id)}/actions`, { action: restore ? 'restore' : 'delete', ...(restore ? {} : { confirmName: q.fileName }) })
-      if (!r.ok) { toast(r.error.hint ? `${r.error.message}（${r.error.hint}）` : r.error.message); await load(); return }
+      if (!r.ok) { toast(r.error.hint ? `${r.error.message}（${r.error.hint}）` : r.error.message); await load(); return false }
       toast(restore ? '文件已恢复，威胁记录已更新' : '文件已永久删除，威胁记录已更新')
       await load()
     },
@@ -42,14 +43,14 @@ function dispose(q, restore) {
     <div class="ops-note adm-warn"><Ic k="alert" :n="16" /><span>只恢复已确认误报的文件。恢复会使文件重新暴露于原路径；永久删除无法撤销。</span></div>
     <section class="panel adm-panel">
       <div class="panel-head"><div><h2>隔离文件</h2><p>当前隔离 {{ num(list.items.length) }} 个文件</p></div></div>
-      <Empty v-if="list.loading" title="加载中" />
       <div v-if="list.refreshFailed" class="ops-note adm-warn"><Ic k="alert" :n="16" /><span>刷新失败：{{ list.refreshFailed }}。已保留上次数据。</span><button type="button" class="btn quiet" @click="load">重试</button></div>
+      <Empty v-if="list.loading" title="加载中" />
       <Empty v-else-if="list.err" title="加载失败" :body="list.err" retry-label="重试" @retry="load" />
       <Empty v-else-if="!list.items.length" title="隔离区为空" body="没有待处置的隔离文件。历史处置可在威胁记录中查看。" />
       <div v-else class="table-wrap adm-scroll"><table class="adm-table"><thead><tr><th>文件 / 原路径</th><th>检出名</th><th>大小</th><th>隔离时间</th><th>操作</th></tr></thead>
         <tbody><tr v-for="q in list.items" :key="q.id">
           <td><div class="adm-file"><span class="adm-glyph"><Ic k="file" :n="16" /></span><div><strong>{{ q.fileName }}</strong><small class="adm-path" :title="q.displayPath">{{ q.displayPath }}</small></div></div></td>
-          <td><span class="adm-sign">{{ q.signature }}</span></td>
+          <td><span class="adm-sign">{{ signatureLabel(q.signature) }}</span></td>
           <td class="mono">{{ fmtSize(q.sizeBytes) }}</td>
           <td class="mono">{{ fmt(q.quarantinedAt) }}</td>
           <td><div class="adm-buttons">

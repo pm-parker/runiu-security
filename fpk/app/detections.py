@@ -10,6 +10,7 @@
 import hashlib
 import json
 import os
+import stat
 import threading
 import time
 
@@ -32,7 +33,9 @@ TERMINAL_STATUSES = (STATUS_RESTORED, STATUS_DELETED, STATUS_IGNORED)
 ALL_STATUS = (STATUS_QUARANTINED, STATUS_RESTORED, STATUS_DELETED, STATUS_FAILED, STATUS_NOT_QUARANTINED, STATUS_IGNORED)
 
 # 内部引擎名 → 契约引擎名。启发式/哈希黑名单是真实检出来源，契约草案的 engine 枚举只有 clamav|yaraX，
-# 这里按「扩展枚举」处理（heuri），不丢弃检出；前端需能渲染第三个值。
+# heuri 保留为旧客户端兼容值，不代表可配置引擎；具体规则保存在 hits[].rule。
+_HEURISTIC_RULES = frozenset(("r_double_ext", "r_ransom_note", "r_autorun", "r_hidden_exe_in_share",
+                              "r_script_downloader", "r_windows_binary", "r_malformed_office", "r_linux_persistence"))
 ENGINE_MAP = {"clamav": "clamav", "yara": "yaraX", "heuristic": "heuri", "hash_blocklist": "heuri", "clamav+yara": "clamav"}
 
 
@@ -45,12 +48,28 @@ def _as_int(v, default=0):
 
 
 def engine_name(raw):
-    return ENGINE_MAP.get((raw or "").split(":", 1)[0], "heuri")
+    key = raw.split(":", 1)[0] if isinstance(raw, str) else ""
+    if key in _HEURISTIC_RULES or key == "heuri":
+        return "heuri"
+    return ENGINE_MAP.get(key, "unknown")
 
 
 def quarantine_id(qpath):
     """隔离对象 ID：由隔离文件路径派生，稳定且不透明（不解析、不拼接路径）。"""
     return "q_" + hashlib.sha256(os.path.realpath(qpath).encode("utf-8")).hexdigest()[:16]
+
+
+def _object_version(path):
+    """Snapshot the quarantined regular file, not its sidecar or source path."""
+    if not path or path != os.path.realpath(path):
+        return None
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    if stat.S_ISREG(st.st_mode) and st.st_ino:
+        return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
+    return None
 
 
 class DetectionStore:
@@ -86,10 +105,16 @@ class DetectionStore:
                 os.makedirs(os.path.dirname(self.path), exist_ok=True)
                 with open(tmp, "w", encoding="utf-8") as f:
                     json.dump({"version": 1, "detections": items}, f, ensure_ascii=False, indent=1)
+                    f.flush()
+                    os.fsync(f.fileno())
                 os.replace(tmp, self.path)
                 return True
             except OSError:
                 return False
+
+    def _persist(self):
+        if not self.save():
+            raise TaskError("PERSISTENCE_FAILED", "检出数据库保存失败，请核查处置记录，不要重复操作文件", http=500)
 
     # ---------- 写入 ----------
     def record(self, finding, source="scan", scan_id=None, watch_id=None, hits=None):
@@ -98,6 +123,9 @@ class DetectionStore:
         path = finding.get("path") or ""
         sha = finding.get("sha256") or ""
         fp = (path, sha) if sha else (path, finding.get("size"), finding.get("mtime"))
+        identity = {k: finding.get(k) for k in ("size", "mtime_ns", "ctime_ns", "ino", "dev")}
+        if not sha and all(v is not None for v in identity.values()):
+            fp = (path, *identity.values())
         now = time.time()
         with self.lock:
             # 同一文件版本（_fp）只记一条，跨扫描/跨来源合并：
@@ -116,7 +144,7 @@ class DetectionStore:
                 t["last_seen_ts"] = now
                 if scan_id:
                     t["scan_id"] = scan_id
-                self.save()
+                self._persist()
                 return dict(t)
             det = {
                 "id": new_id("det"),
@@ -138,12 +166,13 @@ class DetectionStore:
                 "description": finding.get("desc") or "",
                 "hits": hits or [self._hit_from(finding)],
                 "quarantine_error": None,
+                "_identity": identity,
                 "_fp": list(fp),
             }
             self.items[det["id"]] = det
             self.order.append(det["id"])
             self._trim()
-            self.save()
+            self._persist()
             return dict(det)
 
     @staticmethod
@@ -188,7 +217,7 @@ class DetectionStore:
                 d["_qpath"] = qpath
             if orig:
                 d["_orig"] = orig
-            self.save()
+            self._persist()
             return dict(d)
 
     def set_status(self, did, status, error=None):
@@ -202,7 +231,7 @@ class DetectionStore:
                 d.pop("quarantine_id", None)
             if error is not None:
                 d["quarantine_error"] = error
-            self.save()
+            self._persist()
             return dict(d)
 
     def by_quarantine_id(self, qid):
@@ -213,77 +242,102 @@ class DetectionStore:
                     return dict(d)
         return None
 
-    def _reopen_if_item_missing(self, d, by_q, by_orig):
-        """检出声称已隔离，隔离区却没这个对象（手工移走/外部删除）→ 状态是假的，退回待处置。"""
-        if by_q.get(d.get("quarantine_id")) or by_orig.get(d.get("path") or ""):
-            return False
-        d["status"] = STATUS_NOT_QUARANTINED
-        d["quarantine_error"] = {"code": "quarantine_item_missing", "message": "重启对账：隔离区中找不到对应文件，已退回待处置"}
-        d.pop("quarantine_id", None)
-        d.pop("_qpath", None)
-        return True
+    def begin_action(self, qid, status, transaction=None):
+        with self.lock:
+            owners = [d for d in self.items.values() if d.get("quarantine_id") == qid]
+            if len(owners) > 1 or any(d.get("_pending") for d in owners):
+                raise TaskError("DISPOSITION_PENDING", "关联不唯一或处置尚未对账，未重复操作文件", http=409)
+            if not owners:
+                return None
+            d = owners[0]
+            d["_pending_version"] = _object_version(d.get("_qpath"))
+            d["_pending"] = status
+            d["_transaction"] = transaction
+            try:
+                self._persist()
+            except Exception:
+                d.pop("_pending_version", None)
+                d.pop("_pending", None)
+                d.pop("_transaction", None)
+                raise
+            return d["id"]
 
-    def _link_if_item_exists(self, d, by_orig):
-        """待处置 + 隔离区有同路径同内容 = 上次崩溃在 move 之后、set_quarantine 之前，补关联。"""
-        it = by_orig.get(d.get("path") or "")
-        if it is None:
-            return False
-        if d.get("sha256") and it.get("sha256") and d["sha256"] != it["sha256"]:
-            return False  # 同路径但不同内容：不是同一次隔离，不乱关联
-        d["status"] = STATUS_QUARANTINED
-        d["quarantine_id"] = quarantine_id(it["qpath"])
-        d["_qpath"] = it["qpath"]
-        d["_orig"] = it["orig"]
-        d["quarantine_error"] = None
-        return True
+    def finish_action(self, did, status=None):
+        if not did:
+            return
+        with self.lock:
+            d = self.items[did]
+            previous = dict(d)
+            d.pop("_pending_version", None)
+            d.pop("_transaction", None)
+            d.pop("_pending", None)
+            if status:
+                d["status"] = status
+                d.pop("quarantine_id", None)
+                d.pop("_qpath", None)
+            try:
+                self._persist()
+            except Exception:
+                self.items[did] = previous
+                raise
 
-    def reconcile_quarantine(self, items):
-        """VA-02：重启后把检出库与隔离区实际内容对账。
-        items = quarantine.list_items(roots) 的结果（每项含 qpath/orig/sha256）。
-        崩溃窗口：move 已落盘但 set_quarantine 未持久化 → 文件不在原位、检出仍显示待处置；
-        反向：检出显示已隔离但隔离区无此文件 → 退回待处置。返回 {linked, reopened} 供审计。"""
+    def reconcile_quarantine(self, items, completed=None):
         by_q = {quarantine_id(it["qpath"]): it for it in items if it.get("qpath")}
-        by_orig = {}
-        for it in items:
-            if it.get("orig"):
-                by_orig.setdefault(it["orig"], it)
         linked, reopened = [], []
         with self.lock:
-            for i in list(self.order):
-                d = self.items.get(i)
-                if not d:
+            claimed = {d.get("quarantine_id") for d in self.items.values()}
+            matches = {}
+            for qid, it in by_q.items():
+                if qid in claimed or it.get("meta_missing"):
                     continue
-                if d.get("status") == STATUS_QUARANTINED:
-                    if self._reopen_if_item_missing(d, by_q, by_orig):
-                        reopened.append(d["id"])
-                elif d.get("status") in OPEN_STATUSES:
-                    if self._link_if_item_exists(d, by_orig):
-                        linked.append(d["id"])
-            if linked or reopened:
-                self.save()
+                candidates = [d for d in self.items.values() if d.get("path") == it.get("orig") and
+                              (d.get("id") == it["detection_id"] if it.get("detection_id") else
+                               (it.get("sha256") and d.get("sha256") == it["sha256"]))]
+                if len(candidates) == 1 and candidates[0].get("status") in OPEN_STATUSES:
+                    matches.setdefault(candidates[0]["id"], []).append((qid, it))
+            for did, options in matches.items():
+                if len(options) == 1:
+                    qid, it = options[0]
+                    self.set_quarantine(did, qid, it["qpath"], it["orig"])
+                    linked.append(did)
+            for d in self.items.values():
+                qid = d.get("quarantine_id")
+                if d.get("status") != STATUS_QUARANTINED:
+                    continue
+                if d.get("_pending"):
+                    tx = d.get("_transaction")
+                    receipt = (completed or {}).get((qid, tx))
+                    it = by_q.get(qid)
+                    if tx and receipt == d["_pending"]:
+                        self.finish_action(d["id"], d["_pending"])
+                    elif (tx and receipt is None and it and not it.get("meta_missing")
+                          and it.get("detection_id") == d["id"] and it.get("orig") == d.get("path")
+                          and it["qpath"] == d.get("_qpath") and d.get("_pending_version")
+                          and _object_version(it["qpath"]) == d["_pending_version"]):
+                        # Cancel only the intent; a new user confirmation is required.
+                        self.finish_action(d["id"])
+                    continue
+                if qid in by_q:
+                    continue
+                self.set_status(d["id"], STATUS_NOT_QUARANTINED, {"code": "quarantine_item_missing", "message": "未找到对应隔离文件"})
+                reopened.append(d["id"])
         return {"linked": linked, "reopened": reopened}
 
     def by_path(self, path, sha256=None):
         with self.lock:
-            for i in reversed(self.order):
-                d = self.items.get(i)
-                if not d:
-                    continue
-                if sha256 and d.get("sha256") == sha256 and d.get("path") == path:
-                    return dict(d)
-                if d.get("path") == path and d.get("status") in OPEN_STATUSES:
-                    return dict(d)
-        return None
+            matches = [d for d in self.items.values() if d.get("path") == path and
+                       d.get("status") in OPEN_STATUSES and (not sha256 or d.get("sha256") == sha256)]
+            return dict(matches[0]) if len(matches) == 1 else None
 
     # ---------- 查询 ----------
-    def query(self, q=None, source=None, status=None, cursor=None, limit=50, visible=None):
+    def query(self, q=None, source=None, status=None, cursor=None, limit=50, visible=None, scan_id=None):
         """筛选 + 游标分页。visible(path)->bool 用于按身份裁剪（不可见项不计入 total/filtered）。
         返回 (items, next_cursor, total, filtered)。"""
         with self.lock:
             allv = [self.items[i] for i in self.order if i in self.items]
         vis = [d for d in allv if visible is None or visible(d.get("path") or "")]
         total = len(vis)
-        out = vis
+        out = [d for d in vis if d.get("scan_id") == scan_id] if scan_id else vis
         if source:
             out = [d for d in out if d.get("source") == source]
         if status:
@@ -291,10 +345,27 @@ class DetectionStore:
             allowed = (status,) if isinstance(status, str) else tuple(status)
             out = [d for d in out if d.get("status") in allowed]
         if q:
-            ql = q.lower()
-            out = [d for d in out if ql in (d.get("file_name") or "").lower()
-                   or ql in (d.get("signature") or "").lower()
-                   or ql in (d.get("path") or "").lower()]
+            needle = q.strip().casefold()
+
+            def matches(d):
+                fields = [d.get("file_name"), d.get("path")]
+                for hit in [d, *(d.get("hits") or [])]:
+                    if not isinstance(hit, dict):
+                        continue
+                    engine = hit.get("engine")
+                    label = {"clamav": "ClamAV", "yara": "YARA-X", "yaraX": "YARA-X",
+                             "heuri": "内置规则"}.get(engine, "未知来源")
+                    for key in ("engine", "rule", "signature", "detectionMethod"):
+                        rule = str(hit.get(key) or "")
+                        fields.append(rule)
+                        if rule == "hash_blocklist":
+                            fields.append("内置规则 · 哈希黑名单")
+                        elif rule in _HEURISTIC_RULES or rule == "heuristic" or rule.startswith("heuristic:"):
+                            fields.append("内置规则 · 启发式规则")
+                    fields.append(label)
+                return any(needle in str(v or "").casefold() for v in fields)
+
+            out = [d for d in out if matches(d)]
         filtered = len(out)
         out = list(reversed(out))  # 倒序：最新在前
         if cursor:
@@ -308,7 +379,7 @@ class DetectionStore:
             limit = 50
         limit = max(1, min(limit, 200))
         chunk = out[:limit]
-        nxt = out[limit]["id"] if len(out) > limit else None
+        nxt = chunk[-1]["id"] if len(out) > limit else None
         return chunk, nxt, total, filtered
 
 
@@ -316,6 +387,13 @@ def serialize(det, visible=None):
     """检出 → 契约 Detection。displayPath 按读取者授权裁剪；path/_fp/_qpath 等内部字段不外泄。"""
     path = det.get("path") or ""
     show = bool(path) and (visible is None or visible(path))
+    method = None
+    if det.get("engine") == "heuri":
+        rule = str(det.get("signature") or "")
+        if rule == "hash_blocklist":
+            method = "hash_blocklist"
+        elif rule in _HEURISTIC_RULES or rule.startswith("heuristic:"):
+            method = "heuristic"
     return {
         "id": det["id"],
         "source": det.get("source") or "scan",
@@ -328,7 +406,9 @@ def serialize(det, visible=None):
         "displayPath": path if show else None,
         "sizeBytes": _as_int(det.get("size_bytes")),
         "signature": det.get("signature") or "",
-        "engine": det.get("engine") or "heuri",
-        "quarantineError": det.get("quarantine_error"),
+        "engine": det.get("engine") or "unknown",
+        **({"detectionMethod": method} if method else {}),
+        "quarantineError": ({"code": "disposition_pending", "message": "处置尚未对账，请勿重复操作文件"}
+                            if det.get("_pending") else det.get("quarantine_error")),
         "hits": det.get("hits") or [],
     }

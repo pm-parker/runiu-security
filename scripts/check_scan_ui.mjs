@@ -1,0 +1,223 @@
+// Requires Node 22+ and installed Google Chrome: [CHROME_BIN=...] node scripts/check_scan_ui.mjs
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { extname, join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+
+const root = fileURLToPath(new URL('../', import.meta.url))
+const chrome = process.env.CHROME_BIN || (process.platform === 'darwin'
+  ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'google-chrome')
+const ok = message => console.log('PASS', message)
+async function until(label, predicate, timeoutMs = 25000) {
+  const deadline = Date.now() + timeoutMs
+  do { if (await predicate()) return; await delay(35) } while (Date.now() < deadline)
+  throw Error('Timed out: ' + label)
+}
+
+// Only literal fixture IDs/paths exist. Gates hold HTTP responses, not Vue state.
+function mock() {
+  const m = { active: null, scans: {}, starts: [], actions: [], filters: [], held: [], reads: [], blockReads: false }
+  const items = ['heuri', 'clamav', 'yaraX'].map((engine, i) => {
+    const signature = i ? 'Fixture.signature' : 'heuri'
+    return { id: `d${i}`, fileName: `fixture-${i}`, displayPath: `/mock/fixture-${i}`, engine, signature,
+      hits: [{ engine, signature, rule: signature }], source: 'scan', status: 'not_quarantined' }
+  })
+  m.start = id => m.scans[id] = { id: m.active = id, mode: 'quick', state: 'running', currentFilePath: '/mock/' + id }
+  m.handle = async (req, res, url) => {
+    const send = (data, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(data)) }
+    const path = url.pathname.slice('/api/v1'.length)
+    if (req.method === 'POST') {
+      let raw = ''; for await (const part of req) raw += part
+      const body = JSON.parse(raw)
+      if (path === '/scans') { m.starts.push(body); return send(m.start(m.starts.length === 1 ? 'A' : 'B'), 202) }
+      const id = /^\/scans\/([ABC])\/actions$/.exec(path)?.[1]
+      if (id) {
+        m.actions.push(`${id}:${body.action}`)
+        if (id === 'C') {
+          m.scans.C.state = 'completed'; m.active = null
+          return send({ error: { code: 'SCAN_TERMINATED', message: 'already completed' } }, 409)
+        }
+        // The test releases pause explicitly; every post-stop detail read waits.
+        if (body.action === 'pause') { m.held.push(() => send({}, 202)); return }
+        m.blockReads = true; return send({}, 202)
+      }
+    } else if (req.method === 'GET') {
+      if (path === '/overview') return send({ health: 'warn', clamav: true, yaraX: true, openDetectionCount: 3, activeScanId: m.active })
+      if (path === '/detections') { m.filters.push(url.searchParams.get('status')); return send({ items, filtered: items.length, nextCursor: null }) }
+      if (path === '/scans') return send({ items: Object.values(m.scans) })
+      const id = /^\/scans\/([ABC])$/.exec(path)?.[1]
+      if (m.scans[id]) {
+        if (m.blockReads) { m.reads.push(() => send(m.scans[id])); return }
+        return send(m.scans[id])
+      }
+    }
+    throw Error(`Unexpected mock request: ${req.method} ${path}`)
+  }
+  return m
+}
+
+// Read only our fresh private profile; never discover endpoints on an existing browser.
+async function browserEndpoint(profile, child, ownStderr) {
+  let endpoint
+  // Some builds announce readiness on stderr first. Accept only this child's fresh
+  // loopback endpoint with a browser UUID; never discover or attach to a user session.
+  const allowed = /^ws:\/\/127\.0\.0\.1:(\d{1,5})\/devtools\/browser\/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i
+  await until('Chrome DevToolsActivePort', async () => {
+    if (child.exitCode !== null || child.signalCode !== null) throw Error('Chrome exited during startup')
+    let file = ''
+    try { file = await readFile(join(profile, 'DevToolsActivePort'), 'utf8') }
+    catch (e) { if (e.code !== 'ENOENT') throw e }
+    const lines = file.trim().split(/\r?\n/)
+    const announced = /DevTools listening on (ws:\/\/127\.0\.0\.1:[^\s]+)/.exec(ownStderr())?.[1]
+    const candidates = [lines.length === 2 && `ws://127.0.0.1:${lines[0]}${lines[1]}`, announced]
+    endpoint = candidates.find(value => { const m = value && allowed.exec(value); return m && +m[1] > 0 && +m[1] <= 65535 })
+    return !!endpoint
+  }, 60000)
+  return endpoint
+}
+
+function cdp(socket) {
+  let id = 0
+  return (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+    const key = ++id
+    const listeners = new AbortController()
+    const timer = setTimeout(() => finish(Error('No Chrome reply: ' + method)), 12000)
+    function finish(error, result) {
+      clearTimeout(timer); listeners.abort()
+      if (error) reject(error); else resolve(result)
+    }
+    if (socket.readyState !== WebSocket.OPEN) return finish(Error('Chrome socket not open: ' + method))
+    socket.addEventListener('close', () => finish(Error('Chrome disconnected: ' + method)), { signal: listeners.signal })
+    socket.addEventListener('message', ({ data }) => {
+      const msg = JSON.parse(data)
+      if (msg.id === key) finish(msg.error && Error(`${method}: ${msg.error.message}`), msg.result)
+    }, { signal: listeners.signal })
+    socket.send(JSON.stringify({ id: key, method, params, sessionId }))
+  })
+}
+
+async function exercise(call, origin, m) {
+  const { targetId } = await call('Target.createTarget', { url: 'about:blank' })
+  const { sessionId } = await call('Target.attachToTarget', { targetId, flatten: true })
+  const page = (method, params) => call(method, params, sessionId)
+  await page('Page.bringToFront')
+  await page('Emulation.setDeviceMetricsOverride', { width:1024, height:620, deviceScaleFactor:1, mobile:false })
+  const nav = await page('Page.navigate', { url: origin + '/app/runiu-security/' })
+  assert.ok(!nav.errorText, nav.errorText)
+  const evaluate = async expr => {
+    const { result, exceptionDetails } = await page('Runtime.evaluate', { expression: `(() => {
+      const q = s => document.querySelector(s), all = s => [...document.querySelectorAll(s)];
+      const btn = (scope, text) => all(scope + ' button').find(b => b.innerText.trim() === text);
+      return (${expr}) })()`, returnByValue: true })
+    if (exceptionDetails) throw Error(result.description || exceptionDetails.text)
+    return result.value
+  }
+  const wait = async expr => {
+    try { await until(expr, () => evaluate(`Boolean(${expr})`)) }
+    catch (error) { console.error(await evaluate(`document.body?.innerText.slice(0, 1800)`)); throw error }
+  }
+  const click = async (scope, text) => {
+    const el = `btn(${JSON.stringify(scope)},${JSON.stringify(text)})`
+    await wait(`${el}?.getClientRects().length && !${el}.disabled`)
+    // Test the element under the pointer, not just a bound Vue callback.
+    const point = await evaluate(`(() => {const e=${el}; e.scrollIntoView({block:'center',inline:'nearest'}); const r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;return {x,y,hits:e.contains(document.elementFromPoint(x,y))}})()`)
+    assert.ok(point.hits, `button is covered: ${text}`)
+    for (const type of ['mousePressed','mouseReleased']) await page('Input.dispatchMouseEvent',{type,x:point.x,y:point.y,button:'left',clickCount:1})
+  }
+  const top = '#mini-task', panel = '#current-task', modal = 'dialog[open]'
+  const closed = `!q('${modal}')`, focused = `document.activeElement.id === 'current-task'`
+  await click('main', '前往处置')
+  await wait(`location.hash.startsWith('#threats') && q('select[aria-label="按处置筛选"]')?.value === 'open' && all('tbody tr').length === 3`)
+  assert.deepEqual([...new Set(m.filters)], ['open']); ok('前往处置 → threats，DOM 与列表请求均筛选待处置')
+  for (const [i, label] of ['内置规则', 'ClamAV', 'YARA-X'].entries()) {
+    const row = `tbody tr:nth-child(${i + 1})`
+    for (const scope of [row, modal]) {
+      if (scope === modal) { await click(row, '详情'); await wait(`q('${modal} .adm-detail')`) }
+      const text = await evaluate(`q('${scope}').innerText`)
+      assert.ok(text.includes(`fixture-${i}`) && text.includes(label), text)
+      assert.doesNotMatch(text, /\bheuri\b/i)
+    }
+    await evaluate(`q('${modal} [aria-label="关闭弹窗"]').click()`); await wait(closed)
+  }
+  ok('三种检出来源逐条核对列表和详情；无裸 heuri')
+  await click('.subnav', '扫描中心')
+  const quick = '.ops-command:has(button.primary)'
+  await click(quick, '开始扫描'); await click(top, '详情'); await wait(focused)
+  assert.deepEqual(m.starts, [{ mode: 'quick' }])
+  await click('.primary-nav', '总览'); await wait(`!q('${panel}') && location.hash === '#home'`)
+  await click(top, '详情'); await wait(`location.hash === '#scan' && ${focused}`)
+  ok('快扫启动；同页和跨页详情均实际聚焦 #current-task')
+
+  await click(panel, '暂停'); await until('pause POST in flight', () => m.held.length)
+  const controls = [`btn('${top}','暂停')`, `btn('${top}','停止')`, `btn('${panel}','暂停')`, `btn('${panel}','停止')`]
+  await wait(controls.map(b => `${b}?.disabled`).join(' && '))
+  for (const b of controls) await evaluate(`${b}.click()`)
+  m.scans.A.state = 'paused'; m.held.splice(0).forEach(release => release())
+  await wait(`[btn('${top}','继续'),btn('${panel}','继续')].every(b => b && !b.disabled)`)
+  assert.deepEqual(m.actions, ['A:pause']); ok('慢 POST 时上下四键禁用，重复点击只发一次；paused 后两处均可继续')
+
+  await click(top, '停止'); await click(modal, '停止扫描')
+  await until('post-202 GET held', () => m.reads.length)
+  await wait(`${closed} && q('${top}')`)
+  m.scans.A.state = 'stopped'; m.blockReads = false; m.reads.splice(0).forEach(release => release())
+  await wait(`!q('${top}') && q('${panel}').innerText.includes('当前没有扫描任务')`); m.active = null
+  ok('停止 202 后详情 GET 仍挂起时确认框已关；终态移除任务条')
+
+  await click(quick, '开始扫描'); await click(panel, '停止'); await wait(`q('${modal}')`)
+  m.scans.B.state = 'completed'; m.start('C')
+  await wait(`q('${panel} .ops-file')?.textContent === '/mock/C'`)
+  await click(modal, '停止扫描'); await wait(closed)
+  assert.deepEqual(m.actions, ['A:pause', 'A:stop']); ok('旧任务确认框跨任务切换未向新任务发送停止')
+  await click(panel, '停止'); await click(modal, '停止扫描')
+  await wait(`${closed} && !q('${top}')`); assert.deepEqual(m.actions, ['A:pause', 'A:stop', 'C:stop'])
+  ok('当前任务停止收到终态 409 后确认框与任务条均消失')
+}
+
+const m = mock(), errors = []
+const server = createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, 'http://127.0.0.1')
+    if (url.pathname.startsWith('/app/runiu-security/')) url.pathname = url.pathname.slice('/app/runiu-security'.length)
+    if (url.pathname.startsWith('/api/v1/')) return await m.handle(req, res, url)
+    const path = url.pathname === '/' ? '/index.html' : url.pathname
+    const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png' }
+    if (req.method !== 'GET' || !/^\/(?:assets\/|images\/)?[\w-]+\.(?:html|js|css|svg|png)$/.test(path)) {
+      res.writeHead(404); return res.end()
+    }
+    const data = await readFile(join(root, 'fpk/app/ui', path))
+    res.writeHead(200, { 'Content-Type': types[extname(path)], 'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'" }); res.end(data)
+  } catch (e) { errors.push(e); res.writeHead(500); res.end(); console.error(e.message) }
+})
+await mkdir(join(root, 'tmp'), { recursive: true })
+const profile = await mkdtemp(join(root, 'tmp/check-scan-ui-'))
+let child, exited, socket, stderr = ''
+try {
+  server.listen(0, '127.0.0.1'); await once(server, 'listening')
+  const origin = `http://127.0.0.1:${server.address().port}`
+  child = spawn(chrome, ['--headless=new', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check',
+    '--disable-background-networking', '--disable-component-update', '--disable-sync', '--disable-extensions',
+    '--disable-gpu', '--disable-dev-shm-usage',
+    '--proxy-server=127.0.0.1:0', `--proxy-bypass-list=<-loopback>;${origin.slice(7)}`, '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+    `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] })
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-4096) })
+  await once(child, 'spawn')
+  exited = once(child, 'exit')
+  const unexpectedExit = exited.then(([code, signal]) => { throw Error(`Chrome exited: code=${code} signal=${signal}`) })
+  const endpoint = await Promise.race([browserEndpoint(profile, child, () => stderr), unexpectedExit])
+  socket = new WebSocket(endpoint)
+  await Promise.race([once(socket, 'open', { signal: AbortSignal.timeout(12000) }), unexpectedExit,
+    once(socket, 'error').then(() => { throw Error('Chrome WebSocket handshake failed') })])
+  await Promise.race([exercise(cdp(socket), origin, m), unexpectedExit]); assert.deepEqual(errors, [])
+} catch (error) {
+  if (stderr) console.error('Chrome stderr (tail):', stderr.trimEnd())
+  throw error
+} finally {
+  socket?.close()
+  if (exited && child.exitCode === null && child.signalCode === null) { child.kill(); const timer = setTimeout(() => child.kill('SIGKILL'), 3000); try { await exited } finally { clearTimeout(timer) } }
+  server.close(); server.closeAllConnections()
+  await rm(profile, { recursive: true, force: true, maxRetries: 4 })
+}

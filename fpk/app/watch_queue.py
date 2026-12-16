@@ -65,9 +65,9 @@ def append(path, event):
             if out.tell():
                 out.seek(-1, os.SEEK_END)
                 if out.read(1) != b'\n':
-                    out.close()
+                    # _park_tail truncates the same inode under this writer lock.
+                    # Append mode always writes at the new EOF; keep just one owned fd.
                     _park_tail(path, _last_newline(path), 'torn tail in active queue')
-                    out = open(path, 'a+b')
             out.write(line)
             out.flush()
             os.fsync(out.fileno())

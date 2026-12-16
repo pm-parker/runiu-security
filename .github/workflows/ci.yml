@@ -20,24 +20,8 @@ jobs:
           python-version: "3.11"
       - name: 语法编译（全部后端模块）
         run: python3 -m py_compile fpk/app/*.py scripts/*.py
-      - name: 监控队列交接回归
-        run: python3 -B -m unittest discover -s tests -p test_watch_queue.py -v
-      - name: 实时批次毒丸回归（RT-01）
-        run: python3 -B -m unittest discover -s tests -p test_watch_batch.py -v
-      - name: 隔离身份核对回归（VA-01）
-        run: python3 -B -m unittest discover -s tests -p test_quarantine_identity.py -v
-      - name: 隔离可恢复处置回归（VA-02）
-        run: python3 -B -m unittest discover -s tests -p test_quarantine_recover.py -v
-      - name: 操作范围锁定回归（UX-01）
-        run: python3 -B -m unittest discover -s tests -p test_action_scope.py -v
-      - name: 实时去重 + AV 缺失可见回归（C1）
-        run: python3 -B -m unittest discover -s tests -p test_realtime_dedup.py -v
-      - name: 病毒库查检/安装状态如实上报回归（C3）
-        run: python3 -B -m unittest discover -s tests -p test_definitions_status.py -v
-      - name: 历史日志尾读回归（U3：不重复读整份）
-        run: python3 -B -m unittest discover -s tests -p test_history_tail.py -v
-      - name: 周计划七天语义 + 总览计数回归（C2）
-        run: python3 -B -m unittest discover -s tests -p test_scheduler_weekday.py -v
+      - name: Python 回归
+        run: python3 -B -m unittest discover -s tests -p 'test_*.py' -v
       - name: manifest / VERSION 一致性
         run: |
           VER_FILE="$(cat fpk/app/VERSION | tr -d '[:space:]')"
@@ -88,39 +72,53 @@ jobs:
           export DEFEND_CAV_DB="/var/lib/clamav"
           mkdir -p /tmp/yx && sudo cp /usr/local/bin/yr /tmp/yx/yr && sudo chmod 755 /tmp/yx/yr
           export DEFEND_YARA_DIR="/tmp/yx"
-          python3 scripts/test_quarantine_api.py || {
-            echo "=== E2E 失败诊断 ==="
-            RUN=/tmp/qsrv/data/appdata/cav/run
-            echo "--- clamd.out:"; tail -30 "$RUN/clamd.out" 2>/dev/null || echo 无
-            echo "--- clamd.log:"; tail -10 "$RUN/clamd.log" 2>/dev/null || echo 无
-            echo "--- server.log:"; tail -30 /tmp/qsrv/server.log 2>/dev/null || echo 无
-            echo "--- engine snapshot:"; curl -s --unix-socket /tmp/qsrv/s.sock http://localhost/api/components 2>/dev/null | head -c 800 || true
-            exit 1
-          }
+          # Keep clamd runtime files outside /home; the script creates a private child of /tmp.
+          QUARANTINE_E2E_TMPDIR=/tmp python3 scripts/test_quarantine_api.py
 
   frontend:
     name: 前端构建
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: ui-src/package-lock.json
       - run: npm ci
         working-directory: ui-src
-      - run: npm run build
+      - name: 构建本次 Vue 入口（不复用仓库内旧 index）
         working-directory: ui-src
-      - name: 列表加载原语回归（U1：刷新失败保留数据 / 首载重试 / 旧回包不覆盖）
-        run: node --test ../tests/useList.test.mjs ../tests/dialog_receipt.test.mjs ../tests/poll_unsubscribe.test.mjs
-        working-directory: ui-src
-      - name: 构建产物落位检查（fpk/app/ui 必须被 vite 产出刷新）
         run: |
-          test -f fpk/app/ui/index.html
-          test -d fpk/app/ui/assets
-          echo "ui assets:"
-          ls fpk/app/ui/assets | head
+          rm -f ../fpk/app/ui/index.html
+          npm run build
+          test -s ../fpk/app/ui/index.html
+          test -d ../fpk/app/ui/assets
+      - name: Vue 回归
+        run: node --test tests/*.test.mjs
+      - name: 真实 Vue 页面 · 模拟任务与嵌入窗口交互
+        env:
+          CFT_VERSION: '159.0.8154.107'
+          CFT_SHA256: '76051ef38b0273029d6593f9a6667e626dc7b7ae1651d036c62986782777bc6c'
+        run: |
+          # Use Google's dedicated automation build, not the runner's managed desktop browser.
+          target="$(mktemp -d "$RUNNER_TEMP/runiu-cft-XXXXXX")"
+          trap 'rm -rf -- "$target"' EXIT
+          curl --fail --silent --show-error --location --proto '=https' --retry 2 \
+            "https://storage.googleapis.com/chrome-for-testing-public/$CFT_VERSION/linux64/chrome-linux64.zip" -o "$target/chrome.zip"
+          printf '%s  %s\n' "$CFT_SHA256" "$target/chrome.zip" | sha256sum -c -
+          unzip -q "$target/chrome.zip" -d "$target"
+          export CHROME_BIN="$target/chrome-linux64/chrome"
+          "$CHROME_BIN" --version
+          dbus-run-session -- node scripts/check_scan_ui.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vue-${{ github.sha }}
+          path: |
+            fpk/app/ui/index.html
+            fpk/app/ui/assets/
+          if-no-files-found: error
+          retention-days: 1
 
   pack:
     name: fpk 打包冒烟
@@ -131,25 +129,20 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: python3 scripts/pack-fpk.py
-      - name: 包完整性（manifest checksum 与 app.tgz 匹配）
+      - uses: actions/download-artifact@v4
+        with:
+          name: vue-${{ github.sha }}
+          path: .ci-vue
+      - name: 只替换 Vue 产物，保留 desktop 配置与图片
         run: |
-          FPK="$(ls -t dist/*.fpk | head -1)"
-          echo "package: $FPK ($(du -h "$FPK" | cut -f1))"
-          python3 - "$FPK" <<'PY'
-          import sys, tarfile, hashlib, re, io
-          t = tarfile.open(sys.argv[1])
-          man = t.extractfile("manifest").read().decode()
-          expect = re.search(r"^checksum\s*=\s*(\S+)", man, re.M).group(1)
-          app = t.extractfile("app.tgz").read()
-          got = hashlib.md5(app).hexdigest()
-          assert got == expect, f"checksum mismatch: manifest={expect} app.tgz={got}"
-          names = t.getnames()
-          assert "ICON_256.PNG" in names and "cmd/main" in names, names[:20]
-          print("checksum OK,", len(names), "entries")
-          PY
+          test -s .ci-vue/index.html && test -d .ci-vue/assets
+          rm -rf fpk/app/ui/assets
+          cp -R .ci-vue/index.html .ci-vue/assets fpk/app/ui/
+      - run: python3 scripts/pack-fpk.py
+      - name: 校验最终源码冒烟包（非分发包）
+        run: python3 scripts/check_package_ui.py --mode smoke dist/*.fpk
       - uses: actions/upload-artifact@v4
         with:
-          name: fpk-${{ github.sha }}
+          name: source-smoke-fpk-${{ github.sha }}
           path: dist/*.fpk
           retention-days: 7

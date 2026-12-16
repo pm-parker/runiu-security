@@ -1,3 +1,4 @@
+
 #!/usr/bin/env python3
 """儒牛安全中心 V3 · 本地恶意文件扫描引擎（纯标准库，无出站，无特权）。
 
@@ -329,6 +330,29 @@ class ScanAbort(Exception):
     pass
 
 
+def version_key(st):
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def same_version(path, expected):
+    try:
+        st = os.lstat(path)
+        return stat.S_ISREG(st.st_mode) and version_key(st) == version_key(expected)
+    except OSError:
+        return False
+
+
+def verified_digest(path, st, bucket):
+    if same_version(path, st):
+        try:
+            digest, _ = sha256_file(path, bucket)
+        except OSError:
+            return None
+        if same_version(path, st):
+            return digest
+    return None
+
+
 class Engine:
     def __init__(self, data_dir):
         self.rules = Rules(data_dir)
@@ -336,8 +360,6 @@ class Engine:
         self.lock = threading.Lock()
         self.av_unavailable = ""   # ClamAV 不可用原因（展示给用户，不夸大）
         self.yara_unavailable = ""  # YARA-X 不可用原因
-        self._yara_pending = []     # 本次扫描中等待 YARA 批量扫描的文件 (path, stat)
-        self._yara_pid = None        # 当前 fork 的 yr 子进程（取消时 kill）
 
     def ensure_av(self):
         """扫描前确认 clamd 就绪。返回 (ok, 原因)。不可用不阻塞扫描（降级到启发式+哈希）。"""
@@ -374,40 +396,35 @@ class Engine:
                 return None
             ctl = Control(roots, opts, on_progress, on_finding, engine=self, scan_id=scan_id)
             self.active = ctl
-            self._yara_pending = []
-            self._yara_pid = None
         threading.Thread(target=self._run, args=(ctl,), daemon=True, name="scan").start()
         return ctl
 
     def _run(self, ctl):
         set_io_idle()
         try:
+            ctl.phase = "loading"
+            self._report(ctl)
+            ctl.check()
             if ctl.opts.get("use_av", True):
-                ctl.phase = "loading"
-                self._report(ctl)
-                self.ensure_av()
+                _, ctl.av_error = self.ensure_av()
                 ctl.check()          # 引擎加载（clamd 冷启动可达 10s+）期间不接受暂停；加载完立即兑现暂停意图
             if ctl.opts.get("use_yara", True):
-                self.ensure_yara()
+                _, ctl.yara_unavailable = self.ensure_yara()
                 ctl.check()
             ctl.phase = "scanning"
             self._scan(ctl)
             # 收尾：把剩余不足一批的文件也扫掉
-            if ctl.opts.get("use_yara", True) and not self.yara_unavailable:
+            if ctl._yara_pending:
                 ctl.phase = "scanning"
                 self._flush_yara(ctl, None)
+            ctl.check()
             ctl.current = ""
         except ScanAbort:
             ctl.aborted = True
         except Exception as e:  # 引擎内部错误不能让线程死掉
             ctl.error = repr(e)
         finally:
-            pid, self._yara_pid = self._yara_pid, None
-            if pid:
-                try:
-                    os.kill(pid, 15)
-                except OSError:
-                    pass
+            ctl._yara_pending.clear()
             ctl.done = True
             ctl.phase = "done"
             ctl.current = ""
@@ -418,7 +435,8 @@ class Engine:
                 except Exception:
                     pass
             with self.lock:
-                self.active = None
+                if self.active is ctl:
+                    self.active = None
 
     def _enumerate(self, ctl, opts):
         """阶段 1：只做目录遍历 + lstat，收集待扫文件（不读内容），得到精确总量供进度条使用。
@@ -492,6 +510,9 @@ class Engine:
                 self._report(ctl)
                 last_report = time.monotonic()
             hit = self._inspect(p, st, bucket, opts, ctl)
+            # 普通二元组等 YARA 返回后才结算；已有 AV 命中立即结算。
+            if hit or not ctl._yara_pending or ctl._yara_pending[-1][0] != p:
+                ctl.files_scanned += 1
             if hit:
                 ctl.findings.append(hit)
                 if ctl.on_finding:
@@ -501,14 +522,18 @@ class Engine:
                         pass
                 if opts.get("stop_on_first"):
                     raise ScanAbort()
+            if len(ctl._yara_pending) >= engine_yara.BATCH:
+                self._flush_yara(ctl, bucket)
         self._report(ctl)
 
     def _inspect(self, p, st, bucket, opts, ctl):
         ctx = {"shared": "/共享" in p or "shared" in p.lower() or bool(opts.get("treat_as_shared"))}
-        use_av = bool(opts.get("use_av", True)) and not self.av_unavailable
+        use_av = bool(opts.get("use_av", True)) and not ctl.av_error
         # 1) ClamAV（权威：Elastic Defend 同款引擎，3.6M 签名 + 勒索/蠕虫/木马家族 + 压缩包内部）
         av_live = use_av and clamd.ping()
-        if use_av and not av_live:
+        if not opts.get("use_av", True):
+            ctl.av_skipped += 1
+        elif not av_live:
             # 引擎开着但 clamd 不在：必须计数。否则实时扫描静默退化到启发式+YARA，
             # 调用方无从得知 AV 段实际没跑（#3 C1 真机锚点）。
             ctl.av_errors += 1
@@ -520,81 +545,109 @@ class Engine:
                     bucket.take(min(st.st_size, 4 * CHUNK))
             except ScanAbort:
                 raise
+            if not same_version(p, st):
+                ctl.identity_failed(p, av=True)
+                return None
             verdict, sig = clamd.scan_file(p)
-            ctl.av_checked += 1
+            digest = verified_digest(p, st, bucket) if verdict == "infected" else None
+            if (verdict == "infected" and not digest) or not same_version(p, st):
+                ctl.identity_failed(p, av=True)
+                return None
+            if verdict in ("clean", "infected"):
+                ctl.av_checked += 1
+            elif verdict == "skipped":
+                ctl.av_skipped += 1
+            else:
+                ctl.av_errors += 1
             if verdict == "infected":
-                try:
-                    digest, _ = sha256_file(p, bucket)
-                except OSError:
-                    digest = ""
                 hit = self._finding(p, st, digest, "clamav", "ClamAV 检出：" + sig, "high")
                 # 双引擎时也让 YARA 看一眼（家族归属 / 更细规则），但不再重复上报同一条：
                 # 把 hit 暂存到 pending 批次的附加上下文，由 _flush_yara 合并 engine 标签。
-                if ctl.opts.get("use_yara", True) and not self.yara_unavailable and st.st_size <= engine_yara.MAX_FILE:
-                    self._yara_pending.append((p, st, hit))
+                self._queue_yara(p, st, ctl, hit)
                 return hit
-            if verdict == "error":
-                ctl.av_errors += 1
             ctl.check()
         # 2) 启发式（便宜，对 ClamAV 覆盖弱的 NAS 场景：勒索信 / 脚本下载器 / 双扩展名）
+        if not same_version(p, st):
+            ctl.identity_failed(p)
+            return None
         for rule in HEURISTICS:
             try:
                 res = rule(p) if rule.__code__.co_argcount == 1 else rule(p, ctx)
             except OSError:
                 continue
             if res and res[0]:
-                try:
-                    digest, _ = sha256_file(p, bucket)
-                except OSError:
-                    digest = ""
+                digest = verified_digest(p, st, bucket)
+                if not digest:
+                    ctl.identity_failed(p)
+                    return None
+                ctl.yara_skipped += 1
                 return self._finding(p, st, digest, rule.__name__, res[1], "high" if rule in HIGH_RULES else "low" if rule in LOW_RULES else "medium")
             ctl.check()
+        if not same_version(p, st):
+            ctl.identity_failed(p)
+            return None
         # 3) 哈希黑名单（管理员导入；只对可执行/文档/脚本/压缩包类型做，避免给媒体算哈希）
         if self.rules.hashes and _ext(p) in (EXE_EXT | DOC_EXT | ARCHIVE_EXT | MAC_EXT | LINUX_EXT | SCRIPT_EXT):
-            try:
-                digest, _ = sha256_file(p, bucket)
-            except OSError:
+            digest = verified_digest(p, st, bucket)
+            if not digest:
+                ctl.identity_failed(p)
                 return None
             if digest in self.rules.hashes:
+                ctl.yara_skipped += 1
                 return self._finding(p, st, digest, "hash_blocklist", self.rules.hashes[digest], "high")
         # 4) YARA-X（批量：攒够一批再 fork，见 _flush_yara）
-        if ctl.opts.get("use_yara", True) and not self.yara_unavailable and st.st_size <= engine_yara.MAX_FILE:
-            ctl.current = p
-            self._yara_pending.append((p, st))
-            if len(self._yara_pending) >= engine_yara.BATCH:
-                self._flush_yara(ctl, bucket)
-        ctl.files_scanned += 1
+        self._queue_yara(p, st, ctl)
         return None
+
+    def _queue_yara(self, p, st, ctl, prior=None):
+        if not ctl.opts.get("use_yara", True) or st.st_size > engine_yara.MAX_FILE:
+            ctl.yara_skipped += 1
+        elif ctl.yara_unavailable:
+            ctl.yara_failed(p, ctl.yara_unavailable)
+        else:
+            ctl._yara_pending.append((p, st, prior) if prior else (p, st))
 
     def _flush_yara(self, ctl, bucket):
         """把 pending 的文件交给 engine_yara.scan_batch（一次 fork，路径走 stdin）。
-        命中写入 ctl.findings；bucket 为 None 时不再算哈希（收尾阶段）。"""
-        batch, self._yara_pending = self._yara_pending, []
+        命中写入 ctl.findings，并核对扫描与哈希前后的文件版本。"""
+        batch, ctl._yara_pending = ctl._yara_pending, []
         if not batch:
             return
         ctl.check()
         ctl.phase = "yara"
         # 元素可能是 (path, st) 或 (path, st, 已有 hit)：后者表示 ClamAV 已报过，YARA 命中只补 engine 标签
         prior = {b[0]: b[2] for b in batch if len(b) > 2}
-        paths = [b[0] for b in batch]
+        stable = {}
+        for path, st, *_ in batch:
+            if same_version(path, st):
+                stable[path] = st
+            else:
+                if path not in prior:
+                    ctl.files_scanned += 1
+                ctl.yara_failed(path, "文件在扫描前已变化")
         ctl.yara_batches += 1
-        ctl.current = "YARA-X 批量扫描 %d 个文件…" % len(paths)
+        ctl.current = "YARA-X 批量扫描 %d 个文件…" % len(stable)
         self._report(ctl)
-        hits, err = engine_yara.scan_batch(paths, on_spawn=self._remember_yara_pid)
-        self._yara_pid = None
-        if err:
-            ctl.yara_errors += len(batch)
-            ctl.yara_error = err
-            self._report(ctl)
-            return
-        ctl.yara_checked += len(batch)
-        for path, rules in hits.items():
-            st = next((b[1] for b in batch if b[0] == path), None)
-            if st is None:
-                try:
-                    st = os.stat(path)
-                except OSError:
-                    continue
+        hits, err = {}, ""
+        if stable:
+            try:
+                hits, err = engine_yara.scan_batch(list(stable), on_process=ctl.set_yara_process)
+            except Exception as exc:
+                err = repr(exc)[:200]
+            finally:
+                ctl.set_yara_process(None)
+        ctl.check()
+        for path, st in stable.items():
+            ctl.check()
+            if path not in prior:
+                ctl.files_scanned += 1
+            if err or not same_version(path, st):
+                ctl.yara_failed(path, err or "文件在扫描中已变化")
+                continue
+            rules = hits.get(path)
+            if not rules:
+                ctl.yara_checked += 1
+                continue
             # 一个文件可能命中多条规则；只报最严重的一条，其余写进 desc
             rules.sort(key=lambda r: ({"high": 0, "medium": 1, "low": 2}[r["sev"]], r["rule"]))
             top = rules[0]
@@ -603,10 +656,11 @@ class Engine:
                 desc += " — " + top["desc"][:120]
             if len(rules) > 1:
                 desc += "（另命中 %d 条：%s）" % (len(rules) - 1, "、".join(r["rule"] for r in rules[1:4]))
-            try:
-                digest, _ = sha256_file(path, bucket) if bucket is not None else ("", 0)
-            except OSError:
-                digest = ""
+            digest = verified_digest(path, st, bucket)
+            if not digest:
+                ctl.yara_failed(path, "无法确认扫描文件身份")
+                continue
+            ctl.yara_checked += 1
             pre = prior.get(path)
             if pre is not None:
                 # ClamAV 已上报过这个文件：只把 YARA 家族名补进去，不重复记一条
@@ -624,11 +678,8 @@ class Engine:
                     pass
             if ctl.opts.get("stop_on_first"):
                 raise ScanAbort()
+        ctl.phase = "scanning"
         self._report(ctl)
-
-    def _remember_yara_pid(self, pid):
-        """scan_batch fork 出 yr 后回调；用户取消时 _run 的 finally 会 kill 它。"""
-        self._yara_pid = pid
 
     @staticmethod
     def _engine_of(rule):
@@ -639,6 +690,7 @@ class Engine:
         return {
             # name=文件名（人类可读）；signature=检测签名（威胁名，如 Eicar-Test-Signature）
             "path": p, "name": os.path.basename(p), "signature": rule if rule and not rule.startswith(("clamav", "yara:")) else (desc.split("：")[-1] if "：" in desc else rule),
+            "dev": st.st_dev, "ino": st.st_ino, "mtime_ns": st.st_mtime_ns, "ctime_ns": st.st_ctime_ns,
             "size": st.st_size, "mtime": int(st.st_mtime),
             "sha256": digest, "rule": rule, "desc": desc, "severity": sev, "ts": int(time.time()),
             "engine": self._engine_of(rule),
@@ -681,12 +733,36 @@ class Control:
         self.started = time.time()
         self.finished = None
         self.phase = "scanning"      # loading（等待 clamd 就绪）/ scanning / yara（批量规则扫描中）
+        self.identity_errors = 0
         self.av_checked = 0           # 经 ClamAV 检查的文件数
         self.av_errors = 0
+        self.av_error = ""
+        self.av_skipped = 0
+        self.yara_skipped = 0
+        self.yara_unavailable = ""
+        self._yara_pending = []
+        self._process_lock = threading.Lock()
+        self._yara_process = None
         self.yara_checked = 0         # 经 YARA-X 检查的文件数
         self.yara_errors = 0
         self.yara_batches = 0
         self.yara_error = ""
+
+    def identity_failed(self, path, av=False):
+        self.identity_errors += 1
+        if av:
+            self.av_errors += 1
+        self.yara_skipped += 1
+
+    def yara_failed(self, path, reason):
+        self.yara_errors += 1
+        self.yara_error = reason
+
+    def set_yara_process(self, process):
+        with self._process_lock:
+            self._yara_process = process
+            if process is not None and self.cancel_ev.is_set():
+                process.terminate()
 
     def check(self):
         """文件处理安全边界：有暂停意图 → 真正进入 paused（阻塞到 resume）；有取消 → 抛 ScanAbort。"""
@@ -731,14 +807,9 @@ class Control:
         self.pause_ev.clear()
         self.pause_intent = False
         # 立刻打断正在跑的 yr 批次（否则要等它扫完最多 512 个文件才会回到 check()）
-        pid = None
-        if self.engine is not None:
-            pid, self.engine._yara_pid = self.engine._yara_pid, None
-        if pid:
-            try:
-                os.kill(pid, 15)
-            except OSError:
-                pass
+        with self._process_lock:
+            if self._yara_process is not None:
+                self._yara_process.terminate()
         return True, "stopping"
 
     def is_paused(self):
@@ -763,7 +834,7 @@ class Control:
         return "running"
 
     def snapshot(self):
-        files = self.files_scanned + len(self.findings)
+        files = self.files_scanned
         st = self.state()
         # 进度：枚举未结束（files_total=0）且未终态 → None（契约：分母未知不得伪造百分比）
         progress = (round(files * 100.0 / self.files_total, 1) if self.files_total else (100.0 if st == "completed" else None))
@@ -779,6 +850,8 @@ class Control:
             # 真实进度：枚举阶段按 None（未知），扫描阶段按已处理/总量
             "progress": progress,
             "progress_known": progress is not None,
+            "av_skipped": self.av_skipped, "yara_skipped": self.yara_skipped, "av_error": self.av_error,
+            "identity_errors": self.identity_errors,
             "av_checked": self.av_checked, "av_errors": self.av_errors,
             "yara_checked": self.yara_checked, "yara_errors": self.yara_errors, "yara_error": self.yara_error,
             "elapsed": int((self.finished or time.time()) - self.started), "error": self.error,

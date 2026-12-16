@@ -33,3 +33,8 @@ docs/*V2*.md
 notes/
 scripts/probe_*.py
 scripts/testnas.py
+
+# Local verification scratch, generated Python bytecode
+/tmp/
+__pycache__/
+*.py[cod]

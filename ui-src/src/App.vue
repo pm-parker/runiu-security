@@ -2,8 +2,8 @@
 /* 儒牛安全 · 银雾版窗口外壳：烟灰顶栏（三项主导航）+ 二级栏 + 跨页任务条 + 页脚 + 对话框 + toast */
 import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { useRoute, goto } from './router.js'
-import { store, scanTerminal, MODE_LABEL, refreshActive, bootstrap, toast, useToasts, dlg, closeModal, _dlgConfirm, icon, esc, fmt, fmtNext } from './core.js'
-import { post, EMBEDDED } from './api.js'
+import { store, scanTerminal, MODE_LABEL, refreshActive, bootstrap, stopPoll, scanControl, scanCommandText, modal, useToasts, dlg, closeModal, _dlgConfirm, icon, esc, fmt, fmtNext } from './core.js'
+import { get, EMBEDDED } from './api.js'
 
 /* 嵌入模式：飞牛应用窗口内（网关前缀），去假桌面舞台；独立打开保留原型预览 */
 if (EMBEDDED) document.documentElement.classList.add('embedded')
@@ -29,7 +29,7 @@ const group = computed(() => (ROUTES[view.value] || ROUTES.home)[1])
 const subTabs = computed(() => Object.entries(ROUTES).filter(([, v]) => v[1] === group.value && group.value !== 'home').map(([k, [label]]) => ({ key: k, label })))
 const toasts = useToasts()
 const active = computed(() => store.active && !scanTerminal(store.active) ? store.active : null)
-const activePct = computed(() => Math.max(0, Math.min(100, Math.round(+active.value?.progressPercent || 0))))
+const activePct = computed(() => typeof active.value?.progressPercent === 'number' ? Math.max(0, Math.min(100, Math.round(active.value.progressPercent))) : null)
 const pageTitle = computed(() => ROUTES[view.value]?.[0] || '总览')
 const nodeInfo = computed(() => {
   const o = store.overview
@@ -40,7 +40,7 @@ const nodeInfo = computed(() => {
 })
 
 /* 任务条操作：暂停/继续/停止（等待同一任务 ID 的回执） */
-const ctlBusy = ref('')
+const ctlBusy = computed(() => scanCommandText(active.value))
 const nodeOpen = ref(false)
 const nodeDlg = ref(null)
 const mainDlg = ref(null)
@@ -60,65 +60,55 @@ function syncMainDlg(v) {
 }
 watch(nodeOpen, syncNodeDlg)
 watch(() => dlg.open, syncMainDlg)
-async function scanControl(op) {
-  const a = active.value
-  if (!a) return
-  if (op === 'stop') {
-    const body = `<p>已处理的文件计数（已扫 ${a.scannedFiles}、跳过 ${a.skippedFiles}、检出 ${a.detectedFiles}）和检出记录会保留，未检查部分不再执行。</p>`
-    dlgOpen({ title: '停止本次扫描？', body: `<div class="confirm-copy"><span class="confirm-icon is-risk">${icon('alert', 21)}</span><div>${body}</div></div>`, confirmLabel: '停止扫描', danger: true,
-      // U2/U3：按回执关框——停止失败留框让用户看到错误并重试（doAction 失败返回 false）
-      onConfirm: () => doAction('stop') })
-    return
-  }
-  await doAction(op)
-}
-function dlgOpen(o) {
-  import('./core.js').then((m) => m.confirm(o))
-}
-async function doAction(op) {
-  const a = active.value
-  if (!a) return true
-  ctlBusy.value = op
-  try {
-    const r = await post(`/scans/${encodeURIComponent(a.id)}/actions`, { action: op })
-    if (!r.ok) { toast(r.error.message || '操作失败', 'danger'); return false }
-    await refreshActive()
-    return true
-  } finally { ctlBusy.value = '' }
-}
-
 function showNode() { nodeOpen.value = true }
 const ACT_KIND = { scan: '扫描', schedule: '计划', protection: '目录防护', detection: '检出', quarantine: '隔离处置', definitions: '病毒库', setting: '设置' }
+let activityGeneration = 0
 async function openActivities() {
-  const m = await import('./api.js')
-  const r = await m.get('/activities?limit=200')
+  const generation = ++activityGeneration
+  const r = await get('/activities?limit=200')
+  if (generation !== activityGeneration || dlg.open || nodeOpen.value) return
   const rows = r.ok ? (r.data.items || []) : []
   const OUTCOME = { success: '成功', skipped: '跳过', failed: '失败' }
   const body = rows.length
     ? `<ul class="event-log">${rows.map((x) => `<li><time>${fmt(x.at)}</time><div><strong>${ACT_KIND[x.kind] || x.kind} · ${OUTCOME[x.outcome] || x.outcome}</strong><p>${esc(x.summary)}</p></div></li>`).join('')}</ul>`
     : '<div class="empty"><strong>没有这类活动</strong></div>'
-  import('./core.js').then((c) => c.modal({ title: '活动记录', eyebrow: '最近操作', body }))
+  modal({ title: '活动记录', eyebrow: '最近操作', body })
 }
 function hideNode() { nodeOpen.value = false }
 
 /* 切页聚焦 main；hash 定位 */
 const mainEl = ref(null)
+const pageComponent = ref(null)
+let detailFocus = false
+function showDetails() {
+  if (view.value === 'scan') return pageComponent.value?.focusTask()
+  detailFocus = true
+  goto('scan')
+}
 watch(view, async (v, old) => {
-  if (v !== old) { window.scrollTo({ top: 0 }); await nextTick(); mainEl.value?.focus({ preventScroll: true }) }
+  activityGeneration++
+  const task = detailFocus && v === 'scan'
+  detailFocus = false
+  if (v !== old) {
+    window.scrollTo({ top: 0 }); await nextTick()
+    if (view.value !== v) return
+    if (task) pageComponent.value?.focusTask()
+    else mainEl.value?.focus({ preventScroll: true })
+  }
   document.title = `${pageTitle.value} · 儒牛安全`
 })
 
 let visibleHandler = null
-onMounted(async () => {
-  await bootstrap()
+onMounted(() => {
+  void bootstrap()
   visibleHandler = () => { if (!document.hidden) refreshActive() }
   document.addEventListener('visibilitychange', visibleHandler)
 })
-onBeforeUnmount(() => { if (visibleHandler) document.removeEventListener('visibilitychange', visibleHandler) })
+onBeforeUnmount(() => { activityGeneration++; stopPoll(); if (visibleHandler) document.removeEventListener('visibilitychange', visibleHandler) })
 </script>
 
 <template>
-  <a class="skip-link" href="#page">跳到主内容</a>
+  <a class="skip-link" href="#page" @click.prevent="mainEl?.focus()">跳到主内容</a>
   <div class="desk">
     <div class="window" id="app-window" :data-group="group">
       <header class="mast" id="mast">
@@ -143,24 +133,24 @@ onBeforeUnmount(() => { if (visibleHandler) document.removeEventListener('visibi
         </button>
       </nav>
 
-      <div v-if="active" class="task-strip" id="mini-task" role="status" aria-live="off">
+      <div class="task-slot"><div v-if="active" class="task-strip" id="mini-task" aria-label="当前扫描">
         <div class="task-caption" v-html="icon('scan', 16)"></div>
-        <div class="task-caption"><span>{{ MODE_LABEL[active.mode] }} · {{ active.state === 'paused' ? '已暂停' : '进行中' }}</span></div>
-        <div class="task-meter"><div class="mini-track" aria-hidden="true"><i :style="{ width: activePct + '%' }"></i></div><b>{{ activePct }}%</b></div>
+        <div class="task-caption"><span>{{ MODE_LABEL[active.mode] }} · <span role="status">{{ ctlBusy || (active.state === 'paused' ? '已暂停' : '进行中') }}</span></span></div>
+        <div class="task-meter"><div class="mini-track" aria-hidden="true"><i v-if="activePct !== null" :style="{ width: activePct + '%' }"></i></div><b>{{ activePct === null ? '—' : activePct + '%' }}</b></div>
         <div class="task-commands">
-          <button type="button" :aria-label="active.state === 'paused' ? '继续扫描' : '暂停扫描'" :disabled="ctlBusy === 'pause' || ctlBusy === 'resume'" @click="scanControl(active.state === 'paused' ? 'resume' : 'pause')">
+          <button type="button" :aria-label="active.state === 'paused' ? '继续扫描' : '暂停扫描'" :disabled="!!ctlBusy" @click="scanControl(active, active.state === 'paused' ? 'resume' : 'pause')">
             <svg v-if="active.state === 'paused'" class="icon" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><path d="m7 4 13 8-13 8z"/></svg>
             <svg v-else class="icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M8 5v14m8-14v14"/></svg>
             <span>{{ active.state === 'paused' ? '继续' : '暂停' }}</span>
           </button>
-          <button type="button" aria-label="停止扫描" :disabled="ctlBusy === 'stop'" @click="scanControl('stop')">
+          <button type="button" aria-label="停止扫描" :disabled="!!ctlBusy" @click="scanControl(active, 'stop')">
             <svg class="icon" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="1.5"/></svg><span>停止</span>
           </button>
-          <button type="button" aria-label="查看扫描详情" @click="goto('scan')">
+          <button type="button" aria-label="查看扫描详情" @click="showDetails">
             <svg class="icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6"/></svg><span>详情</span>
           </button>
         </div>
-      </div>
+      </div></div>
 
       <main class="page" id="page" :data-view="view" ref="mainEl" tabindex="-1">
         <div v-if="!store.ready && !store.failed" class="empty">加载中…</div>
@@ -169,7 +159,7 @@ onBeforeUnmount(() => { if (visibleHandler) document.removeEventListener('visibi
           <p class="conn-hint">如果刚刚打开应用，服务可能还在启动，几秒后会自动恢复；也可以手动重试。若反复出现，请在飞牛「应用中心」里重启或重装本应用。</p>
           <p style="margin-top:8px"><button type="button" class="btn" @click="bootstrap()">重试</button></p>
         </div>
-        <component v-else :is="PAGES[view] || PageHome" v-show="store.ready" />
+        <component v-else ref="pageComponent" :is="PAGES[view] || PageHome" v-show="store.ready" />
       </main>
 
       <div v-if="store.stale" class="stale-bar" role="status">数据可能已过时（{{ fmt(store.staleAt) }}）{{ store.pollError ? ' · ' + store.pollError : '' }} <button type="button" class="btn quiet" @click="bootstrap()">重试</button></div>
@@ -206,10 +196,10 @@ onBeforeUnmount(() => { if (visibleHandler) document.removeEventListener('visibi
   <dialog class="dialog" ref="mainDlg" @cancel.prevent="closeModal" @click.self="closeModal">
     <div class="dialog-head"><div><div class="eyebrow head-code"><i></i>{{ dlg.eyebrow }}</div><h2>{{ dlg.title }}</h2></div><button class="icon-btn" type="button" aria-label="关闭弹窗" @click="closeModal" v-html="icon('x')"></button></div>
     <div class="dialog-body" v-html="dlg.body"></div>
-    <div v-if="dlg.error" class="dialog-error ops-note adm-warn"><Ic k="alert" :n="16" /><span>{{ dlg.error }}</span></div>
+    <div v-if="dlg.error" role="alert" class="dialog-error ops-note adm-warn"><Ic k="alert" :n="16" /><span>{{ dlg.error }}</span></div>
     <div class="dialog-footer" v-if="dlg._onConfirm">
       <button type="button" class="btn" @click="closeModal" ref="cancelBtn">{{ dlg.cancelLabel }}</button>
-      <button type="button" class="btn" :class="dlg.danger ? 'danger' : 'primary'" :disabled="dlg.busy" @click="_dlgConfirm">{{ dlg.confirmLabel }}</button>
+      <button type="button" class="btn" :class="dlg.danger ? 'danger' : 'primary'" :disabled="dlg.busy" @click="_dlgConfirm">{{ dlg.busy && dlg.confirmLabel === '停止扫描' ? '正在请求停止' : dlg.confirmLabel }}</button>
     </div>
     <div class="dialog-footer" v-else-if="dlg.footer" v-html="dlg.footer"></div>
   </dialog>

@@ -44,3 +44,8 @@ html.embedded .path-list{max-height:32vh}
 html.embedded #event-rows{max-height:36vh}
 html.embedded .toasts{bottom:52px}
 @media(max-width:580px){html.embedded .desk{padding:0}html.embedded .mast{height:52px;min-height:52px}}
+/* Reserve the task row even when the overview poll finds no active scan. */
+.task-slot,.task-strip{min-height:45px}
+.task-strip{padding-block:0}
+.task-commands button{min-width:44px;min-height:44px;justify-content:center}
+@media(max-width:580px){.task-strip{flex-wrap:nowrap;gap:4px}.task-strip>.task-caption:first-child,.task-strip .task-meter{display:none}.task-commands{gap:2px;flex-shrink:0}.task-strip .task-caption{min-width:0}}

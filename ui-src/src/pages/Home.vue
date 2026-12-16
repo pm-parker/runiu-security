@@ -29,13 +29,12 @@ const health = computed(() => {
   const dual = v.clamav && v.yaraX
   switch (v.health) {
     case 'ok': return { tone: 'ok', title: `正在保护 ${n} 个共享目录`, lead: '目录中的新文件会在写入后自动检查。', copy: dual ? 'ClamAV 与 YARA-X 双引擎已启用。' : `${v.clamav ? 'ClamAV' : 'YARA-X'} 已启用，当前使用单引擎检测。`, to: '', link: '' }
-    case 'off': return { tone: 'off', title: '扫描引擎已全部停用', lead: '新任务和目录新文件暂不接受检测。', copy: '启用任一引擎即可恢复检测能力。', to: 'settings', link: '前往引擎设置' }
+    case 'off':
+      if (v.clamav === false && v.yaraX === false) return { tone: 'off', title: '扫描引擎已全部停用', lead: '新任务和目录新文件暂不接受检测。', copy: '启用任一引擎即可恢复检测能力。', to: 'settings', link: '前往引擎设置' }
+      // Older servers also used off for unavailable directories or engines.
     case 'warn':
-      // 服务端 healthReason 是权威文案（如「1 项威胁待处置」「落地监控未运行：…」）；
-      // 之前这里只按 protectionEnabled/目录数分支，把「有待处置威胁」误显示成「还没有受保护的目录」。
-      if (openDets.value > 0) return { tone: 'warn', title: `${openDets.value} 项威胁待处置`, lead: '检测到可疑文件，请前往隔离区处置。', copy: v.healthReason || '', to: 'vault', link: '前往处置' }
-      if (!v.protectionEnabled) return { tone: 'warn', title: '目录自动防护已暂停', lead: '新文件暂不会自动检查，手动扫描仍可使用。', copy: '开启目录防护即可继续监控。', to: 'monitor', link: '管理目录防护' }
-      if (!n) return { tone: 'warn', title: '还没有受保护的目录', lead: '引擎已就绪，尚无目录启用自动检查。', copy: '添加一个共享目录，或启用已有目录。', to: 'monitor', link: '管理监控目录' }
+      if (openDets.value > 0) return { tone: 'warn', title: `${openDets.value} 项威胁待处置`, lead: '检测到可疑文件，请到威胁记录查看待处置项。', copy: '', to: 'threats', link: '前往处置' }
+      if (Array.isArray(v.availableEngines) && !v.availableEngines.length) return { tone: 'warn', title: '检测引擎不可用', lead: v.healthReason || '', copy: '', to: 'settings', link: '查看引擎设置' }
       return { tone: 'warn', title: '防护需要注意', lead: v.healthReason || '', copy: '', to: 'monitor', link: '管理目录防护' }
     default: return { tone: 'warn', title: '需要注意', lead: v.healthReason || '', copy: '', to: 'monitor', link: '管理目录防护' }
   }
@@ -81,7 +80,7 @@ async function quick() {
         <h1 class="health-heading"><span class="health-seal" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round" focusable="false" v-html="sealGlyph"></svg></span><span>{{ health.title }}</span></h1>
         <p>{{ health.lead }}</p>
         <p v-if="health.copy">{{ health.copy }}</p>
-        <button v-if="health.link" type="button" class="recovery-link" @click="goto(health.to)">{{ health.link }} <svg class="icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
+        <button v-if="health.link" type="button" class="recovery-link" @click="goto(health.to, health.to === 'threats' ? { status: 'open' } : {})">{{ health.link }} <svg class="icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
       </div>
     </div>
     <aside class="status-side" aria-label="扫描与排期">

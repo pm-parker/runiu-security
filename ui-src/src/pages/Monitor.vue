@@ -60,11 +60,16 @@ async function openPicker() {
   if (!r.ok) { picker.err = r.error.message; return }
   picker.items = r.data.items || []
 }
+const alreadyWatched = (id) => list.items.some((w) => w.directoryId === id)
+const adding = ref(false)
 async function addDir() {
+  if (adding.value) return
   const d = picker.items.find((x) => x.id === picker.value)
   if (!d) return
-  if (list.items.some((w) => w.directoryId === d.id)) { picker.err = '该目录已在防护列表中'; return }
+  if (alreadyWatched(d.id)) { picker.err = '该目录已在防护列表中'; return }
+  adding.value = true
   const r = await post('/watches', { directoryId: d.id, enabled: true })
+  adding.value = false
   if (!r.ok) { picker.err = r.error.message; return }
   picker.open = false
   toast('已添加防护目录')
@@ -94,8 +99,8 @@ watch(() => picker.open, (v) => {
 
     <section class="panel ops-panel">
       <div class="panel-head"><div><h2>受保护目录</h2><p>已添加 {{ list.items.length }} 个目录</p></div></div>
-      <Empty v-if="list.loading" title="加载中" />
       <div v-if="list.refreshFailed" class="ops-note adm-warn"><Ic k="alert" :n="16" /><span>刷新失败：{{ list.refreshFailed }}。已保留上次数据。</span><button type="button" class="btn quiet" @click="load">重试</button></div>
+      <Empty v-if="list.loading" title="加载中" />
       <Empty v-else-if="list.err" title="加载失败" :body="list.err" retry-label="重试" @retry="load" />
       <Empty v-else-if="!list.items.length" title="尚未添加目录" body="目录授权在飞牛「应用中心 → 儒牛安全中心 → 应用访问权限」中设置；授权后在这里启用防护。" />
       <div v-else class="table-wrap"><table class="ops-table"><thead><tr><th>目录路径</th><th>生效状态</th><th>目录开关</th><th>操作</th></tr></thead>
@@ -108,20 +113,20 @@ watch(() => picker.open, (v) => {
     </section>
     <div class="ops-note"><Ic k="info" :n="16" /><span>目录授权由飞牛管理：要新增监控目录，请先在飞牛应用设置中授权，再在这里添加。卷卸载或权限不足会显示为「目录不可用」。</span></div>
 
-    <dialog class="dialog" ref="monitorPickerDlg" @cancel.prevent="picker.open = false">
-      <div class="dialog-head"><div><h2>添加受保护目录</h2></div><button class="icon-btn" type="button" aria-label="关闭弹窗" @click="picker.open = false"><Ic k="x" /></button></div>
+    <dialog class="dialog" ref="monitorPickerDlg" @cancel.prevent="!adding && (picker.open = false)">
+      <div class="dialog-head"><div><h2>添加受保护目录</h2></div><button class="icon-btn" type="button" aria-label="关闭弹窗" @click="!adding && (picker.open = false)"><Ic k="x" /></button></div>
       <div class="dialog-body">
         <p class="picker-intro">选择飞牛已授权给本应用的一个目录。</p>
         <div v-if="picker.err" class="ops-note"><Ic k="alert" :n="16" /><span>{{ picker.err }}</span></div>
-        <Empty v-else-if="picker.loading" title="加载中" />
+        <Empty v-if="picker.loading" title="加载中" />
         <Empty v-else-if="!picker.items.length" title="没有可用目录" body="请先在飞牛「应用中心 → 儒牛安全中心 → 应用访问权限」授权目录。" />
         <div v-else class="path-list">
           <label v-for="d in picker.items" :key="d.id" class="path-row" :class="{ selected: picker.value === d.id }">
-            <input v-model="picker.value" type="radio" name="watch-dir" :value="d.id"><Ic k="folder" :n="14" /><span class="mono">{{ d.displayPath }}</span>
+            <input v-model="picker.value" type="radio" :disabled="adding || alreadyWatched(d.id)" name="watch-dir" :value="d.id"><Ic k="folder" :n="14" /><span class="mono">{{ d.displayPath }}{{ alreadyWatched(d.id) ? '（已添加）' : '' }}</span>
           </label>
         </div>
       </div>
-      <div class="dialog-footer"><button type="button" class="btn" @click="picker.open = false">取消</button><button type="button" class="btn primary" :disabled="!picker.value" @click="addDir">添加目录</button></div>
+      <div class="dialog-footer"><button type="button" class="btn" @click="!adding && (picker.open = false)">取消</button><button type="button" class="btn primary" :disabled="adding || !picker.value || alreadyWatched(picker.value)" @click="addDir">添加目录</button></div>
     </dialog>
   </div>
 </template>

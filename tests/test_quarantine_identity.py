@@ -47,12 +47,11 @@ class IdentityCheckTests(unittest.TestCase):
         return quarantine.quarantine(str(self.data), str(self.target), [str(self.root)], finding or {}, expect=expect)
 
     # ---------- 修复前行为的回归锚点：不带 expect 时保持原行为 ----------
-    def test_no_expect_keeps_legacy_behaviour(self):
-        ident = self._write(b'evil')
-        self.target.write_bytes(b'replaced')  # 文件已变
-        r = self._q(None)
-        self.assertTrue(os.path.exists(r['qpath']))
-        self.assertFalse(self.target.exists())
+    def test_refuses_absent_identity(self):
+        self._write(b'stable', mtime=1_700_000_000)
+        with self.assertRaises(quarantine.QuarantineError):
+            self._q(None)
+        self.assertEqual(self.target.read_bytes(), b'stable')
 
     # ---------- 核心场景 ----------
     def test_replaced_same_path_file_is_not_quarantined_by_stale_alert(self):
@@ -99,18 +98,18 @@ class IdentityCheckTests(unittest.TestCase):
             self._q({'sha256': '', 'size': 9, 'mtime': 1_700_000_000})
         self.assertEqual(cm.exception.code, 'file_changed')
 
-    def test_weak_check_tolerates_subsecond_truncation(self):
-        # engine._finding 记的是 int(st.st_mtime)，磁盘上有纳秒；不能因此误报
-        self._write(b'stable', mtime=1_700_000_000.7)
-        r = self._q({'sha256': '', 'size': 6, 'mtime': 1_700_000_000})
-        self.assertTrue(os.path.exists(r['qpath']))
+    def test_refuses_second_resolution_identity(self):
+        self._write(b'stable', mtime=1_700_000_000)
+        with self.assertRaises(quarantine.QuarantineError):
+            self._q({'size': 6, 'mtime': 1_700_000_000})
+        self.assertEqual(self.target.read_bytes(), b'stable')
 
     # ---------- 边界 ----------
-    def test_empty_expect_dict_keeps_legacy_behaviour(self):
-        self._write(b'evil')
-        self.target.write_bytes(b'new')
-        r = self._q({})
-        self.assertFalse(self.target.exists())
+    def test_refuses_empty_identity(self):
+        self._write(b'stable', mtime=1_700_000_000)
+        with self.assertRaises(quarantine.QuarantineError):
+            self._q({})
+        self.assertEqual(self.target.read_bytes(), b'stable')
 
     def test_partial_identity_only_sha256(self):
         ident = self._write(b'payload')

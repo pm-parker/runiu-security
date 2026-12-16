@@ -168,12 +168,12 @@ def scan_target(srv, uid, mode, target_directory_id=None):
     return roots, extra
 
 
-def _snapshot(srv):
-    s = srv.settings()
-    defs = definitions(srv)
-    return {"clamav": bool(s.get("engine_av", True)), "yaraX": bool(s.get("engine_yara", True)),
-            "maxFileMiB": _to_mib(s.get("max_file_size")),
-            "definitionsVersion": defs["currentVersion"]}
+def scan_snapshot(opts, av, ya):
+    """仅使用本任务的执行参数和启动时读取的本地库元数据。"""
+    size = opts.get("max_file_size")
+    return {"clamav": opts.get("use_av"), "yaraX": opts.get("use_yara"),
+            "maxFileMiB": size / _MIB if isinstance(size, int) else None,
+            "definitionsVersion": str((av or {}).get("daily") or (ya or {}).get("version") or "")}
 
 
 def start_scan(srv, uid, body, idem_key=None):
@@ -189,9 +189,6 @@ def start_scan(srv, uid, body, idem_key=None):
                                    extra_opts=opts, directory_id=body.get("targetDirectoryId") if mode == "custom" else None)
     if not ok:
         err("SCAN_SLOT_BUSY" if "进行中" in msg else "SCAN_REJECTED", msg, 409)
-    if task:
-        srv._tasks.update(task["id"], snapshot=_snapshot(srv))
-        task = srv._tasks.get(task["id"])
     out = serialize_scan(srv, task)
     if idem_key:
         srv._idem.commit(scope, idem_key, body, out)
@@ -202,16 +199,19 @@ def serialize_scan(srv, t):
     """任务 → 契约 Scan。运行期计数合并引擎快照（tasks 只存持久字段）。"""
     if not t:
         return None
-    live = srv.scan_status() if (srv._tasks.active() or {}).get("id") == t["id"] else None
+    live = srv.scan_status(task_id=t["id"]) if t.get("state") not in tasks.TERMINAL else None
+    if not live and t.get("state") not in tasks.TERMINAL:
+        t = srv._tasks.get(t["id"]) or t
     scanned, skipped, detected = _as_int(t.get("scanned_files")), _as_int(t.get("skipped_files")), _as_int(t.get("detected_files"))
     percent, current = t.get("progress_percent"), t.get("current_file_path")
     if live:
         scanned, skipped, detected = _as_int(live.get("files"), scanned), _as_int(live.get("skipped"), skipped), _as_int(live.get("findings"), detected)
         percent, current = live.get("progress", percent), live.get("current") or current
-    state = t.get("state", "queued")
+    state = (live or {}).get("task_state") or t.get("state", "queued")
     started, finished = t.get("started_ts"), t.get("finished_ts")
-    snap = dict(t.get("snapshot") or _snapshot(srv))
-    snap["maxFileMiB"] = _as_int(snap.get("maxFileMiB"), 256)
+    snap = dict(t.get("snapshot") or {})
+    if "yara" in snap or not snap:  # 老任务只存了原始库元数据；未知配置不补当前值
+        snap = scan_snapshot(t.get("opts") or {}, snap.get("clamav"), snap.get("yara"))
     return {
         "id": t["id"],
         "state": state,
@@ -226,7 +226,10 @@ def serialize_scan(srv, t):
         "scannedFiles": scanned,
         "skippedFiles": skipped,
         "detectedFiles": detected,
+        "engineStats": {k: v for k, v in (live or t.get("engine_stats") or {}).items()
+                        if k in ("identity_errors", "av_checked", "av_errors", "av_skipped", "yara_checked", "yara_errors", "yara_skipped")},
         "snapshot": snap,
+        "pendingAction": "pause" if state == "running" and (live or {}).get("pausing") else None,
         "error": t.get("error"),
         "currentFilePath": (current or None) if state == "running" else None,
         "resolvedDisplayPaths": list(t.get("resolved_display_paths") or []),
@@ -255,9 +258,12 @@ def scan_action(srv, sid, action):
         err("SCAN_TERMINATED", "任务已结束，无法%s" % {"pause": "暂停", "resume": "继续", "stop": "停止"}[action], 409, scanId=sid, state=t.get("state"))
     # v1 对外语义是 stop；引擎内部叫 cancel（scan_control 只认 pause/resume/cancel）
     ok, msg = srv.scan_control("cancel" if action == "stop" else action, task_id=sid)
+    result = serialize_scan(srv, srv._tasks.get(sid))
     if not ok:
+        if result and result["state"] in tasks.TERMINAL:
+            err("SCAN_TERMINATED", "任务已结束", 409, scanId=sid, state=result["state"])
         err("SCAN_ACTION_REJECTED", msg, 409, scanId=sid, action=action)
-    return serialize_scan(srv, srv._tasks.get(sid)), 202
+    return result, 202
 
 
 def run_schedule(srv, uid, sid):
@@ -274,17 +280,14 @@ def run_schedule(srv, uid, sid):
 
 
 # ------------------------------------------------------------------ 总览
-def _defs_version(srv):
-    d = definitions(srv)
-    return d["currentVersion"]
-
-
 def overview(srv, uid):
     st = srv.status(uid)
     w = st.get("watch") or {}
     av, ya = st.get("av") or {}, st.get("yara") or {}
     s = st.get("settings") or {}
-    roots = srv.authorized_roots(uid) or []      # status() 在平台 API 不可用时返回 None；契约层自己取（dev 模式也能走通）
+    roots = st.get("authorized_roots")
+    if roots is None:
+        roots = srv.authorized_roots(uid) or []
     active = srv._tasks.active()
     last = srv._tasks.latest_finished()
     _, _, _, open_dets = srv._dets.query(status=detmod.OPEN_STATUSES, visible=srv.path_allowed_for(uid))
@@ -294,7 +297,12 @@ def overview(srv, uid):
     protect_on = bool(s.get("realtime_protect", True)) and bool(s.get("watch_enabled", True))
     # 总览计数 = 实际受保护目录数（per-dir：授权且存在 + 未被用户关掉 + watcher 在跑 + 引擎可用），
     # 不是授权目录数。与 /watches 的 effective 用同一套判定，两个页面不会给出不同数字。
-    effective_dirs = _effective_dir_count(srv, uid, fallback=len(roots) if (protect_on and w.get("running")) else 0)
+    try:
+        items = watches(srv, uid, snapshot=st, roots=roots)["items"]
+    except (OSError, ValueError, RuntimeError):
+        items = []  # 未取得覆盖证据，绝不按配置目录数报绿
+    effective_dirs = sum(item["effective"] for item in items)
+    defs = definitions(srv)
     available_engines = []
     if clamav_on and av.get("available") and av.get("db_ready"):
         available_engines.append("clamav")
@@ -304,7 +312,7 @@ def overview(srv, uid):
     # 健康四级（ACCEPTANCE §1）：ok / warn / off / unknown
     if not roots:
         health, reason = "off", "尚未授权目录"
-    elif not protect_on and not available_engines:
+    elif not protect_on and not (clamav_on or yara_on):
         health, reason = "off", "防护与引擎均已关闭"
     elif open_dets:
         health, reason = "warn", "%d 项威胁待处置" % open_dets
@@ -314,6 +322,10 @@ def overview(srv, uid):
         health, reason = "warn", "没有可用引擎"
     elif not protect_on:
         health, reason = "warn", "落地监控已关闭"
+    elif not items or any(item["effectiveReason"] == "coverage_unknown" for item in items):
+        health, reason = "unknown", "未取得监控目录的注册状态"
+    elif not effective_dirs or any(item["enabled"] and not item["effective"] for item in items):
+        health, reason = "warn", "监控未完整覆盖已启用目录"
     else:
         health, reason = "ok", "防护正常"
 
@@ -336,7 +348,7 @@ def overview(srv, uid):
         "health": health,
         "healthReason": reason,
         "timezone": TZ,
-        "availableDirectoryCount": len([r for r in roots if os.path.isdir(r)]),
+        "availableDirectoryCount": sum(item["available"] for item in items),
         "effectiveDirectoryCount": effective_dirs,
         "configuredDirectoryCount": len(roots),
         "protectionEnabled": protect_on,
@@ -357,8 +369,8 @@ def overview(srv, uid):
         "nextRunAt": rfc3339(nxt_ts) if nxt_ts else None,
         "quarantineCount": len(q_items),
         "openDetectionCount": open_dets,
-        "definitionsVersion": _defs_version(srv),
-        "definitionsUpdatedAt": definitions(srv)["installedAt"],
+        "definitionsVersion": defs["currentVersion"],
+        "definitionsUpdatedAt": defs["installedAt"],
         "productVersion": st.get("version"),
         "productUpdatedAt": None,
         "reportedAt": rfc3339(time.time()),
@@ -366,48 +378,44 @@ def overview(srv, uid):
 
 
 # ------------------------------------------------------------------ 监控（watches）
-def _watch_reason(srv, enabled, directory_exists):
-    s = srv.settings()
+def _watch_reason(st, enabled, directory_exists, coverage):
+    s = st.get("settings") or {}
     if not directory_exists:
         return "directory_unavailable"
     if not enabled:
         return "watch_disabled"
-    if not s.get("realtime_protect", True):
+    if not s.get("realtime_protect", True) or not s.get("watch_enabled", True):
         return "protection_disabled"
-    av, ya = s.get("engine_av", True), s.get("engine_yara", True)
-    st = srv.status()
-    if (av and not (st["av"].get("available") and st["av"].get("db_ready"))) and (ya and not (st["yara"].get("available") and st["yara"].get("db_ready"))):
+    if not any(s.get(flag, True) and (st.get(key) or {}).get("available") and
+               (st.get(key) or {}).get("db_ready") for flag, key in (("engine_av", "av"), ("engine_yara", "yara"))):
         return "no_available_engine"
-    if not st.get("watch", {}).get("running"):
+    if not (st.get("watch") or {}).get("running"):
         return "watcher_failed"
-    return "active"
+    return {"registered": "active", "partial": "watch_partial", "failed": "watch_unregistered"}.get(coverage, "coverage_unknown")
 
 
-def _effective_dir_count(srv, uid, fallback):
-    """overview 用：实际受保护的授权目录数。复用 watches() 的 per-dir 判定；
-    计数失败不能拖垮总览，退回调用方给的旧算法值。"""
-    try:
-        return sum(1 for w in watches(srv, uid)["items"] if w["effective"])
-    except Exception:  # noqa: BLE001
-        return fallback
-
-
-def watches(srv, uid):
-    """每个授权目录一条 Watch。enabled = 未在 WATCH_DISABLED 名单；effective 还要求 protection 开 + 引擎可用 + watcher 在跑。"""
+def watches(srv, uid, snapshot=None, roots=None):
     off = set(srv._load_json(srv.WATCH_DISABLED, []) or [])
-    st = srv.status(uid)
-    running = bool(st.get("watch", {}).get("running"))
+    st = snapshot if snapshot is not None else srv.status(uid)
+    if roots is None:
+        roots = st.get("authorized_roots")
+    if roots is None:
+        roots = srv.authorized_roots(uid) or []
+    coverage = (st.get("watch") or {}).get("coverage") or {}
     items = []
-    for r in srv.authorized_roots(uid) or []:
+    for r in roots:
         enabled = r not in off
         exists = os.path.isdir(r)
-        reason = _watch_reason(srv, enabled, exists)
+        did = dir_id(r)
+        registration = coverage.get(did, "unknown")
+        reason = _watch_reason(st, enabled, exists, registration)
         effective = reason == "active"
         items.append({
-            "id": dir_id(r),
-            "directoryId": dir_id(r),
+            "id": did,
+            "directoryId": did,
             "enabled": enabled,
             "available": exists,
+            "registration": registration,
             "effective": effective,
             "displayPath": r,
             "volumeId": _vol_id(r),
@@ -481,7 +489,8 @@ def set_protection(srv, uid, body):
 def detections(srv, uid, q):
     vis = srv.path_allowed_for(uid)
     try:
-        items, nxt, total, filtered = srv._dets.query(q=q.get("q"), source=q.get("source"), status=q.get("status"),
+        items, nxt, total, filtered = srv._dets.query(q=q.get("q"), source=q.get("source"), status=detmod.OPEN_STATUSES if q.get("status") == "open" else q.get("status"),
+                                                      scan_id=q.get("scanId"),
                                                       cursor=q.get("cursor"), limit=_as_int(q.get("limit"), 50), visible=vis)
     except TaskError as e:
         err(e.code, e.message, e.http)
@@ -507,9 +516,12 @@ def _quarantine_srv(srv, uid, did):
     if not vis(d.get("path")):
         err("FORBIDDEN", "无权处置该文件", 403, detectionId=did)
     try:
-        res = srv.quarantine_finding(d)
+        res = srv.quarantine_finding(d, srv._quarantine_roots(uid))
     except quarantine.QuarantineError as e:
-        srv._dets.set_status(did, detmod.STATUS_FAILED, error={"code": e.code, "message": str(e), **getattr(e, "fields", {})})
+        with srv._dets.lock:
+            current = srv._dets.get(did) or {}
+            if not current.get("quarantine_id") and current.get("status") == d.get("status"):
+                srv._dets.set_status(did, detmod.STATUS_FAILED, error={"code": e.code, "message": "隔离失败，请核查文件或重新扫描"})
         err(e.code if e.code != "confirm_required" else "VALIDATION", str(e), getattr(e, "http", 409) if getattr(e, "http", None) else 409, detectionId=did, **(getattr(e, "fields", {}) or {}))
     return _q_item(srv, uid, res["qpath"])
 
@@ -573,6 +585,8 @@ def quarantine_list(srv, uid, q):
         qid = detmod.quarantine_id(it.get("qpath") or "")
         d = srv._dets.by_quarantine_id(qid)
         orig = it.get("orig") or ""
+        if not orig or not vis(orig):
+            continue
         out.append({
             "id": qid,
             "detectionId": d["id"] if d else None,
@@ -609,7 +623,7 @@ def _q_item(srv, uid, qpath):
 
 def _qpath_by_id(srv, uid, qid):
     for it in quarantine.list_items(srv._quarantine_roots(uid)):
-        if detmod.quarantine_id(it.get("qpath") or "") == qid:
+        if detmod.quarantine_id(it.get("qpath") or "") == qid and srv.path_allowed_for(uid)(it.get("orig")):
             return it["qpath"], it
     err("QUARANTINE_NOT_FOUND", "隔离项不存在", 404, quarantineId=qid)
 
@@ -640,20 +654,17 @@ def quarantine_action(srv, uid, qid, action, body=None):
     if action == "restore":
         orig_override = _restore_override(srv, uid, qid, it, body)
         try:
-            quarantine.restore(srv.DATA_DIR, qpath, roots, orig_override=orig_override)
+            _, did = srv._dispose_quarantine(qpath, roots, "restored", orig_override=orig_override)
         except quarantine.QuarantineError as e:
             err("QUARANTINE_CONFLICT" if e.code == "exists" else e.code, str(e), 409 if e.code == "exists" else 400, quarantineId=qid)
         status = "restored"
     else:
         # 契约：DELETE 不存在；处置统一 POST /actions {action:delete}，服务端强制二次确认
         try:
-            quarantine.delete(srv.DATA_DIR, qpath, roots, confirmed=True)
+            _, did = srv._dispose_quarantine(qpath, roots, "deleted", confirmed=True)
         except quarantine.QuarantineError as e:
             err(e.code, str(e), 400, quarantineId=qid)
         status = "deleted"
-    did = (srv._dets.by_quarantine_id(qid) or {}).get("id")
-    if did:
-        srv._dets.set_status(did, detmod.STATUS_RESTORED if status == "restored" else detmod.STATUS_DELETED)
     srv._append_history({"kind": "quarantine_" + status, "qpath": qpath, "path": it.get("orig"), "detection_id": did})
     # 活动流水：处置是一条 activity，返回其 id
     acts = srv._history(limit=1)
@@ -706,7 +717,8 @@ def _schedule_last_run(hist, jid):
     """从已读的 history 列表找该计划最近一次到点结果：{at, outcome, reason} 或 None。
     outcome = started | skipped。scan_start/schedule_skipped 都带 schedule_id（旧版 scan_start 不带，当无记录）。"""
     for h in reversed(hist):
-        if h.get("schedule_id") == jid and h.get("source", "schedule") == "schedule" and h.get("kind") in ("scan_start", "schedule_skipped"):
+        schedule_id = h.get("schedule_id") or (h.get("id") if h.get("kind") == "schedule_skipped" else None)
+        if schedule_id == jid and h.get("source", "schedule") == "schedule" and h.get("kind") in ("scan_start", "schedule_skipped"):
             return {"at": h.get("ts"), "outcome": "started" if h["kind"] == "scan_start" else "skipped", "reason": h.get("reason")}
     return None
 
@@ -829,25 +841,21 @@ def put_settings(srv, uid, body):
                 err("VALIDATION", "%s 必须是布尔值" % k, 422, **{k: body[k]})
             patch[mk] = body[k]
     if "maxFileMiB" in body:
-        v = _as_int(body["maxFileMiB"], -1)
-        if v < 1 or v > 1024 * 16:
-            err("VALIDATION", "maxFileMiB 范围 1–16384", 422, maxFileMiB=body["maxFileMiB"])
+        v = body["maxFileMiB"]
+        if type(v) is not int or not 1 <= v <= 4096:
+            err("VALIDATION", "maxFileMiB 范围 1–4096", 422, maxFileMiB=body["maxFileMiB"])
         patch["max_file_size"] = v * _MIB
     if "clamavIdleMinutes" in body:
-        v = _as_int(body["clamavIdleMinutes"], -1)
-        if v < 0 or v > 24 * 60:
+        v = body["clamavIdleMinutes"]
+        if type(v) is not int or not 0 <= v <= 1440:
             err("VALIDATION", "clamavIdleMinutes 范围 0–1440", 422, clamavIdleMinutes=body["clamavIdleMinutes"])
         patch["av_idle_stop_min"] = v
     new = dict(cur, **{k: (body[k] if k in body else cur[k]) for k in ("clamav", "yaraX", "maxFileMiB", "clamavIdleMinutes")})
     # 契约：两引擎全关需要 confirmDisableAll，否则 409
-    if not new["clamav"] and not new["yaraX"] and not body.get("confirmDisableAll"):
+    if not new["clamav"] and not new["yaraX"] and body.get("confirmDisableAll") is not True:
         err("ENGINES_ALL_DISABLED", "关闭全部引擎需要确认（confirmDisableAll=true）", 409, confirmDisableAll="required")
     srv.save_settings(patch)
-    if patch.get("engine_av") is False:
-        try:
-            srv.clamd.stop()
-        except Exception:  # noqa: BLE001
-            pass
+    # 不在设置请求中停止 clamd：并发任务可能仍在使用旧快照。
     srv.sync_watcher(force=True)
     srv._append_history({"kind": "settings", **{k: v for k, v in patch.items()}})
     return get_settings(srv, uid)
@@ -867,18 +875,15 @@ def definitions(srv):
     cur = daily or str(ya.get("version") or "")
     hist = srv._history(limit=200)
     installed_at = None
-    for h in hist:
+    for h in reversed(hist):
         if h.get("kind") in ("av_update", "yara_update") and h.get("changed", 1) and not h.get("error"):
             installed_at = h.get("ts")
             break
     if not installed_at and av.get("updated"):
         installed_at = av.get("updated")
     running = srv.update_all_status()
-    job_id = None
-    for jid, j in _install_jobs.items():
-        if j["state"] in ("queued", "running"):
-            job_id = jid
-            break
+    with _defs_lock:
+        job_id = next((jid for jid, j in _install_jobs.items() if j["state"] in ("queued", "running")), None)
     return {
         "currentVersion": cur,
         "installedAt": rfc3339(installed_at),
@@ -915,13 +920,13 @@ def check_definitions(srv):
     avail_yara, err_yara = _probe_latest("yara", lambda: (srv.engine_yara.check_latest(timeout=15) or {}).get("latest"))
     errors = {k: e for k, e in (("clamav", err_av), ("yara", err_yara)) if e}
 
-    av_new = bool(avail_daily and cur_daily and str(avail_daily) != cur_daily)
-    ya_new = bool(avail_yara and cur_yara and str(avail_yara) != cur_yara)
+    av_new = bool(avail_daily and str(avail_daily) != cur_daily)
+    ya_new = bool(avail_yara and str(avail_yara) != cur_yara)
     status = "error" if errors else ("available" if (av_new or ya_new) else "upToDate")
     _defs_last_check.update(ts=time.time(), status=status, version=cur_daily)
     return {
-        "currentVersion": cur_daily or cur_yara,
-        "availableVersion": str(avail_daily or avail_yara or cur_daily or cur_yara),
+        "currentVersion": (cur_yara if ya_new and not av_new else cur_daily or cur_yara),
+        "availableVersion": str((avail_daily if av_new else avail_yara if ya_new else avail_daily) or avail_yara or ""),
         "status": status,
         "engines": {"clamav": {"current": cur_daily, "available": avail_daily, "updateAvailable": av_new},
                     "yara": {"current": cur_yara, "available": avail_yara, "updateAvailable": ya_new}},
@@ -933,14 +938,15 @@ def check_definitions(srv):
 
 def install_definitions(srv, body):
     """契约：202 返回 InstallJob。version 可省略（装最新）。"""
-    version = (body or {}).get("version") or "latest"
+    requested = (body or {}).get("version")
+    version = "latest"  # update_all 总是取上游最新，不能把请求值当成安装结果
     with _defs_lock:
         for j in _install_jobs.values():
             if j["state"] in ("queued", "running"):
                 err("INSTALL_IN_PROGRESS", "已有安装任务在进行", 409, jobId=j["id"])
         _install_seq[0] += 1
         jid = "install_%d_%d" % (int(time.time()), _install_seq[0])
-        job = {"id": jid, "state": "queued", "version": version, "progressPercent": 0,
+        job = {"id": jid, "state": "queued", "version": version, "requestedVersion": requested, "progressPercent": 0,
                "createdAt": rfc3339(time.time()), "finishedAt": None, "error": None}
         _install_jobs[jid] = job
     ok, _ = srv.update_all(source="manual")
@@ -965,17 +971,24 @@ def install_definitions(srv, body):
                 j["progressPercent"] = pct
             if not st.get("running") or st.get("finished"):
                 # #3 C3：部分失败 = failed，error 列出失败引擎；全部成功才是 completed。
-                failed = sorted(k for k, v in engines.items() if v.get("status") == "failed")
-                ok_engines = sorted(k for k in engines if k not in failed)
+                failed = sorted(k for k, v in engines.items() if v.get("status") not in ("latest", "updated", "skipped"))
+                ok_engines = sorted(k for k, v in engines.items() if v.get("status") in ("latest", "updated"))
                 if failed:
                     error = {"code": "ENGINE_UPDATE_FAILED", "failedEngines": failed, "okEngines": ok_engines,
                              "message": "；".join("%s: %s" % (ENGINE_LABEL.get(k, k), (engines[k].get("message") or "")) for k in failed)}
                 elif not ok_engines:
-                    error = {"code": "NO_ENGINE_RESULT", "message": "更新器未返回任何引擎结果"}
+                    error = {"code": "NO_ENGINE_RESULT", "message": "没有引擎完成更新或确认已是最新"}
                 else:
                     error = None
+                versions = []
+                for k in sorted(ok_engines, key=lambda name: engines[name]["status"] != "updated"):
+                    value = engines[k].get("version")
+                    if isinstance(value, dict):
+                        value = value.get("daily")
+                    if value:
+                        versions.append("%s %s" % (ENGINE_LABEL.get(k, k), value))
                 with _defs_lock:
-                    j.update(state="completed" if error is None else "failed", progressPercent=100,
+                    j.update(version="、".join(versions) or "版本未知", state="completed" if error is None else "failed", progressPercent=100,
                              finishedAt=rfc3339(time.time()), error=error)
                 return
             time.sleep(0.5)

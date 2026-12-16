@@ -2,19 +2,17 @@
 import { reactive, readonly } from 'vue'
 
 const ROUTES = ['home', 'scan', 'plans', 'monitor', 'threats', 'vault', 'settings', 'updates', 'about']
-const state = reactive({ view: 'home' })
-
 function parse() {
-  const raw = location.hash.replace(/^#\/?/, '').split('?')[0]
-  return ROUTES.includes(raw) ? raw : 'home'
+  const [view, query] = location.hash.replace(/^#\/?/, '').split('?')
+  return ROUTES.includes(view) ? { view, query: Object.fromEntries(new URLSearchParams(query)) } : { view: 'home', query: {} }
 }
-state.view = parse()
-
-export function goto(k) {
-  if (!ROUTES.includes(k)) return
-  if (parse() === k) { state.view = k; return }
-  location.hash = k
+const state = reactive(parse())
+function sync() { Object.assign(state, parse()) }
+export function goto(view, query = {}) {
+  if (!ROUTES.includes(view)) return
+  const search = new URLSearchParams(query).toString()
+  location.hash = view + (search ? '?' + search : '')
+  sync()
 }
-window.addEventListener('hashchange', () => { state.view = parse() })
-
+window.addEventListener('hashchange', sync)
 export function useRoute() { return readonly(state) }

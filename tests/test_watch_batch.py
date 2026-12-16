@@ -5,6 +5,7 @@ _yara_pending 供 _flush_yara 合并引擎标签；server._scan_watch_batch 用 
 解包直接 ValueError。在旧 watcher（unlink 即 ack）下只是丢事件；在 PR #4 的 ack-on-return
 语义下 .pending 永不回收，每 2s 重放一次并重复写 finding + detection，实时流卡死。
 本测试锁定：① 不再抛异常；② 带三元组的 pending 不会被重复上报；③ YARA 失败不影响 ack。"""
+import json
 import os
 import sys
 import tempfile
@@ -56,9 +57,9 @@ class ScanWatchBatchPoisonTests(unittest.TestCase):
 
         def fake_inspect(p, st, bucket, opts, ctl):
             if p == str(self.eicar):
-                server._engine._yara_pending.append((p, st, hit))
+                ctl._yara_pending.append((p, st, hit))
                 return hit
-            server._engine._yara_pending.append((p, st))
+            ctl._yara_pending.append((p, st))
             return None
 
         with mock.patch.object(server._engine, "_inspect", side_effect=fake_inspect), \
@@ -78,11 +79,15 @@ class ScanWatchBatchPoisonTests(unittest.TestCase):
 
         def fake_inspect(p, st, bucket, opts, ctl):
             if p == str(self.eicar):
-                server._engine._yara_pending.append((p, st, hit))
+                ctl._yara_pending.append((p, st, hit))
                 return hit
-            server._engine._yara_pending.append((p, st))
+            ctl._yara_pending.append((p, st))
             return None
 
+        journal = self.tmp / "history.jsonl"
+        history_patch = mock.patch.object(server, "HISTORY_FILE", str(journal))
+        history_patch.start()
+        self.addCleanup(history_patch.stop)
         for outcome in (RuntimeError("yr exploded"), ({}, "yr 退出码 1：x")):
             server._engine._yara_pending = []
             self.hist.clear()
@@ -97,6 +102,9 @@ class ScanWatchBatchPoisonTests(unittest.TestCase):
             self.assertEqual(n, 2)
             findings = [h for h in self.hist if h.get("kind") == "finding"]
             self.assertEqual(len(findings), 1, outcome)
+            receipt = json.loads(journal.read_text().splitlines()[-1])
+            self.assertEqual(receipt["error"], "YARA_INCOMPLETE")
+            self.assertEqual([x["path"] for x in receipt["failures"]], [str(self.clean)])
 
 
 if __name__ == "__main__":
