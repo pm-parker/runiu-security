@@ -890,34 +890,43 @@ def definitions(srv):
 _defs_last_check = {"ts": 0.0, "version": "", "status": ""}
 
 
+def _probe_latest(label, fn, *a, **kw):
+    """调单个上游查询；返回 (latest|None, error|None)。不抛。"""
+    try:
+        latest = fn(*a, **kw)
+    except Exception as e:  # noqa: BLE001
+        return None, str(e) or type(e).__name__
+    if not latest:
+        return None, "上游未返回版本号"
+    return latest, None
+
+
 def check_definitions(srv):
-    """契约：同步返回 DefinitionCheck（available / upToDate）。只查不装：向上游查询最新版本号，不触发下载。
+    """契约：同步返回 DefinitionCheck（available / upToDate / error）。只查不装。
     实现：ClamAV 用 DNS TXT current.cvd.clamav.net（freshclam 同款判定，零下载）；
-    YARA 用 GitHub releases latest（轻量 API 查询）。均不落库。"""
+    YARA 用 GitHub releases latest。均不落库。
+    #3 C3：任一上游查询失败 → status=error 且 error 带详情，不能静默报 upToDate。"""
     av = srv.clamd.db_version() or {}
     ya = srv.engine_yara.db_version() or {}
     cur_daily = str(av.get("daily") or "")
     cur_yara = str(ya.get("version") or "")
 
-    try:
-        avail_daily = srv.clamd.latest_daily()
-    except Exception:
-        avail_daily = None
-    try:
-        ya_chk = srv.engine_yara.check_latest(timeout=15)
-        avail_yara = ya_chk.get("latest")
-    except Exception:
-        avail_yara = None
+    avail_daily, err_av = _probe_latest("clamav", srv.clamd.latest_daily)
+    avail_yara, err_yara = _probe_latest("yara", lambda: (srv.engine_yara.check_latest(timeout=15) or {}).get("latest"))
+    errors = {k: e for k, e in (("clamav", err_av), ("yara", err_yara)) if e}
 
     av_new = bool(avail_daily and cur_daily and str(avail_daily) != cur_daily)
     ya_new = bool(avail_yara and cur_yara and str(avail_yara) != cur_yara)
-    _defs_last_check.update(ts=time.time(),
-                            status="available" if (av_new or ya_new) else "upToDate",
-                            version=cur_daily)
+    status = "error" if errors else ("available" if (av_new or ya_new) else "upToDate")
+    _defs_last_check.update(ts=time.time(), status=status, version=cur_daily)
     return {
         "currentVersion": cur_daily or cur_yara,
         "availableVersion": str(avail_daily or avail_yara or cur_daily or cur_yara),
-        "status": _defs_last_check["status"],
+        "status": status,
+        "engines": {"clamav": {"current": cur_daily, "available": avail_daily, "updateAvailable": av_new},
+                    "yara": {"current": cur_yara, "available": avail_yara, "updateAvailable": ya_new}},
+        "error": ({"code": "CHECK_FAILED", "message": "；".join("%s: %s" % (ENGINE_LABEL.get(k, k), v) for k, v in errors.items()),
+                   "engines": errors} if errors else None),
         "checkedAt": rfc3339(time.time()),
     }
 
@@ -936,27 +945,38 @@ def install_definitions(srv, body):
         _install_jobs[jid] = job
     ok, _ = srv.update_all(source="manual")
     if not ok:
-        job.update(state="failed", error={"code": "UPDATE_BUSY", "message": "更新器忙，请稍后重试"}, finishedAt=rfc3339(time.time()))
-        err("UPDATE_BUSY", "更新器忙，请稍后重试", 409, jobId=jid)
+        # 更新器忙：先丢掉自己这条 queued job，再找真正在跑的那条（否则会找到自己）
+        with _defs_lock:
+            _install_jobs.pop(jid, None)
+            busy = next((j for j in _install_jobs.values() if j["state"] in ("queued", "running")), None)
+        err("UPDATE_BUSY", "更新器忙，请稍后重试", 409, jobId=busy["id"] if busy else None)
     srv._append_history({"kind": "definitions", "job": jid, "version": version})
 
     def _poll():
-        last = 0
         while True:
             st = srv.update_all_status()
-            done_engines = [v for v in (st.get("engines") or {}).values() if v.get("status") in ("updated", "latest", "skipped", "failed")]
-            pct = min(95, 10 + 40 * len(done_engines)) if not st.get("finished") else 100
+            engines = st.get("engines") or {}
+            done = [k for k, v in engines.items() if v.get("status") in ("updated", "latest", "skipped", "failed")]
+            pct = min(95, 10 + 40 * len(done)) if not st.get("finished") else 100
             with _defs_lock:
                 j = _install_jobs.get(jid)
                 if not j:
                     return
                 j["progressPercent"] = pct
             if not st.get("running") or st.get("finished"):
-                failed = [k for k, v in (st.get("engines") or {}).items() if v.get("status") == "failed"]
+                # #3 C3：部分失败 = failed，error 列出失败引擎；全部成功才是 completed。
+                failed = sorted(k for k, v in engines.items() if v.get("status") == "failed")
+                ok_engines = sorted(k for k in engines if k not in failed)
+                if failed:
+                    error = {"code": "ENGINE_UPDATE_FAILED", "failedEngines": failed, "okEngines": ok_engines,
+                             "message": "；".join("%s: %s" % (ENGINE_LABEL.get(k, k), (engines[k].get("message") or "")) for k in failed)}
+                elif not ok_engines:
+                    error = {"code": "NO_ENGINE_RESULT", "message": "更新器未返回任何引擎结果"}
+                else:
+                    error = None
                 with _defs_lock:
-                    j.update(state="failed" if failed and len(failed) == len([k for k in st.get("engines", {})]) else "completed",
-                             progressPercent=100, finishedAt=rfc3339(time.time()),
-                             error={"code": "ENGINE_UPDATE_FAILED", "message": "；".join("%s: %s" % (ENGINE_LABEL.get(k, k), (st["engines"][k].get("message") or "")) for k in failed)} if failed else None)
+                    j.update(state="completed" if error is None else "failed", progressPercent=100,
+                             finishedAt=rfc3339(time.time()), error=error)
                 return
             time.sleep(0.5)
     threading.Thread(target=_poll, daemon=True, name="defs-install-poll").start()
