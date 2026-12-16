@@ -28,6 +28,8 @@ jobs:
         run: python3 -B -m unittest discover -s tests -p test_quarantine_identity.py -v
       - name: 隔离可恢复处置回归（VA-02）
         run: python3 -B -m unittest discover -s tests -p test_quarantine_recover.py -v
+      - name: 操作范围锁定回归（UX-01）
+        run: python3 -B -m unittest discover -s tests -p test_action_scope.py -v
       - name: manifest / VERSION 一致性
         run: |
           VER_FILE="$(cat fpk/app/VERSION | tr -d '[:space:]')"

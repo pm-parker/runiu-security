@@ -73,6 +73,11 @@ function detail(t) {
 }
 
 /* ---------- 处置动作 ---------- */
+/* UX-01 锁定对象与范围：确认框里展示的是哪些文件，提交的就是这些文件的 id。
+   - 「全部隔离/忽略」= 当前筛选结果（rows）里能看到的待处置项，不是库里全部待处置项
+   - ids 在 confirm() 打开时就固化成数组；轮询刷新 / 用户改筛选都不影响这次提交 */
+const visibleOpen = computed(() => rows.value.filter(isOpen))
+
 async function quarantineOne(t) {
   busy.value = t.id
   const r = await post(`/detections/${t.id}/quarantine`)
@@ -90,9 +95,10 @@ async function quarantineOne(t) {
 }
 
 async function quarantineMany(ids) {
+  ids = [...new Set(ids)]
   const ok = await confirm({
-    title: `隔离 ${num(ids.length)} 个文件`, eyebrow: '批量隔离', danger: true, confirmLabel: '全部隔离',
-    body: `<p>文件将改名并移入隔离区（原目录不再保留副本），可在隔离区恢复。</p><ul class="adm-list">${ids.slice(0, 5).map((i) => { const t = all.value.items.find((x) => x.id === i); return t ? `<li>${esc(t.fileName)}</li>` : '' }).join('')}${ids.length > 5 ? `<li class="muted">…以及另外 ${ids.length - 5} 个</li>` : ''}</ul>`,
+    title: `隔离 ${num(ids.length)} 个文件`, eyebrow: '批量隔离', danger: true, confirmLabel: `隔离这 ${num(ids.length)} 个`,
+    body: `<p>文件将改名并移入隔离区（原目录不再保留副本），可在隔离区恢复。</p><ul class="adm-list">${ids.slice(0, 5).map((i) => { const t = all.value.items.find((x) => x.id === i); return t ? `<li>${esc(t.fileName)}</li>` : '' }).join('')}${ids.length > 5 ? `<li class="muted">…以及另外 ${ids.length - 5} 个</li>` : ''}</ul>${openCount.value > ids.length ? `<p class="muted">仅处理当前列表中可见的 ${num(ids.length)} 项；其余 ${num(openCount.value - ids.length)} 项待处置不在本次范围。</p>` : ''}`,
     onConfirm: async () => {
       const r = await post('/detections/actions', { action: 'quarantine', ids })
       if (!r.ok) { toast(`批量隔离失败：${r.error.message}`, 'danger'); return }
@@ -115,9 +121,10 @@ async function ignoreOne(t) {
 }
 
 async function ignoreMany(ids) {
+  ids = [...new Set(ids)]
   await confirm({
-    title: `忽略 ${num(ids.length)} 项威胁`, eyebrow: '批量忽略', confirmLabel: '全部忽略',
-    body: '<p>忽略后不再计入待处置，文件保持原位。记录会保留，之后仍可改为隔离。</p>',
+    title: `忽略 ${num(ids.length)} 项威胁`, eyebrow: '批量忽略', confirmLabel: `忽略这 ${num(ids.length)} 项`,
+    body: `<p>忽略后不再计入待处置，文件保持原位。记录会保留，之后仍可改为隔离。</p>${openCount.value > ids.length ? `<p class="muted">仅处理当前列表中可见的 ${num(ids.length)} 项；其余 ${num(openCount.value - ids.length)} 项待处置不在本次范围。</p>` : ''}`,
     onConfirm: async () => {
       const r = await post('/detections/actions', { action: 'ignore', ids })
       if (!r.ok) { toast(`批量忽略失败：${r.error.message}`, 'danger'); return }
@@ -135,8 +142,8 @@ async function ignoreMany(ids) {
       <div><h1>威胁记录</h1><p>扫描或监控检出的文件列在这里，由你确认处理：隔离、忽略，或先不管。</p></div>
       <div v-if="openCount" class="adm-bulk">
         <span class="adm-bulk-n">{{ num(openCount) }} 项待处置</span>
-        <button type="button" class="btn danger" :disabled="!!busy" @click="quarantineMany(all.items.filter(isOpen).map((t) => t.id))"><Ic k="vault" :n="14" />全部隔离</button>
-        <button type="button" class="btn quiet" :disabled="!!busy" @click="ignoreMany(all.items.filter(isOpen).map((t) => t.id))">全部忽略</button>
+        <button type="button" class="btn danger" :disabled="!!busy || !visibleOpen.length" @click="quarantineMany(visibleOpen.map((t) => t.id))"><Ic k="vault" :n="14" />{{ f.q || f.source ? '隔离筛选结果' : '全部隔离' }}</button>
+        <button type="button" class="btn quiet" :disabled="!!busy || !visibleOpen.length" @click="ignoreMany(visibleOpen.map((t) => t.id))">{{ f.q || f.source ? '忽略筛选结果' : '全部忽略' }}</button>
       </div>
     </div>
 
