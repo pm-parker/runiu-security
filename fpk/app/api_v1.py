@@ -591,6 +591,7 @@ def _q_item(srv, uid, qpath):
         "displayPath": orig if (orig and vis(orig)) else "",
         "sizeBytes": _as_int(meta.get("size")),
         "quarantinedAt": rfc3339(meta.get("quarantined_at")),
+        "metaMissing": not bool(meta.get("orig")),
         "signature": meta.get("signature") or d.get("signature") or "",
     }
 
@@ -600,6 +601,17 @@ def _qpath_by_id(srv, uid, qid):
         if detmod.quarantine_id(it.get("qpath") or "") == qid:
             return it["qpath"], it
     err("QUARANTINE_NOT_FOUND", "隔离项不存在", 404, quarantineId=qid)
+
+
+def _restore_override(srv, uid, qid, it, body):
+    """VA-02：meta 缺失的孤儿（隔离中断/写失败）需要用户确认目标路径，服务端不静默落到反推位置。"""
+    orig_override = (body or {}).get("orig") or None
+    if it.get("meta_missing") and not orig_override:
+        err("META_MISSING", "该隔离项缺少元数据，无法确定原始位置。请在请求里带 orig（目标路径）确认后恢复；反推位置：" + str(it.get("orig") or ""), 409,
+            quarantineId=qid, derivedOrig=it.get("orig"))
+    if orig_override and not srv.path_allowed_for(uid)(orig_override):
+        err("FORBIDDEN", "恢复目标不在授权范围内", 403, quarantineId=qid, orig=orig_override)
+    return orig_override
 
 
 def quarantine_action(srv, uid, qid, action, body=None):
@@ -615,8 +627,9 @@ def quarantine_action(srv, uid, qid, action, body=None):
                 confirmName=got, expected=want, quarantineId=qid)
     roots = srv._quarantine_roots(uid)
     if action == "restore":
+        orig_override = _restore_override(srv, uid, qid, it, body)
         try:
-            quarantine.restore(srv.DATA_DIR, qpath, roots)
+            quarantine.restore(srv.DATA_DIR, qpath, roots, orig_override=orig_override)
         except quarantine.QuarantineError as e:
             err("QUARANTINE_CONFLICT" if e.code == "exists" else e.code, str(e), 409 if e.code == "exists" else 400, quarantineId=qid)
         status = "restored"

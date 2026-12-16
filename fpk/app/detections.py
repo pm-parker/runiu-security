@@ -213,6 +213,56 @@ class DetectionStore:
                     return dict(d)
         return None
 
+    def _reopen_if_item_missing(self, d, by_q, by_orig):
+        """检出声称已隔离，隔离区却没这个对象（手工移走/外部删除）→ 状态是假的，退回待处置。"""
+        if by_q.get(d.get("quarantine_id")) or by_orig.get(d.get("path") or ""):
+            return False
+        d["status"] = STATUS_NOT_QUARANTINED
+        d["quarantine_error"] = {"code": "quarantine_item_missing", "message": "重启对账：隔离区中找不到对应文件，已退回待处置"}
+        d.pop("quarantine_id", None)
+        d.pop("_qpath", None)
+        return True
+
+    def _link_if_item_exists(self, d, by_orig):
+        """待处置 + 隔离区有同路径同内容 = 上次崩溃在 move 之后、set_quarantine 之前，补关联。"""
+        it = by_orig.get(d.get("path") or "")
+        if it is None:
+            return False
+        if d.get("sha256") and it.get("sha256") and d["sha256"] != it["sha256"]:
+            return False  # 同路径但不同内容：不是同一次隔离，不乱关联
+        d["status"] = STATUS_QUARANTINED
+        d["quarantine_id"] = quarantine_id(it["qpath"])
+        d["_qpath"] = it["qpath"]
+        d["_orig"] = it["orig"]
+        d["quarantine_error"] = None
+        return True
+
+    def reconcile_quarantine(self, items):
+        """VA-02：重启后把检出库与隔离区实际内容对账。
+        items = quarantine.list_items(roots) 的结果（每项含 qpath/orig/sha256）。
+        崩溃窗口：move 已落盘但 set_quarantine 未持久化 → 文件不在原位、检出仍显示待处置；
+        反向：检出显示已隔离但隔离区无此文件 → 退回待处置。返回 {linked, reopened} 供审计。"""
+        by_q = {quarantine_id(it["qpath"]): it for it in items if it.get("qpath")}
+        by_orig = {}
+        for it in items:
+            if it.get("orig"):
+                by_orig.setdefault(it["orig"], it)
+        linked, reopened = [], []
+        with self.lock:
+            for i in list(self.order):
+                d = self.items.get(i)
+                if not d:
+                    continue
+                if d.get("status") == STATUS_QUARANTINED:
+                    if self._reopen_if_item_missing(d, by_q, by_orig):
+                        reopened.append(d["id"])
+                elif d.get("status") in OPEN_STATUSES:
+                    if self._link_if_item_exists(d, by_orig):
+                        linked.append(d["id"])
+            if linked or reopened:
+                self.save()
+        return {"linked": linked, "reopened": reopened}
+
     def by_path(self, path, sha256=None):
         with self.lock:
             for i in reversed(self.order):

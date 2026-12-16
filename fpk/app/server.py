@@ -1603,6 +1603,13 @@ def main():
     if interrupted:
         for i in interrupted:
             _append_history({"kind": "scan_interrupted", "scan_id": i, "error": "服务重启，任务被中断"})
+    # VA-02：检出库与隔离区实际内容对账（崩溃在 move 与 set_quarantine 之间的窗口）
+    try:
+        rec = _dets.reconcile_quarantine(quarantine.list_items(_quarantine_roots(None)))
+        if rec["linked"] or rec["reopened"]:
+            _append_history({"kind": "quarantine_reconciled", **rec})
+    except Exception:  # noqa: BLE001 - 对账失败不阻断启动，下次重启再对
+        traceback.print_exc()
     srv = Server(SOCKET_PATH, Handler)
     os.chmod(SOCKET_PATH, 0o660)  # 同组可连（飞牛网关以同组身份连入）
     # 飞牛停应用/升级发 SIGTERM：Python 默认直接死、不跑 finally → clamd 变孤儿（真机 3.2.1 实测）。
