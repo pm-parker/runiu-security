@@ -101,6 +101,8 @@ export const DISPOSITION_LABEL = {
   quarantined: '已隔离',
   restored: '已恢复',
   deleted: '已删除',
+  ignored: '已忽略',
+  trusted: '已信任',
   quarantine_failed: '隔离失败',
   not_quarantined: '未处置',
 }

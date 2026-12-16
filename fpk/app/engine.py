@@ -20,6 +20,8 @@ from typing import Callable, Optional
 
 import clamd
 import engine_yara
+import allowlist
+import verdict as V
 
 try:
     import ctypes
@@ -219,6 +221,14 @@ HEURISTICS = [r_double_ext, r_ransom_note, r_autorun, r_hidden_exe_in_share, r_s
 # 严重度：命中即高危的规则；其余默认 medium，r_windows_binary 单独降为 low（仅提示）
 HIGH_RULES = (r_ransom_note, r_script_downloader, r_double_ext)
 LOW_RULES = (r_windows_binary,)
+
+# 第三方签名库的签名名前缀（用于裁决：第三方库报毒 50 档，非官方 80 档）
+THIRDPARTY_SIG_PREFIXES = ("Sanesecurity.", "SaneSecurity.", "SecuriteInfo.", "SI.", "Winnow.", "Foxhole.", "Phish.", "Jurlbl", "URLBl", "Malware.", "Bofhland", "Doppelstern", "Porcupine", "Spear.", "Scam.", "Badmacro", "Junk.", "Lott.", "Rogue.")
+
+
+def _is_thirdparty_sig(sig):
+    """ClamAV 命中签名是否来自第三方库（SaneSecurity/SecuriteInfo 等）。官方库签名无这些前缀。"""
+    return bool(sig) and sig.startswith(THIRDPARTY_SIG_PREFIXES)
 
 
 class Rules:
@@ -560,7 +570,13 @@ class Engine:
             else:
                 ctl.av_errors += 1
             if verdict == "infected":
-                hit = self._finding(p, st, digest, "clamav", "ClamAV 检出：" + sig, "high")
+                pua = clamd.is_pua(sig)
+                thirdparty = (not pua) and _is_thirdparty_sig(sig)
+                ev = V.ev_clamav(sig, thirdparty=thirdparty, pua=pua)
+                hit = self._finding(p, st, digest, "clamav", ("ClamAV PUA：" if pua else "ClamAV 检出：") + sig,
+                                    "medium" if pua else "high")
+                tev, allow = self._trust_of(p, digest, st)
+                self._adjudicate_finding(hit, [ev] + ([tev] if tev else []), allow)
                 # 双引擎时也让 YARA 看一眼（家族归属 / 更细规则），但不再重复上报同一条：
                 # 把 hit 暂存到 pending 批次的附加上下文，由 _flush_yara 合并 engine 标签。
                 self._queue_yara(p, st, ctl, hit)
@@ -581,7 +597,11 @@ class Engine:
                     ctl.identity_failed(p)
                     return None
                 ctl.yara_skipped += 1
-                return self._finding(p, st, digest, rule.__name__, res[1], "high" if rule in HIGH_RULES else "low" if rule in LOW_RULES else "medium")
+                sev = "high" if rule in HIGH_RULES else "low" if rule in LOW_RULES else "medium"
+                hit = self._finding(p, st, digest, rule.__name__, res[1], sev)
+                tev, allow = self._trust_of(p, digest, st)
+                self._adjudicate_finding(hit, [V.ev_heuristic(rule.__name__, res[1])] + ([tev] if tev else []), allow)
+                return hit
             ctl.check()
         if not same_version(p, st):
             ctl.identity_failed(p)
@@ -594,7 +614,9 @@ class Engine:
                 return None
             if digest in self.rules.hashes:
                 ctl.yara_skipped += 1
-                return self._finding(p, st, digest, "hash_blocklist", self.rules.hashes[digest], "high")
+                hit = self._finding(p, st, digest, "hash_blocklist", self.rules.hashes[digest], "high")
+                self._adjudicate_finding(hit, [V.ev_hash_blocklist(detail=self.rules.hashes[digest])], None)
+                return hit
         # 4) YARA-X（批量：攒够一批再 fork，见 _flush_yara）
         self._queue_yara(p, st, ctl)
         return None
@@ -663,13 +685,20 @@ class Engine:
             ctl.yara_checked += 1
             pre = prior.get(path)
             if pre is not None:
-                # ClamAV 已上报过这个文件：只把 YARA 家族名补进去，不重复记一条
+                # ClamAV 已上报过这个文件：把 YARA 家族名补进去，并用完整证据重新裁决（不重复记一条）
                 pre["engine"] = "clamav+yara"
                 pre["yara_rule"] = top["rule"]
                 pre["desc"] += "；YARA：" + desc
+                evs = [V.Evidence(**{k: v for k, v in e.items() if k in ("source", "kind", "label", "score", "engine", "detail", "official")})
+                       for e in (pre.get("verdict") or {}).get("evidences", [])]
+                evs.append(V.ev_yara(top["rule"], top["sev"], desc))
+                allow = pre.get("allow")
+                self._adjudicate_finding(pre, evs, allowlist.AllowHit(allow["source"], allow["label"], allow["kind"]) if allow else None)
                 continue
             hit = self._finding(path, st, digest, "yara:" + top["rule"], desc, top["sev"])
             hit["namespace"] = top.get("namespace", "")
+            tev, allow = self._trust_of(path, digest, st)
+            self._adjudicate_finding(hit, [V.ev_yara(top["rule"], top["sev"], desc)] + ([tev] if tev else []), allow)
             ctl.findings.append(hit)
             if ctl.on_finding:
                 try:
@@ -686,8 +715,42 @@ class Engine:
         """rule 形如 'clamav' / 'heuristic:DoubleExt' / 'hash_blocklist' / 'yara:Malware_X' → 归一到引擎名，供 UI 分组。"""
         return rule.split(":", 1)[0] if rule else ""
 
+    def _trust_of(self, p, digest, st):
+        """查白名单（dpkg 路径+md5 / fpk sha256 / 用户 sha256）→ (Evidence|None, AllowHit|None)。
+        只对可执行/脚本/库类文件查（方案 P4：信任在包层，文档/媒体无意义）。系统路径文件哈希不符 → tampered 证据。"""
+        ext = _ext(p)
+        if ext not in (EXE_EXT | LINUX_EXT | SCRIPT_EXT) and not _is_executable_candidate(p, st):
+            return None, None
+        rp = os.path.realpath(p)
+        md5 = None
+        # dpkg 索引里有这个路径才算 md5（省 CPU）；md5 是 dpkg md5sums 的格式要求
+        if allowlist._ensure_dpkg().get(rp):
+            md5 = allowlist.md5_of(p)
+        hit = allowlist.lookup(p, sha256=digest, md5=md5)
+        if not hit:
+            return None, None
+        if hit.kind == "tampered":
+            return V.ev_tampered(rp), hit
+        if hit.source == "user":
+            return V.ev_allow_user(hit.detail), hit
+        if hit.source.startswith("dpkg:"):
+            return V.ev_allow_dpkg(hit.source[5:]), hit
+        if hit.source.startswith("fpk:"):
+            return V.ev_allow_fpk(hit.source[4:]), hit
+        return None, hit
+
+    def _adjudicate_finding(self, hit, evidences, allow=None):
+        """把证据裁决结果写进 finding：verdict/score/evidences/reasons/allow。
+        severity 保持原语义（UI 分级用），但 malicious→high、suspicious→medium、clean/unknown→low。"""
+        r = V.adjudicate(evidences)
+        hit["verdict"] = r.to_dict()
+        hit["allow"] = {"source": allow.source, "label": allow.label, "kind": allow.kind} if allow else None
+        # severity 由裁决结果决定（UI 分级/总览角标用）：恶意 high、可疑/冲突 medium、干净/未知 low
+        hit["severity"] = {V.VERDICT_MALICIOUS: "high", V.VERDICT_SUSPICIOUS: "medium", V.VERDICT_CONFLICT: "medium"}.get(r.verdict, "low")
+        return hit
+
     def _finding(self, p, st, digest, rule, desc, sev):
-        return {
+        f = {
             # name=文件名（人类可读）；signature=检测签名（威胁名，如 Eicar-Test-Signature）
             "path": p, "name": os.path.basename(p), "signature": rule if rule and not rule.startswith(("clamav", "yara:")) else (desc.split("：")[-1] if "：" in desc else rule),
             "dev": st.st_dev, "ino": st.st_ino, "mtime_ns": st.st_mtime_ns, "ctime_ns": st.st_ctime_ns,
@@ -695,6 +758,7 @@ class Engine:
             "sha256": digest, "rule": rule, "desc": desc, "severity": sev, "ts": int(time.time()),
             "engine": self._engine_of(rule),
         }
+        return f
 
     def _report(self, ctl):
         if ctl.on_progress:

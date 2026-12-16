@@ -87,6 +87,8 @@ for (const name of ['Plans', 'Monitor', 'Vault']) test(name + ' 刷新失败仍�
   const html = await renderPage(name, { list: { items: [{ id: 'one', displayPath: '/demo', name: 'plan' }], refreshFailed: 'offline' },
     form: {}, picker: { items: [] }, prot: {}, alreadyWatched: () => true, blocked: () => '', MODE_LABEL: {}, MODE_OPTS: [], FREQ_OPTS: [], DOW: [],
     fmtNext: () => '', fmt: () => '', fmtSize: () => '', num: String, signatureLabel, store: {}, enginesEnabled: [], scope: () => '',
+    // 4.1 Vault 信任列表面板（useList 同构）
+    trust: { items: [], loading: false, err: '', refreshFailed: '' }, trustMeta: { dpkg: 0, fpk: 0 }, loadTrust: () => {}, removeTrust: () => {}, esc: String,
   })
   assert.match(html, /offline/); assert.match(html, /<table[ >]/)
 })

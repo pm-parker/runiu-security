@@ -560,6 +560,33 @@ def detection_ignore(srv, uid, did):
     return detmod.serialize(srv._dets.get(did), srv.path_allowed_for(uid))
 
 
+def detection_trust(srv, uid, did):
+    """「信任此文件」（方案 P4 用户层白名单）：按 sha256 入库，检出置 trusted。
+    硬规则③：只压制可疑级；之后 KVRT/官方库报毒会重新告警并提示曾手动信任。"""
+    d = srv._dets.get(did)
+    if not d:
+        err("DETECTION_NOT_FOUND", "检出不存在", 404, detectionId=did)
+    if d.get("status") not in detmod.OPEN_STATUSES:
+        err("ALREADY_DISPOSED", "该检出已处置", 409, detectionId=did, status=d.get("status"))
+    if not srv.path_allowed_for(uid)(d.get("path")) and not srv.path_allowed_for(uid)(d.get("orig") or d.get("path")):
+        err("FORBIDDEN", "无权处置该检出", 403, detectionId=did)
+    sha = (d.get("sha256") or "").lower()
+    if len(sha) != 64:
+        err("NO_HASH", "该检出没有可用的文件哈希，无法信任", 409, detectionId=did)
+    vd = d.get("verdict") or {}
+    if vd.get("official_hit"):
+        # 硬规则①：官方库报毒不能靠信任压到可疑以下 → 允许入库（用户决定）但记录警告
+        srv.allowlist.trust_user(sha, d.get("path"), "trusted-from-detection:%s" % did)
+        srv._dets.set_status(did, detmod.STATUS_TRUSTED)
+        srv._append_history({"kind": "detection_trusted", "path": d.get("path"), "detection_id": did, "sha256": sha,
+                             "warning": "official_hit：官方库报毒文件被手动信任，再次检出仍会告警"})
+    else:
+        srv.allowlist.trust_user(sha, d.get("path"), "trusted-from-detection:%s" % did)
+        srv._dets.set_status(did, detmod.STATUS_TRUSTED)
+        srv._append_history({"kind": "detection_trusted", "path": d.get("path"), "detection_id": did, "sha256": sha})
+    return detmod.serialize(srv._dets.get(did), srv.path_allowed_for(uid))
+
+
 def detections_actions(srv, uid, body):
     """批量处置：POST /detections/actions {action: quarantine|ignore, ids: [...]}。
     UX-01：ids 必须是用户在界面上看到并确认过的具体检出 id 列表（非空数组）。不再接受省略 ids = 全部待处置，
@@ -844,17 +871,29 @@ def get_settings(srv, uid):
         "yaraX": bool(s.get("engine_yara", True)),
         "maxFileMiB": _to_mib(s.get("max_file_size")),
         "clamavIdleMinutes": max(0, _as_int(s.get("av_idle_stop_min"), 30)),
+        # 方案 P0：第三方签名库勾选 + PUA 开关
+        "thirdPartySigs": list(srv.clamd.thirdparty_selected()),
+        "detectPUA": bool(s.get("av_pua", True)),
     }
 
 
 def put_settings(srv, uid, body):
     cur = get_settings(srv, uid)
     patch = {}
-    for k, mk in (("clamav", "engine_av"), ("yaraX", "engine_yara")):
+    for k, mk in (("clamav", "engine_av"), ("yaraX", "engine_yara"), ("detectPUA", "av_pua")):
         if k in body:
             if not isinstance(body[k], bool):
                 err("VALIDATION", "%s 必须是布尔值" % k, 422, **{k: body[k]})
             patch[mk] = body[k]
+    if "thirdPartySigs" in body:
+        v = body["thirdPartySigs"]
+        if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+            err("VALIDATION", "thirdPartySigs 必须是字符串数组", 422, thirdPartySigs=v)
+        valid = {c["id"] for c in srv.clamd.thirdparty_catalog()}
+        bad = [x for x in v if x not in valid]
+        if bad:
+            err("VALIDATION", "未知的第三方库 id", 422, thirdPartySigs=bad, known=sorted(valid))
+        patch["av_thirdparty"] = list(dict.fromkeys(v))
     if "maxFileMiB" in body:
         v = body["maxFileMiB"]
         if type(v) is not int or not 1 <= v <= 4096:
@@ -869,11 +908,45 @@ def put_settings(srv, uid, body):
     # 契约：两引擎全关需要 confirmDisableAll，否则 409
     if not new["clamav"] and not new["yaraX"] and body.get("confirmDisableAll") is not True:
         err("ENGINES_ALL_DISABLED", "关闭全部引擎需要确认（confirmDisableAll=true）", 409, confirmDisableAll="required")
-    srv.save_settings(patch)
+    # 改了第三方库勾选：下一次更新会按新勾选拉取；被取消勾选的库文件从库目录移除（否则 clamd 仍会加载）
+    if "av_thirdparty" in patch:
+        removed = srv.clamd.apply_thirdparty_selection(patch["av_thirdparty"])
+        if removed:
+            patch["_removed_thirdparty"] = removed
+    srv.save_settings({k: v for k, v in patch.items() if not k.startswith("_")})
     # 不在设置请求中停止 clamd：并发任务可能仍在使用旧快照。
     srv.sync_watcher(force=True)
     srv._append_history({"kind": "settings", **{k: v for k, v in patch.items()}})
     return get_settings(srv, uid)
+
+
+# ------------------------------------------------------------------ 白名单（方案 P4）
+def allowlist_get(srv, uid):
+    """GET /allowlist：三层统计 + 用户层列表。"""
+    st = srv.allowlist.stats()
+    return {"dpkg": st["dpkg"], "fpk": st["fpk"], "user": srv.allowlist.list_user(), "catalog": srv.clamd.thirdparty_catalog()}
+
+
+def allowlist_post(srv, uid, body):
+    """POST /allowlist {sha256, path, note?}：用户手动信任。"""
+    sha = (body.get("sha256") or "").lower()
+    import re as _re
+    if not _re.fullmatch(r"[0-9a-f]{64}", sha):
+        err("VALIDATION", "sha256 必须是 64 位十六进制", 422, sha256=body.get("sha256"))
+    p = body.get("path") or ""
+    if not p or not srv.path_allowed_for(uid)(p):
+        err("FORBIDDEN", "无权信任该路径", 403, path=p)
+    srv.allowlist.trust_user(sha, p, body.get("note") or "")
+    srv._append_history({"kind": "allowlist_trust", "sha256": sha, "path": p})
+    return {"ok": True, "item": {"sha256": sha, "path": p, "note": body.get("note") or ""}}, 201
+
+
+def allowlist_delete(srv, uid, sha):
+    sha = (sha or "").lower()
+    if not srv.allowlist.untrust_user(sha):
+        err("NOT_FOUND", "该条目不存在", 404, sha256=sha)
+    srv._append_history({"kind": "allowlist_untrust", "sha256": sha})
+    return {"ok": True}, 200
 
 
 # ------------------------------------------------------------------ 病毒库（契约：单对象 + check/install job）

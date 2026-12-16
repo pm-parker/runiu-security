@@ -224,6 +224,6 @@ export const MODE_LABEL = { quick: '快速扫描', custom: '指定目录扫描',
 export const DOW = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
 export const ENGINE_LABEL = { clamav: 'ClamAV', yaraX: 'YARA-X' }
 export const SOURCE_LABEL = { scan: '扫描任务', monitor: '实时监控' }
-export const DISPOSITION_LABEL = { quarantined: '已隔离', restored: '已恢复', deleted: '已删除', quarantine_failed: '隔离失败', not_quarantined: '未处置' }
+export const DISPOSITION_LABEL = { quarantined: '已隔离', restored: '已恢复', deleted: '已删除', ignored: '已忽略', trusted: '已信任', quarantine_failed: '隔离失败', not_quarantined: '未处置' }
 export const SCAN_STATE_LABEL = { queued: '排队中', running: '进行中', paused: '已暂停', stopping: '正在停止', completed: '已完成', stopped: '已停止', failed: '失败' }
 export { fmtSize, fmtDur, fmtNext } from './api.js'
