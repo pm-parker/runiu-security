@@ -522,18 +522,17 @@ def detection_ignore(srv, uid, did):
 
 
 def detections_actions(srv, uid, body):
-    """批量处置：POST /detections/actions {action: quarantine|ignore, ids?: [...]}。
-    ids 省略 = 全部待处置；逐个执行，单个失败不中断（result 里带 code/message）。"""
+    """批量处置：POST /detections/actions {action: quarantine|ignore, ids: [...]}。
+    UX-01：ids 必须是用户在界面上看到并确认过的具体检出 id 列表（非空数组）。不再接受省略 ids = 全部待处置，
+    否则「筛选后只剩 1 行」时客户端一旦忘记传 ids 就会处置 30 项。要全部处置，调用方自己枚举后传全量 ids。"""
     action = body.get("action")
     if action not in ("quarantine", "ignore"):
         err("VALIDATION", "action 必须是 quarantine | ignore", 422, action=action)
     ids = body.get("ids")
-    vis = srv.path_allowed_for(uid)
     if ids is None:
-        items, _, _, _ = srv._dets.query(status=None, visible=vis)
-        ids = [d["id"] for d in items if d.get("status") in detmod.OPEN_STATUSES]
-    elif not isinstance(ids, list) or not ids:
-        err("VALIDATION", "ids 必须是非空数组", 422, ids=ids)
+        err("VALIDATION", "ids 不能省略：必须提交用户确认过的检出 id 列表（UX-01 锁定对象与范围）", 422, action=action)
+    if not isinstance(ids, list) or not ids or not all(isinstance(i, str) for i in ids):
+        err("VALIDATION", "ids 必须是非空字符串数组", 422, ids=ids)
     result = {"action": action, "succeeded": [], "failed": [], "skipped": []}
     for did in ids:
         d = srv._dets.get(did)
