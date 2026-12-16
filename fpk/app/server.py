@@ -707,21 +707,31 @@ def _scan_watch_batch(events):
             _record_monitor_detection(hit)
     # 实时场景把攒下的 YARA 批次立刻冲掉（不等 512），否则要等下次事件
     if _engine._yara_pending:
-        hits, err = engine_yara.scan_batch([q for q, _ in _engine._yara_pending])
+        # 只取没有 ClamAV hit 的条目：带 hit 的三元组是 engine._flush_yara 合并引擎标签用的，
+        # 这里若再上报一次就是重复告警。YARA 侧任何异常都不能让本批已落盘的 ClamAV 检出重放。
+        batch = _engine._yara_pending
         _engine._yara_pending = []
-        if not err:
-            for path, rules in hits.items():
-                rules.sort(key=lambda r: ({"high": 0, "medium": 1, "low": 2}[r["sev"]], r["rule"]))
-                top = rules[0]
-                try:
-                    st = os.stat(path)
-                except OSError:
-                    continue
-                hit = _engine._finding(path, st, "", "yara:" + top["rule"], "YARA-X 检出：" + top["rule"] + (" — " + top["desc"][:120] if top["desc"] else ""), top["sev"])
-                hit["engine"], hit["source"] = "yara", "realtime"
-                _findings.insert(0, hit)
-                _append_history({"kind": "finding", "mode": "realtime", **hit})
-                _record_monitor_detection(hit)
+        paths = [q[0] for q in batch if len(q) < 3]
+        hits = {}
+        if paths:
+            try:
+                hits, err = engine_yara.scan_batch(paths)
+                if err:
+                    hits = {}
+            except Exception:  # noqa: BLE001 - YARA 失败不阻塞实时流
+                traceback.print_exc()
+        for path, rules in hits.items():
+            rules.sort(key=lambda r: ({"high": 0, "medium": 1, "low": 2}[r["sev"]], r["rule"]))
+            top = rules[0]
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            hit = _engine._finding(path, st, "", "yara:" + top["rule"], "YARA-X 检出：" + top["rule"] + (" — " + top["desc"][:120] if top["desc"] else ""), top["sev"])
+            hit["engine"], hit["source"] = "yara", "realtime"
+            _findings.insert(0, hit)
+            _append_history({"kind": "finding", "mode": "realtime", **hit})
+            _record_monitor_detection(hit)
     return n
 
 
