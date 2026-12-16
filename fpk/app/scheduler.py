@@ -12,7 +12,8 @@ import threading
 import time
 
 FIELDS = ("minute", "hour", "dom", "month", "dow")
-RANGES = {"minute": (0, 59), "hour": (0, 23), "dom": (1, 31), "month": (1, 12), "dow": (0, 6)}
+# dow 接受 0-7（cron 惯例 0 和 7 都是周日），在 _parse_field 里归一化到 0-6
+RANGES = {"minute": (0, 59), "hour": (0, 23), "dom": (1, 31), "month": (1, 12), "dow": (0, 7)}
 
 
 def _parse_field(expr, lo, hi):
@@ -37,6 +38,8 @@ def _parse_field(expr, lo, hi):
         if a < lo or b > hi or a > b:
             raise ValueError(f"range out of {lo}-{hi} in {expr!r}")
         out.update(range(a, b + 1, step))
+    if hi == 7:  # dow：7 归一到 0（周日）
+        out = {v % 7 for v in out}
     return out
 
 
@@ -56,7 +59,9 @@ def matches(spec, t):
     if tm.tm_mon not in spec["month"]:
         return False
     dom_ok = tm.tm_mday in spec["dom"]
-    dow_ok = (tm.tm_wday in spec["dow"])
+    # Python tm_wday: 0=周一…6=周日；cron dow: 0/7=周日、1=周一…6=周六。
+    # 直接比较会让「周一」计划在周二触发（4.0.7 实际故障，周日计划则因 7 越界存不上）。
+    dow_ok = ((tm.tm_wday + 1) % 7) in spec["dow"]
     # 标准 cron 语义：dom 与 dow 任一为 * 时取 OR，都指定时取 AND。简化为：两者都给则 AND，否则 OR
     dom_star = len(spec["dom"]) == 31
     dow_star = len(spec["dow"]) == 7
@@ -98,6 +103,13 @@ class Scheduler:
                 self.jobs = {k: v for k, v in d.items() if isinstance(v, dict) and _valid_job(v)}
         except (OSError, ValueError):
             self.jobs = {}
+        # next 是持久化的派生值：重新计算，让升级前用错误 weekday 语义算出的 next 自愈
+        now = time.time()
+        for j in self.jobs.values():
+            try:
+                j["next"] = next_run(parse_cron(j["cron"]), now)
+            except (KeyError, ValueError):
+                pass
 
     def save(self):
         try:
