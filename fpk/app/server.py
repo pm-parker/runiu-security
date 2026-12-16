@@ -1344,6 +1344,8 @@ class Handler(BaseHTTPRequestHandler):
         if r0 == "detections":
             if method == "GET" and not r1:
                 return A.detections(srv, uid, q)
+            if method == "GET" and r1 == "ids" and not r2:
+                return A.detections_ids(srv, uid, q)
             if method == "GET" and r1 and not r2:
                 return A.detection(srv, uid, r1)
             if method == "POST" and not r1 and r1 == "" and seg == ["detections", "actions"]:
