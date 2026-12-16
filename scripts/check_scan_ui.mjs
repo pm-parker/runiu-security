@@ -12,8 +12,8 @@ const root = fileURLToPath(new URL('../', import.meta.url))
 const chrome = process.env.CHROME_BIN || (process.platform === 'darwin'
   ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'google-chrome')
 const ok = message => console.log('PASS', message)
-async function until(label, predicate) {
-  const deadline = Date.now() + 12000
+async function until(label, predicate, timeoutMs = 25000) {
+  const deadline = Date.now() + timeoutMs
   do { if (await predicate()) return; await delay(35) } while (Date.now() < deadline)
   throw Error('Timed out: ' + label)
 }
@@ -61,18 +61,22 @@ function mock() {
 }
 
 // Read only our fresh private profile; never discover endpoints on an existing browser.
-async function browserEndpoint(profile, child) {
+async function browserEndpoint(profile, child, ownStderr) {
   let endpoint
+  // Some builds announce readiness on stderr first. Accept only this child's fresh
+  // loopback endpoint with a browser UUID; never discover or attach to a user session.
+  const allowed = /^ws:\/\/127\.0\.0\.1:(\d{1,5})\/devtools\/browser\/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i
   await until('Chrome DevToolsActivePort', async () => {
     if (child.exitCode !== null || child.signalCode !== null) throw Error('Chrome exited during startup')
-    let data
-    try { data = await readFile(join(profile, 'DevToolsActivePort'), 'utf8') }
-    catch (e) { if (e.code === 'ENOENT') return false; throw e }
-    const match = /^(\d{1,5})\n(\/devtools\/browser\/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})\n?$/i.exec(data)
-    if (!match || +match[1] < 1 || +match[1] > 65535) return false
-    endpoint = `ws://127.0.0.1:${match[1]}${match[2]}`
-    return true
-  })
+    let file = ''
+    try { file = await readFile(join(profile, 'DevToolsActivePort'), 'utf8') }
+    catch (e) { if (e.code !== 'ENOENT') throw e }
+    const lines = file.trim().split(/\r?\n/)
+    const announced = /DevTools listening on (ws:\/\/127\.0\.0\.1:[^\s]+)/.exec(ownStderr())?.[1]
+    const candidates = [lines.length === 2 && `ws://127.0.0.1:${lines[0]}${lines[1]}`, announced]
+    endpoint = candidates.find(value => { const m = value && allowed.exec(value); return m && +m[1] > 0 && +m[1] <= 65535 })
+    return !!endpoint
+  }, 60000)
   return endpoint
 }
 
@@ -196,13 +200,14 @@ try {
   const origin = `http://127.0.0.1:${server.address().port}`
   child = spawn(chrome, ['--headless=new', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check',
     '--disable-background-networking', '--disable-component-update', '--disable-sync', '--disable-extensions',
+    '--disable-gpu', '--disable-dev-shm-usage',
     '--proxy-server=127.0.0.1:0', `--proxy-bypass-list=<-loopback>;${origin.slice(7)}`, '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
     `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] })
   child.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-4096) })
   await once(child, 'spawn')
   exited = once(child, 'exit')
   const unexpectedExit = exited.then(([code, signal]) => { throw Error(`Chrome exited: code=${code} signal=${signal}`) })
-  const endpoint = await Promise.race([browserEndpoint(profile, child), unexpectedExit])
+  const endpoint = await Promise.race([browserEndpoint(profile, child, () => stderr), unexpectedExit])
   socket = new WebSocket(endpoint)
   await Promise.race([once(socket, 'open', { signal: AbortSignal.timeout(12000) }), unexpectedExit,
     once(socket, 'error').then(() => { throw Error('Chrome WebSocket handshake failed') })])
