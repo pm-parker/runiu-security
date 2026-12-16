@@ -3,7 +3,7 @@
 import { watch, ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { store, hasEngine, icon, fmt, num, MODE_LABEL, SCAN_STATE_LABEL, scanTerminal, refreshActive, onPoll, startedScan, scanCommandText, scanControl, scanControlHint, toast } from '../core.js'
 import { get, post } from '../api.js'
-import { coverageNotice, progressOf } from '../scanOutcome.js'
+import { coverageNotice, coverageShort, progressOf } from '../scanOutcome.js'
 import { useList } from '../useList.js'
 import { goto } from '../router.js'
 import Ic from '../components/Ic.vue'
@@ -118,8 +118,8 @@ watch(() => picker.open, (v) => {
       <div v-else class="table-wrap"><table class="ops-table"><thead><tr><th>完成时间</th><th>扫描范围</th><th>结果</th><th>已扫 / 跳过</th><th>检出</th></tr></thead>
         <tbody><tr v-for="s in history.items" :key="s.id">
           <td class="mono">{{ fmt(s.finishedAt) }}</td>
-          <td><strong>{{ MODE_LABEL[s.mode] }}</strong><small>{{ s.mode === 'custom' ? (s.resolvedDisplayPaths || []).join('、') : (s.mode === 'full' ? '授权数据卷' : '授权目录 · 可执行文件') }}</small></td>
-          <td><Badge :tone="coverageNotice(s) ? 'warn' : s.state === 'completed' ? 'ok' : 'neutral'">{{ SCAN_STATE_LABEL[s.state] || s.state }}</Badge><small v-if="coverageNotice(s)" class="adm-warn">{{ coverageNotice(s) }}</small></td>
+          <td><strong>{{ MODE_LABEL[s.mode] }}</strong><small :title="s.mode === 'custom' ? (s.resolvedDisplayPaths || []).join('、') : (s.mode === 'full' ? '授权数据卷' : '授权目录 · 可执行文件')">{{ s.mode === 'custom' ? (s.resolvedDisplayPaths || []).join('、') : (s.mode === 'full' ? '授权数据卷' : '授权目录 · 可执行文件') }}</small></td>
+          <td class="ops-result"><Badge :tone="coverageNotice(s) ? 'warn' : s.state === 'completed' ? 'ok' : 'neutral'">{{ SCAN_STATE_LABEL[s.state] || s.state }}</Badge><small v-if="coverageNotice(s)" class="adm-warn ops-cover" :title="coverageNotice(s)">{{ coverageShort(s) }}</small></td>
           <td class="mono">{{ num(s.scannedFiles) }} / {{ num(s.skippedFiles) }}</td>
           <td>{{ s.detectedFiles }} <button v-if="s.detectedFiles" type="button" class="btn quiet" @click="goto('threats', { scanId: s.id })">查看威胁</button></td>
         </tr></tbody></table></div>
