@@ -210,5 +210,57 @@ class OverviewDirectoryCountTests(unittest.TestCase):
         self.assertEqual(o["effectiveDirectoryCount"], 1)  # 退回旧算法：running 且 protect_on → len(roots)
 
 
+class ScheduleSkipReasonTests(unittest.TestCase):
+    """#3 C2 后半句：冲突 / 无引擎 / 无目录须留下跳过原因。"""
+
+    def test_on_schedule_skip_writes_history_with_reason(self):
+        for reason in ("已有扫描在进行中", "两个引擎都已关闭，请在「设置」里至少开启一个", "没有可扫描的目录（未授权或存储卷未挂载）"):
+            with self.subTest(reason=reason), \
+                 patch.object(server, "start_scan", return_value=(False, reason, None)) as ss, \
+                 patch.object(server, "_append_history") as hist:
+                server._on_schedule({"id": "job_a", "name": "每日", "mode": "quick", "roots": []})
+            ss.assert_called_once()
+            self.assertEqual(ss.call_args.kwargs["schedule_id"], "job_a")
+            hist.assert_called_once()
+            e = hist.call_args.args[0]
+            self.assertEqual(e["kind"], "schedule_skipped")
+            self.assertEqual(e["id"], "job_a")
+            self.assertEqual(e["reason"], reason)
+
+    def test_on_schedule_success_writes_nothing_extra(self):
+        with patch.object(server, "start_scan", return_value=(True, "ok", {"id": "s1"})), \
+             patch.object(server, "_append_history") as hist:
+            server._on_schedule({"id": "job_a", "mode": "quick"})
+        hist.assert_not_called()  # scan_start 由 start_scan 自己记
+
+    def test_last_run_prefers_latest_and_tells_outcome(self):
+        hist = [
+            {"kind": "scan_start", "schedule_id": "job_a", "source": "schedule", "ts": 100},
+            {"kind": "schedule_skipped", "schedule_id": "job_a", "source": "schedule", "ts": 200, "reason": "已有扫描在进行中"},
+            {"kind": "schedule_skipped", "schedule_id": "job_b", "source": "schedule", "ts": 300, "reason": "x"},
+            {"kind": "scan_start", "source": "manual", "schedule_id": None, "ts": 400},
+        ]
+        self.assertEqual(api_v1._schedule_last_run(hist, "job_a"), {"at": 200, "outcome": "skipped", "reason": "已有扫描在进行中"})
+        self.assertEqual(api_v1._schedule_last_run(hist, "job_b")["outcome"], "skipped")
+        self.assertIsNone(api_v1._schedule_last_run(hist, "job_c"))
+
+    def test_last_run_started_when_only_scan_start(self):
+        hist = [{"kind": "scan_start", "schedule_id": "job_a", "source": "schedule", "ts": 100}]
+        self.assertEqual(api_v1._schedule_last_run(hist, "job_a"), {"at": 100, "outcome": "started", "reason": None})
+
+    def test_legacy_scan_start_without_schedule_id_is_ignored(self):
+        # 4.0.8 之前的 scan_start 不带 schedule_id；不能把它当某个计划的「上次运行」
+        hist = [{"kind": "scan_start", "source": "schedule", "ts": 100}]
+        self.assertIsNone(api_v1._schedule_last_run(hist, "job_a"))
+
+    def test_schedules_output_carries_last_run(self):
+        srv = Mock()
+        srv._sched.list.return_value = [{"id": "job_a", "cron": "0 3 * * *", "mode": "quick", "enabled": True, "roots": [], "next": None}]
+        srv._history.return_value = [{"kind": "schedule_skipped", "schedule_id": "job_a", "source": "schedule", "ts": 5, "reason": "r"}]
+        out = api_v1.schedules(srv, None)
+        self.assertEqual(out["items"][0]["lastRun"]["outcome"], "skipped")
+        srv._history.assert_called_once()  # 整个列表只读一次 history
+
+
 if __name__ == "__main__":
     unittest.main()

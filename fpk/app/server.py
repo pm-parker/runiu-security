@@ -419,7 +419,7 @@ def start_scan(mode, paths=None, uid=None, source="manual", extra_opts=None, dir
             return False, "引擎忙", None
         _ctl.on_pause = _on_pause_state
         _tasks.update(task["id"], state="running", started_ts=time.time())
-        _append_history({"kind": "scan_start", "mode": mode, "source": source, "roots": roots[:8], "scan_id": task["id"]})
+        _append_history({"kind": "scan_start", "mode": mode, "source": source, "roots": roots[:8], "scan_id": task["id"], "schedule_id": schedule_id})
     touch_av()
     return True, "ok", _tasks.get(task["id"])
 
@@ -852,7 +852,12 @@ def _on_schedule(job):
     if mode == "custom" and not paths:
         paths = _watch_roots() or None
         mode = "custom" if paths else "quick"
-    start_scan(mode, paths=paths, uid=None, source="schedule", schedule_id=job.get("id"))
+    ok, msg, _ = start_scan(mode, paths=paths, uid=None, source="schedule", schedule_id=job.get("id"))
+    if not ok:
+        # #3 C2：冲突 / 无引擎 / 无目录必须留下跳过原因，不能让计划「已启用」却从未跑过。
+        # 写 history 供 /schedules 的 lastRun 展示；scan_start/scan_done 由 start_scan 自己记。
+        _append_history({"kind": "schedule_skipped", "id": job.get("id"), "name": job.get("name"),
+                         "mode": mode, "reason": msg})
 
 
 _sched = scheduler.Scheduler(DATA_DIR, _on_schedule)

@@ -692,7 +692,26 @@ def _spec_to_cron(freq, hhmm, weekday):
     return "%d %d * * %s" % (_as_int(mm, 30), _as_int(hh, 3), dow)
 
 
-def _schedule_out(srv, uid, j):
+def _schedule_hist(srv, hist):
+    """hist 由调用方传入（列表接口读一次复用）；单条接口自己读。读失败当无记录。"""
+    if hist is not None:
+        return hist
+    try:
+        return list(srv._history(limit=500) or [])
+    except TypeError:
+        return []
+
+
+def _schedule_last_run(hist, jid):
+    """从已读的 history 列表找该计划最近一次到点结果：{at, outcome, reason} 或 None。
+    outcome = started | skipped。scan_start/schedule_skipped 都带 schedule_id（旧版 scan_start 不带，当无记录）。"""
+    for h in reversed(hist):
+        if h.get("schedule_id") == jid and h.get("source", "schedule") == "schedule" and h.get("kind") in ("scan_start", "schedule_skipped"):
+            return {"at": h.get("ts"), "outcome": "started" if h["kind"] == "scan_start" else "skipped", "reason": h.get("reason")}
+    return None
+
+
+def _schedule_out(srv, uid, j, hist=None):
     sp = _cron_to_spec(j["cron"])
     path = None
     tid = j.get("target_directory_id")
@@ -714,12 +733,14 @@ def _schedule_out(srv, uid, j):
         "time": sp["time"],
         "timezone": j.get("timezone") or TZ,
         "nextRunAt": rfc3339(_next_ts(j.get("next"))) if j.get("next") else None,
+        "lastRun": _schedule_last_run(_schedule_hist(srv, hist), j["id"]),
         "displayPath": path,
     }
 
 
 def schedules(srv, uid):
-    items = [_schedule_out(srv, uid, j) for j in srv._sched.list()]
+    hist = srv._history(limit=500)
+    items = [_schedule_out(srv, uid, j, hist) for j in srv._sched.list()]
     return {"items": items, "nextCursor": None}
 
 
