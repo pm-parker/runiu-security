@@ -507,7 +507,12 @@ class Engine:
         ctx = {"shared": "/共享" in p or "shared" in p.lower() or bool(opts.get("treat_as_shared"))}
         use_av = bool(opts.get("use_av", True)) and not self.av_unavailable
         # 1) ClamAV（权威：Elastic Defend 同款引擎，3.6M 签名 + 勒索/蠕虫/木马家族 + 压缩包内部）
-        if use_av and clamd.ping():
+        av_live = use_av and clamd.ping()
+        if use_av and not av_live:
+            # 引擎开着但 clamd 不在：必须计数。否则实时扫描静默退化到启发式+YARA，
+            # 调用方无从得知 AV 段实际没跑（#3 C1 真机锚点）。
+            ctl.av_errors += 1
+        if av_live:
             try:
                 # 落地监控调用方传 bucket=None（不限速/不算哈希）；其他 bucket 使用点都已做 None 保护，这里之前漏了，
                 # 导致每个落地文件在 ClamAV 阶段 AttributeError 崩掉，落地监控实际从未检出过任何文件。
