@@ -292,6 +292,9 @@ def overview(srv, uid):
     clamav_on = bool(s.get("engine_av", True))
     yara_on = bool(s.get("engine_yara", True))
     protect_on = bool(s.get("realtime_protect", True)) and bool(s.get("watch_enabled", True))
+    # 总览计数 = 实际受保护目录数（per-dir：授权且存在 + 未被用户关掉 + watcher 在跑 + 引擎可用），
+    # 不是授权目录数。与 /watches 的 effective 用同一套判定，两个页面不会给出不同数字。
+    effective_dirs = _effective_dir_count(srv, uid, fallback=len(roots) if (protect_on and w.get("running")) else 0)
     available_engines = []
     if clamav_on and av.get("available") and av.get("db_ready"):
         available_engines.append("clamav")
@@ -334,7 +337,7 @@ def overview(srv, uid):
         "healthReason": reason,
         "timezone": TZ,
         "availableDirectoryCount": len([r for r in roots if os.path.isdir(r)]),
-        "effectiveDirectoryCount": len(roots) if (protect_on and w.get("running")) else 0,
+        "effectiveDirectoryCount": effective_dirs,
         "configuredDirectoryCount": len(roots),
         "protectionEnabled": protect_on,
         "clamav": clamav_on,
@@ -378,6 +381,15 @@ def _watch_reason(srv, enabled, directory_exists):
     if not st.get("watch", {}).get("running"):
         return "watcher_failed"
     return "active"
+
+
+def _effective_dir_count(srv, uid, fallback):
+    """overview 用：实际受保护的授权目录数。复用 watches() 的 per-dir 判定；
+    计数失败不能拖垮总览，退回调用方给的旧算法值。"""
+    try:
+        return sum(1 for w in watches(srv, uid)["items"] if w["effective"])
+    except Exception:  # noqa: BLE001
+        return fallback
 
 
 def watches(srv, uid):
