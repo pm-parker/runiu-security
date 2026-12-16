@@ -9,8 +9,12 @@ import Empty from '../components/Empty.vue'
 
 // 4.1 P4：用户层白名单（信任列表）——按 SHA-256 信任，同内容文件不再告警；系统层（dpkg/fpk）只显示计数
 // /allowlist 返回 {dpkg, fpk, user:[…], catalog}：用 map 拆成列表项 + 旁路统计（catalog 供设置页，不在此展示）
-let trustMeta = reactive({ dpkg: 0, fpk: 0 })
-const trust = useList(() => get('/allowlist'), { map: (d) => { if (d) { trustMeta.dpkg = d.dpkg || 0; trustMeta.fpk = d.fpk || 0 } return d?.user ?? [] } })
+let trustMeta = reactive({ dpkgFiles: 0, dpkgPkgs: 0, fpkFiles: 0, fpkApps: 0 })
+const trust = useList(() => get('/allowlist'), { map: (d) => {
+  // dpkg={files,packages} / fpk={files,apps,labels} 是对象不是数字（真机曾显示 NaN）
+  if (d) { trustMeta.dpkgFiles = d.dpkg?.files || 0; trustMeta.dpkgPkgs = d.dpkg?.packages || 0; trustMeta.fpkFiles = d.fpk?.files || 0; trustMeta.fpkApps = d.fpk?.apps || 0 }
+  return d?.user ?? []
+} })
 async function loadTrust() { return await trust.load() }
 function removeTrust(item) {
   confirm({
@@ -83,7 +87,7 @@ function dispose(q, restore) {
     </section>
 
     <section class="panel adm-panel adm-trust">
-      <div class="panel-head"><div><h2>信任列表</h2><p>用户信任 {{ num(trust.items.length) }} 项 · 系统白名单 dpkg {{ num(trustMeta.dpkg) }} / fpk {{ num(trustMeta.fpk) }}（自动生成，不可编辑）</p></div></div>
+      <div class="panel-head"><div><h2>信任列表</h2><p>用户信任 {{ num(trust.items.length) }} 项 · 系统白名单 dpkg {{ num(trustMeta.dpkgPkgs) }} 个包 / {{ num(trustMeta.dpkgFiles) }} 个文件，飞牛应用 {{ num(trustMeta.fpkApps) }} 个 / {{ num(trustMeta.fpkFiles) }} 个文件（自动生成，不可编辑）</p></div></div>
       <div v-if="trust.refreshFailed" class="ops-note adm-warn"><Ic k="alert" :n="16" /><span>信任列表刷新失败：{{ trust.refreshFailed }}。已保留上次数据。</span></div>
       <Empty v-if="trust.loading" title="加载中" />
       <Empty v-else-if="trust.err" title="信任列表加载失败" :body="trust.err" retry-label="重试" @retry="loadTrust" />

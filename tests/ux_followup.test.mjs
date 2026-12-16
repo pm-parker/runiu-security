@@ -88,7 +88,7 @@ for (const name of ['Plans', 'Monitor', 'Vault']) test(name + ' 刷新失败仍�
     form: {}, picker: { items: [] }, prot: {}, alreadyWatched: () => true, blocked: () => '', MODE_LABEL: {}, MODE_OPTS: [], FREQ_OPTS: [], DOW: [],
     fmtNext: () => '', fmt: () => '', fmtSize: () => '', num: String, signatureLabel, store: {}, enginesEnabled: [], scope: () => '',
     // 4.1 Vault 信任列表面板（useList 同构）
-    trust: { items: [], loading: false, err: '', refreshFailed: '' }, trustMeta: { dpkg: 0, fpk: 0 }, loadTrust: () => {}, removeTrust: () => {}, esc: String,
+    trust: { items: [], loading: false, err: '', refreshFailed: '' }, trustMeta: { dpkgFiles: 0, dpkgPkgs: 0, fpkFiles: 0, fpkApps: 0 }, loadTrust: () => {}, removeTrust: () => {}, esc: String,
   })
   assert.match(html, /offline/); assert.match(html, /<table[ >]/)
 })
@@ -109,4 +109,24 @@ test('设置页：第三方签名库目录渲染为逐库勾选（4.1 P0）', as
   assert.match(html, /已安装 677 条/)
   assert.match(html, /预估内存 \+10 MB/)
   assert.doesNotMatch(html, /目录尚未加载/)
+})
+
+test('隔离区：/allowlist 的 dpkg/fpk 是对象，信任列表面板统计不得出现 NaN（4.1 P4）', async () => {
+  // 真机曾显示「dpkg NaN / fpk NaN」：map 直接把对象赋给数字。锁定：用真实 useList + 真实 map 逻辑跑一次
+  const { useList } = await import('../ui-src/src/useList.js')
+  const vue = requireUI('vue')
+  const meta = vue.reactive({ dpkgFiles: 0, dpkgPkgs: 0, fpkFiles: 0, fpkApps: 0 })
+  const list = useList(async () => ({ ok: true, data: { dpkg: { files: 83375, packages: 1270 }, fpk: { files: 41, apps: 5, labels: [] }, user: [] } }), { map: (d) => {
+    if (d) { meta.dpkgFiles = d.dpkg?.files || 0; meta.dpkgPkgs = d.dpkg?.packages || 0; meta.fpkFiles = d.fpk?.files || 0; meta.fpkApps = d.fpk?.apps || 0 }
+    return d?.user ?? []
+  } })
+  await list.load()
+  const html = await renderPage('Vault', {
+    list: { items: [], refreshFailed: '' }, form: {}, picker: { items: [] }, prot: {}, alreadyWatched: () => true, blocked: () => '', MODE_LABEL: {}, MODE_OPTS: [], FREQ_OPTS: [], DOW: [],
+    fmtNext: () => '', fmt: () => '', fmtSize: () => '', num: n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ','), signatureLabel, store: {}, enginesEnabled: [], scope: () => '',
+    trust: list, trustMeta: meta, loadTrust() {}, removeTrust() {}, esc: String,
+  })
+  assert.doesNotMatch(html, /NaN/)
+  assert.match(html, /dpkg 1,270 个包 \/ 83,375 个文件/)
+  assert.match(html, /飞牛应用 5 个 \/ 41 个文件/)
 })
