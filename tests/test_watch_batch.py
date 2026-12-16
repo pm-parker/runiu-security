@@ -12,8 +12,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-os.environ.setdefault("TRIM_APPDEST", tempfile.mkdtemp(prefix="rt01-app-", dir=os.path.expanduser("~/.cache")))
-os.environ.setdefault("TRIM_PKGVAR", tempfile.mkdtemp(prefix="rt01-var-", dir=os.path.expanduser("~/.cache")))
+_CACHE = os.path.expanduser("~/.cache")
+os.makedirs(_CACHE, exist_ok=True)  # CI runner 可能没有 ~/.cache；/tmp 被 server guard 拒绝（12-12 事故防线）
+os.environ.setdefault("TRIM_APPDEST", tempfile.mkdtemp(prefix="rt01-app-", dir=_CACHE))
+os.environ.setdefault("TRIM_PKGVAR", tempfile.mkdtemp(prefix="rt01-var-", dir=_CACHE))
 # server.py 的 guard 拒绝 /tmp 前缀（12-12 事故防线），测试尊重它：用 ~/.cache 下的临时目录
 os.environ.setdefault("DEFEND_SOCKET", os.path.join(os.environ["TRIM_PKGVAR"], "app.sock"))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "fpk" / "app"))
