@@ -1,7 +1,7 @@
 <script setup>
 /* 4 · 目录防护：全局开关 + 受保护目录表（生效状态按：全局关 → 目录停用 → 无引擎 → 防护中）+ 添加/移除 */
 import { ref, reactive, computed, watch, onMounted } from 'vue'
-import { store, enginesEnabled, icon, toast, confirm, onPoll, esc } from '../core.js'
+import { store, enginesEnabled, icon, toast, confirm, onPoll, esc, useList } from '../core.js'
 import { get, post, patch, del } from '../api.js'
 import Ic from '../components/Ic.vue'
 import Badge from '../components/Badge.vue'
@@ -9,13 +9,11 @@ import Empty from '../components/Empty.vue'
 import Switch from '../components/Switch.vue'
 
 const prot = ref({ enabled: true, loading: true })
-const list = ref({ items: [], loading: true, err: '' })
-async function load() {
-  const [p, w] = await Promise.all([get('/protection'), get('/watches')])
-  prot.value.loading = false; list.value.loading = false
-  if (p.ok) prot.value.enabled = !!p.data.enabled
-  if (w.ok) { list.value.items = w.data.items || []; list.value.err = '' } else list.value.err = w.error.message
-}
+const list = useList(async () => {           // U1：watches 列表走 useList；protection 开关单独维护
+  const [, w] = await Promise.all([get('/protection').then((p) => { prot.value.loading = false; if (p.ok) prot.value.enabled = !!p.data.enabled; return p }), get('/watches')])
+  return w
+})
+const load = list.load
 onMounted(load)
 onPoll(() => { load() })
 
@@ -26,7 +24,7 @@ function blocked(w) {
   if (w.available === false) return '目录不可用'
   return ''
 }
-const effectiveCount = computed(() => list.value.items.filter((w) => !blocked(w)).length)
+const effectiveCount = computed(() => list.items.filter((w) => !blocked(w)).length)
 const globalBusy = ref(false)
 async function setGlobal(v) {
   globalBusy.value = true
@@ -59,7 +57,7 @@ async function openPicker() {
 async function addDir() {
   const d = picker.items.find((x) => x.id === picker.value)
   if (!d) return
-  if (list.value.items.some((w) => w.directoryId === d.id)) { picker.err = '该目录已在防护列表中'; return }
+  if (list.items.some((w) => w.directoryId === d.id)) { picker.err = '该目录已在防护列表中'; return }
   const r = await post('/watches', { directoryId: d.id, enabled: true })
   if (!r.ok) { picker.err = r.error.message; return }
   picker.open = false
@@ -91,7 +89,8 @@ watch(() => picker.open, (v) => {
     <section class="panel ops-panel">
       <div class="panel-head"><div><h2>受保护目录</h2><p>已添加 {{ list.items.length }} 个目录</p></div></div>
       <Empty v-if="list.loading" title="加载中" />
-      <div v-else-if="list.err" class="ops-note"><Ic k="alert" :n="16" /><span>{{ list.err }}</span></div>
+      <div v-if="list.refreshFailed" class="ops-note adm-warn"><Ic k="alert" :n="16" /><span>刷新失败：{{ list.refreshFailed }}。已保留上次数据。</span><button type="button" class="btn quiet" @click="load">重试</button></div>
+      <Empty v-else-if="list.err" title="加载失败" :body="list.err" retry-label="重试" @retry="load" />
       <Empty v-else-if="!list.items.length" title="尚未添加目录" body="目录授权在飞牛「应用中心 → 儒牛安全中心 → 应用访问权限」中设置；授权后在这里启用防护。" />
       <div v-else class="table-wrap"><table class="ops-table"><thead><tr><th>目录路径</th><th>生效状态</th><th>目录开关</th><th>操作</th></tr></thead>
         <tbody><tr v-for="w in list.items" :key="w.id">

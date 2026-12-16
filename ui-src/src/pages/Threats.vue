@@ -4,13 +4,18 @@
    - 忽略 = status:ignored，不计入待处置角标，记录保留可审计；已隔离项去隔离区恢复/删除
    - 批量接口 POST /detections/actions {action, ids?}，ids 省略 = 全部待处置 */
 import { ref, computed, onMounted } from 'vue'
-import { fmt, fmtSize, num, ENGINE_LABEL, SOURCE_LABEL, DISPOSITION_LABEL, onPoll, modal, confirm, toast, refreshActive } from '../core.js'
+import { fmt, fmtSize, num, ENGINE_LABEL, SOURCE_LABEL, DISPOSITION_LABEL, onPoll, modal, confirm, toast, refreshActive, useList } from '../core.js'
 import { get, post } from '../api.js'
 import Ic from '../components/Ic.vue'
 import Badge from '../components/Badge.vue'
 import Empty from '../components/Empty.vue'
 
-const all = ref({ items: [], total: 0, loading: true, err: '' })
+// U1：useList 带请求序号守卫（处置后的新列表不被 onPoll 旧回包推翻）、刷新失败保留表格/勾选/滚动、首载失败可重试
+const all = useList(async () => {
+  const r = await get('/detections?limit=500')
+  if (!r.ok) return r
+  return { ok: true, data: { ...r.data, items: [...(r.data.items || [])].sort((a, b) => String(b.detectedAt).localeCompare(String(a.detectedAt))) } }
+})
 const f = ref({ q: '', status: 'open', source: '' })
 const busy = ref('')            // 正在处置的 id 或 'all'
 const STATUS = { open: '待处置', quarantined: '已隔离', ignored: '已忽略', restored: '已恢复', deleted: '已删除', quarantine_failed: '隔离失败', not_quarantined: '未处置' }
@@ -18,23 +23,15 @@ const SOURCE = { scan: '扫描任务', monitor: '实时监控' }
 const OPEN = new Set(['not_quarantined', 'quarantine_failed'])
 const esc = (s) => String(s ?? '').replace(/[&<>]/g, '')
 const isOpen = (t) => OPEN.has(t.status)
-
-async function load() {
-  const r = await get('/detections?limit=500')
-  all.value.loading = false
-  if (!r.ok) { all.value.err = r.error.message; return }
-  all.value.items = [...(r.data.items || [])].sort((a, b) => String(b.detectedAt).localeCompare(String(a.detectedAt)))
-  all.value.total = r.data.total ?? all.value.items.length
-  all.value.err = ''
-}
+const load = all.load
 onMounted(load)
 onPoll(() => { if (!busy.value) load() })
 
-const openCount = computed(() => all.value.items.filter(isOpen).length)
+const openCount = computed(() => all.items.filter(isOpen).length)
 
 const rows = computed(() => {
   const q = f.value.q.trim().toLowerCase()
-  return all.value.items.filter((t) => {
+  return all.items.filter((t) => {
     const stOk = f.value.status === 'open' ? isOpen(t) : (!f.value.status || t.status === f.value.status)
     const qOk = !q || [t.fileName, t.displayPath, t.signature, ENGINE_LABEL[t.engine]].some((v) => String(v).toLowerCase().includes(q))
     return stOk && (!f.value.source || t.source === f.value.source) && qOk
@@ -98,7 +95,7 @@ async function quarantineMany(ids) {
   ids = [...new Set(ids)]
   const ok = await confirm({
     title: `隔离 ${num(ids.length)} 个文件`, eyebrow: '批量隔离', danger: true, confirmLabel: `隔离这 ${num(ids.length)} 个`,
-    body: `<p>文件将改名并移入隔离区（原目录不再保留副本），可在隔离区恢复。</p><ul class="adm-list">${ids.slice(0, 5).map((i) => { const t = all.value.items.find((x) => x.id === i); return t ? `<li>${esc(t.fileName)}</li>` : '' }).join('')}${ids.length > 5 ? `<li class="muted">…以及另外 ${ids.length - 5} 个</li>` : ''}</ul>${openCount.value > ids.length ? `<p class="muted">仅处理当前列表中可见的 ${num(ids.length)} 项；其余 ${num(openCount.value - ids.length)} 项待处置不在本次范围。</p>` : ''}`,
+    body: `<p>文件将改名并移入隔离区（原目录不再保留副本），可在隔离区恢复。</p><ul class="adm-list">${ids.slice(0, 5).map((i) => { const t = all.items.find((x) => x.id === i); return t ? `<li>${esc(t.fileName)}</li>` : '' }).join('')}${ids.length > 5 ? `<li class="muted">…以及另外 ${ids.length - 5} 个</li>` : ''}</ul>${openCount.value > ids.length ? `<p class="muted">仅处理当前列表中可见的 ${num(ids.length)} 项；其余 ${num(openCount.value - ids.length)} 项待处置不在本次范围。</p>` : ''}`,
     onConfirm: async () => {
       const r = await post('/detections/actions', { action: 'quarantine', ids })
       if (!r.ok) { toast(`批量隔离失败：${r.error.message}`, 'danger'); return }
@@ -162,8 +159,9 @@ async function ignoreMany(ids) {
         <select v-model="f.source" aria-label="按来源筛选"><option value="">全部来源</option><option v-for="(v, k) in SOURCE" :key="k" :value="k">{{ v }}</option></select>
         <button type="button" class="btn quiet" @click="clearFilters">清除筛选</button>
       </div>
+      <div v-if="all.refreshFailed" class="ops-note adm-warn"><Ic k="alert" :n="16" /><span>刷新失败：{{ all.refreshFailed }}。已保留上次数据。</span><button type="button" class="btn quiet" @click="load">重试</button></div>
       <Empty v-if="all.loading" title="加载中" />
-      <div v-else-if="all.err" class="ops-note"><Ic k="alert" :n="16" /><span>{{ all.err }}</span></div>
+      <Empty v-else-if="all.err" title="加载失败" :body="all.err" retry-label="重试" @retry="load" />
       <Empty v-else-if="!rows.length && all.items.length" title="没有匹配的记录" body="请更换关键词或清除筛选条件。" />
       <Empty v-else-if="!rows.length" title="暂无威胁记录" body="监控或扫描检出威胁后，会在这里留下记录。" />
       <div v-else class="table-wrap adm-scroll"><table class="adm-table"><thead><tr>

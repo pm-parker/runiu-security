@@ -110,6 +110,9 @@ jobs:
         working-directory: ui-src
       - run: npm run build
         working-directory: ui-src
+      - name: 列表加载原语回归（U1：刷新失败保留数据 / 首载重试 / 旧回包不覆盖）
+        run: node --test ../tests/useList.test.mjs
+        working-directory: ui-src
       - name: 构建产物落位检查（fpk/app/ui 必须被 vite 产出刷新）
         run: |
           test -f fpk/app/ui/index.html

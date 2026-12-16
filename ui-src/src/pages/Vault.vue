@@ -1,19 +1,17 @@
 <script setup>
 /* 6 · 隔离区：只列仍隔离文件；恢复/永久删除二次确认（文件名+完整路径）；按隔离对象 ID 处置 */
 import { ref, computed, onMounted } from 'vue'
-import { store, icon, fmt, fmtSize, num, onPoll, toast, confirm } from '../core.js'
+import { store, icon, fmt, fmtSize, num, onPoll, toast, confirm, useList } from '../core.js'
 import { get, post } from '../api.js'
 import Ic from '../components/Ic.vue'
 import Empty from '../components/Empty.vue'
 
-const list = ref({ items: [], loading: true, err: '' })
+// U1：useList 带请求序号守卫（恢复/删除后的新列表不被旧回包推翻）、刷新失败保留表格、首载失败可重试
+const list = useList(() => get('/quarantine'))
 async function load() {
-  const r = await get('/quarantine')
-  list.value.loading = false
-  if (!r.ok) { list.value.err = r.error.message; return }
-  list.value.items = r.data.items || []
-  list.value.err = ''
-  store.quarantineCount = list.value.items.length
+  const r = await list.load()
+  if (r.ok) store.quarantineCount = list.items.length   // 仅在回包生效时同步计数
+  return r
 }
 onMounted(load)
 onPoll(() => { load() })
@@ -45,7 +43,8 @@ function dispose(q, restore) {
     <section class="panel adm-panel">
       <div class="panel-head"><div><h2>隔离文件</h2><p>当前隔离 {{ num(list.items.length) }} 个文件</p></div></div>
       <Empty v-if="list.loading" title="加载中" />
-      <div v-else-if="list.err" class="ops-note"><Ic k="alert" :n="16" /><span>{{ list.err }}</span></div>
+      <div v-if="list.refreshFailed" class="ops-note adm-warn"><Ic k="alert" :n="16" /><span>刷新失败：{{ list.refreshFailed }}。已保留上次数据。</span><button type="button" class="btn quiet" @click="load">重试</button></div>
+      <Empty v-else-if="list.err" title="加载失败" :body="list.err" retry-label="重试" @retry="load" />
       <Empty v-else-if="!list.items.length" title="隔离区为空" body="没有待处置的隔离文件。历史处置可在威胁记录中查看。" />
       <div v-else class="table-wrap adm-scroll"><table class="adm-table"><thead><tr><th>文件 / 原路径</th><th>检出名</th><th>大小</th><th>隔离时间</th><th>操作</th></tr></thead>
         <tbody><tr v-for="q in list.items" :key="q.id">
