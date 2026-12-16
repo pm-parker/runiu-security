@@ -26,6 +26,8 @@ jobs:
         run: python3 -B -m unittest discover -s tests -p test_watch_batch.py -v
       - name: 隔离身份核对回归（VA-01）
         run: python3 -B -m unittest discover -s tests -p test_quarantine_identity.py -v
+      - name: 隔离可恢复处置回归（VA-02）
+        run: python3 -B -m unittest discover -s tests -p test_quarantine_recover.py -v
       - name: manifest / VERSION 一致性
         run: |
           VER_FILE="$(cat fpk/app/VERSION | tr -d '[:space:]')"

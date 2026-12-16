@@ -84,6 +84,16 @@ def _write_meta(qpath, meta):
         raise QuarantineError("io_error", "写入隔离元数据失败：%s" % e) from e
 
 
+def _rollback_move(qpath, orig):
+    """meta 写失败后把文件搬回原位，让隔离整体失败而不是留下一个找不回的孤儿。
+    返回 None 表示已回滚；返回错误字符串表示回滚也失败（文件留在隔离区，调用方必须把 qpath 带出去）。"""
+    try:
+        move(qpath, orig)
+        return None
+    except OSError as e:
+        return str(e)
+
+
 def _read_meta(qpath):
     """读元数据；缺失/损坏返回 {}（列表页要能容忍手工放进隔离区的文件）。"""
     try:
@@ -176,6 +186,25 @@ def check_identity(real, expect):
         raise QuarantineError("file_changed", "文件已变化，不是检出时的那个文件（%s）。为避免误伤新文件已取消隔离，请重新扫描" % changed)
 
 
+def _commit_or_rollback(data_dir, qpath, real, meta):
+    """VA-02：move 成功但 meta 写失败 = 文件在隔离区却找不回原位。必须回滚 move 让整体失败；
+    回滚也失败时把 qpath 带出去，并写一条带 orig 的审计日志（append-only JSONL 比 meta 更不容易写失败）作为找回线索。"""
+    try:
+        _write_meta(qpath, meta)
+    except QuarantineError:
+        rollback_err = _rollback_move(qpath, real)
+        if rollback_err is None:
+            _append_log(data_dir, {"action": "quarantine_failed", "path": meta["orig"], "qpath": qpath,
+                                   "reason": "meta_write_failed", "rolled_back": True})
+            raise
+        _append_log(data_dir, {"action": "quarantine_failed", "path": meta["orig"], "qpath": qpath,
+                               "reason": "meta_write_failed", "rolled_back": False,
+                               "rollback_error": rollback_err, "sha256": meta["sha256"], "size": meta["size"]})
+        raise QuarantineError("io_error",
+                              "隔离元数据写入失败且无法搬回原位（%s）。文件暂存于隔离区：%s，可从隔离区列表找回" % (rollback_err, qpath),
+                              ) from None
+
+
 def quarantine(data_dir, orig_path, roots, finding=None, expect=None):
     real = os.path.realpath(orig_path)
     if not os.path.lexists(real):
@@ -235,7 +264,7 @@ def quarantine(data_dir, orig_path, roots, finding=None, expect=None):
         if _perm_denied(e):
             raise QuarantineError("need_write_permission", "源目录不可写（飞牛授权是精确路径语义，需把该目录本身授权为读写）：%s" % os.path.dirname(real), need_dir=os.path.dirname(real)) from e
         raise QuarantineError("io_error", "移动文件失败：%s" % e) from e
-    _write_meta(qpath, meta)
+    _commit_or_rollback(data_dir, qpath, real, meta)
 
     log_err = _append_log(data_dir, {"action": "quarantine", "path": orig_path, "to": qpath, "size": size,
                                      "sha256": meta["sha256"], "signature": meta["signature"], "engine": meta["engine"],
@@ -274,12 +303,14 @@ def list_items(roots):
                         "size": meta.get("size") or size, "mtime": meta.get("mtime") or mt,
                         "sha256": meta.get("sha256"), "signature": meta.get("signature"), "engine": meta.get("engine"),
                         "severity": meta.get("severity"), "quarantined_at": meta.get("quarantined_at") or mt, "root": r,
+                        # VA-02：meta 缺失 = 隔离中断/写失败的孤儿，orig 是从隔离区位置反推的，恢复前必须让用户确认
+                        "meta_missing": not bool(meta.get("orig")),
                     })
     items.sort(key=lambda x: -(x["quarantined_at"] or 0))
     return items
 
 
-def _require_meta(qpath, roots):
+def _require_meta(qpath, roots, allow_derived=False):
     real = os.path.realpath(qpath)
     if not any(_is_within(real, q) for r in roots for q in _qdirs(r)):
         raise QuarantineError("not_authorized", "该文件不在隔离区内")
@@ -289,13 +320,28 @@ def _require_meta(qpath, roots):
         raise QuarantineError("not_found", "文件已不存在")
     meta = _read_meta(real)
     if not meta.get("orig"):
-        raise QuarantineError("not_found", "隔离元数据缺失，无法确定原始位置（可能是手工放入隔离区的文件）")
+        if not allow_derived:
+            raise QuarantineError("not_found", "隔离元数据缺失，无法确定原始位置（可能是手工放入隔离区的文件）")
+        # VA-02：meta 写失败/中断留下的孤儿。隔离区目录结构 = 原目录结构的镜像，可以从位置反推 orig。
+        # 返回的 meta 标 derived=true，调用方必须让用户确认目标后再恢复，不能静默落到推导位置。
+        for r in roots:
+            qd = _qdir(r)
+            if _is_within(real, qd):
+                rel = os.path.relpath(real, qd)[:-len(SUFFIX)]
+                meta = {"orig": os.path.join(r, rel), "derived": True, "qpath": real}
+                break
+        else:
+            raise QuarantineError("not_found", "隔离元数据缺失，且无法从隔离区位置反推原始路径")
     return meta
 
 
-def restore(data_dir, qpath, roots):
-    meta = _require_meta(qpath, roots)
+def restore(data_dir, qpath, roots, orig_override=None):
+    """orig_override：meta 缺失时由调用方传入用户确认过的目标路径（VA-02 正式找回入口）。
+    有 meta 时忽略 override，以 meta 为准，防止把文件恢复到别处。"""
+    meta = _require_meta(qpath, roots, allow_derived=bool(orig_override))
     orig = meta["orig"]
+    if meta.get("derived") and orig_override:
+        orig = orig_override
     if os.path.lexists(orig):
         raise QuarantineError("exists", "原位置已存在同名文件，为避免覆盖用户文件，请先处理后重试：%s" % orig)
     real = os.path.realpath(qpath)
