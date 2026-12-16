@@ -689,12 +689,13 @@ def drain_watch_queue():
     return watch_queue.drain(WATCH_QUEUE, _scan_watch_batch)
 
 
-def _scan_watch_batch(events):
-    s = settings()
-    _NullCtl.opts = _watch_opts(s)
-    if s.get("engine_yara", True):
-        _engine.ensure_yara()   # 刷新 yara_unavailable（规则刚更新完时要重新变成就绪）
-    n = 0
+def _dedupe_watch_events(events):
+    """批内按文件身份去重（#3 C1）。返回 [(path, st), ...] 保持事件顺序。
+    同一文件一次落盘会产生 inotify create + modify×N，每个事件独立走 _inspect 会把同一条 finding
+    写 3 次。path + size + mtime_ns + inode + dev 相同 = 同一份内容，只扫一次；文件在两次事件之间
+    真的被改写了（身份变了）照常再扫。不跨批缓存——会与「落盘后又改写」的合法检出冲突，且重启即失效。"""
+    seen = set()
+    out = []
     for ev in events:
         p = ev.get("path")
         if not p or not os.path.isfile(p):
@@ -703,7 +704,22 @@ def _scan_watch_batch(events):
             st = os.lstat(p)
         except OSError:
             continue
-        hit = _engine._inspect(p, st, None, _watch_opts(s), _NullCtl())
+        key = (p, st.st_size, st.st_mtime_ns, st.st_ino, st.st_dev)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((p, st))
+    return out
+
+
+def _scan_watch_batch(events):
+    s = settings()
+    ctl = _NullCtl(_watch_opts(s))
+    if s.get("engine_yara", True):
+        _engine.ensure_yara()   # 刷新 yara_unavailable（规则刚更新完时要重新变成就绪）
+    n = 0
+    for p, st in _dedupe_watch_events(events):
+        hit = _engine._inspect(p, st, None, ctl.opts, ctl)
         n += 1
         if hit:
             hit["source"] = "realtime"
@@ -737,6 +753,10 @@ def _scan_watch_batch(events):
             _findings.insert(0, hit)
             _append_history({"kind": "finding", "mode": "realtime", **hit})
             _record_monitor_detection(hit)
+    if ctl.av_errors:
+        # 每批最多一条，不按文件刷屏。没这条的话 clamd 掉线期间实时检出会静默退化到启发式+YARA。
+        _append_history({"kind": "av_unavailable", "mode": "realtime", "files": n, "av_errors": ctl.av_errors,
+                         "detail": "ClamAV 引擎已启用但 clamd 不可达，本批 AV 段未执行"})
     return n
 
 
@@ -756,13 +776,15 @@ def _watch_opts(s):
 
 
 class _NullCtl:
-    """给 _inspect 用的最小控制对象：永不暂停/取消；计数器由 _inspect 累加但不读。"""
+    """给 _inspect 用的最小控制对象：永不暂停/取消；计数器由 _inspect 累加。
+    实例属性而非类属性：_scan_watch_batch 每批新建一个，计数器不能跨批累积。"""
 
-    opts = {}
-    av_checked = 0
-    av_errors = 0
-    files_scanned = 0
-    current = ""
+    def __init__(self, opts=None):
+        self.opts = opts or {}
+        self.av_checked = 0
+        self.av_errors = 0
+        self.files_scanned = 0
+        self.current = ""
 
     def check(self):
         pass
