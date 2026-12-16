@@ -354,13 +354,18 @@ def _quarantine_roots(uid):
 
 
 def quarantine_finding(d):
-    """按 detection 记录隔离一个文件（v1 契约层用）。d: DetectionStore 里的记录（含 path/sha256）。返回 quarantine.quarantine() 的结果。"""
+    """按 detection 记录隔离一个文件（v1 契约层用）。d: DetectionStore 里的记录（含 path/sha256）。返回 quarantine.quarantine() 的结果。
+    VA-01：把检出时记下的 sha256/size/mtime 作为身份传下去，隔离前核对磁盘上还是不是同一个文件；
+    不一致抛 file_changed（api_v1 层转 409 + detection 置 failed），避免按陈旧告警误隔离用户后来放的同路径新文件。"""
     p = d.get("path") or ""
     if not p:
         raise quarantine.QuarantineError("bad_request", "检出记录缺少文件路径")
     meta = _finding_meta(p, d.get("sha256"))
     meta.update({"signature": d.get("signature") or meta.get("signature"), "engine": d.get("engine") or meta.get("engine")})
-    r = quarantine.quarantine(DATA_DIR, p, _quarantine_roots(None), meta)
+    expect = {"sha256": d.get("sha256") or meta.get("sha256") or "",
+              "size": d.get("size_bytes") if d.get("size_bytes") is not None else meta.get("size"),
+              "mtime": d.get("mtime") if d.get("mtime") is not None else meta.get("mtime")}
+    r = quarantine.quarantine(DATA_DIR, p, _quarantine_roots(None), meta, expect=expect)
     _findings[:] = [f for f in _findings if not (isinstance(f, dict) and (f.get("path") == p or (r.get("sha256") and f.get("sha256") == meta.get("sha256"))))]
     _append_history({"kind": "quarantine", "action": "quarantine", "path": p, "to": r["qpath"], "size": r.get("size"),
                      "signature": meta.get("signature"), "engine": meta.get("engine"), "detection_id": d.get("id")})
@@ -1465,10 +1470,13 @@ class Handler(BaseHTTPRequestHandler):
                 if not p:
                     return self._json({"ok": False, "code": "bad_request", "message": "缺少 path"}, HTTPStatus.BAD_REQUEST)
                 meta = _finding_meta(p, body.get("sha256"))
+                # 旧版按 path 隔离：有 sha256 就带上身份核对（VA-01），没有则退化为 size+mtime
+                expect = {"sha256": body.get("sha256") or meta.get("sha256") or "",
+                          "size": meta.get("size"), "mtime": meta.get("mtime")}
                 try:
-                    r = quarantine.quarantine(DATA_DIR, p, roots, meta)
+                    r = quarantine.quarantine(DATA_DIR, p, roots, meta, expect=expect)
                 except quarantine.QuarantineError as e:
-                    code = HTTPStatus.CONFLICT if e.code == "exists" else HTTPStatus.FORBIDDEN if e.code == "need_write_permission" else HTTPStatus.BAD_REQUEST
+                    code = HTTPStatus.CONFLICT if e.code in ("exists", "file_changed") else HTTPStatus.FORBIDDEN if e.code == "need_write_permission" else HTTPStatus.BAD_REQUEST
                     return self._json({"ok": False, "code": e.code, "message": e.message,
                                        "hint": quarantine.PERM_HINT if e.code == "need_write_permission" else None,
                                        "need_dir": getattr(e, "need_dir", None)}, code)

@@ -11,6 +11,7 @@
 import errno
 import json
 import os
+import hashlib
 import shutil
 import time
 
@@ -31,7 +32,7 @@ PERM_HINT = "请在飞牛「应用中心 → 儒牛安全中心 → 设置 → �
 class QuarantineError(Exception):
     def __init__(self, code, message, need_dir=None):
         super().__init__(message)
-        self.code = code  # need_write_permission | not_authorized | exists | io_error | not_found | confirm_required
+        self.code = code  # need_write_permission | not_authorized | exists | io_error | not_found | confirm_required | file_changed
         self.message = message
         self.need_dir = need_dir  # need_write_permission 时：需要用户在飞牛应用设置里授权读写的具体目录
 
@@ -138,7 +139,44 @@ def move(src, dst):
     shutil.move(src, dst)
 
 
-def quarantine(data_dir, orig_path, roots, finding=None):
+def _sha256_of(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def check_identity(real, expect):
+    """隔离前核对文件身份（VA-01）：expect 是检出时记下的 {sha256, size, mtime}。
+    告警可能已陈旧——用户在检出后可能已把恶意文件换成正常文件，此时按旧告警隔离会误伤新文件。
+    有 sha256 时重算现值强校验；没有（YARA 路径未算摘要）则退化为 size+mtime 弱校验。
+    expect 为空 = 旧调用方未传身份，保持原行为。"""
+    if not expect:
+        return
+    try:
+        st = os.lstat(real)
+    except OSError:
+        return  # 调用方后面会报 not_found
+    want_sha = expect.get("sha256") or ""
+    want_size, want_mtime = expect.get("size"), expect.get("mtime")
+    if want_sha:
+        try:
+            changed = None if _sha256_of(real) == want_sha else "文件内容已变化"
+        except OSError:
+            changed = "无法读取文件"
+    elif want_size is not None or want_mtime is not None:
+        # 检出记录的 mtime 是整数秒（engine._finding 用 int(st.st_mtime)）， tolerate 截断
+        same = (want_size is None or st.st_size == want_size) and \
+               (want_mtime is None or int(st.st_mtime) == int(want_mtime))
+        changed = None if same else "文件大小或修改时间已变化"
+    else:
+        return
+    if changed:
+        raise QuarantineError("file_changed", "文件已变化，不是检出时的那个文件（%s）。为避免误伤新文件已取消隔离，请重新扫描" % changed)
+
+
+def quarantine(data_dir, orig_path, roots, finding=None, expect=None):
     real = os.path.realpath(orig_path)
     if not os.path.lexists(real):
         raise QuarantineError("not_found", "文件已不存在（可能已被移动或删除）")
@@ -146,6 +184,7 @@ def quarantine(data_dir, orig_path, roots, finding=None):
         raise QuarantineError("io_error", "只支持隔离普通文件（不支持目录/设备/链接）")
     if real.endswith(SUFFIX) and any(_is_within(real, q) for r in roots for q in _qdirs(r)):
         raise QuarantineError("exists", "文件已在隔离区中")
+    check_identity(real, expect)
 
     # 前置校验：move 需要源目录写权（unlink 源条目）。飞牛授权是精确路径语义——
     # 授权条目（如 /vol1、/vol1/1000）本身可写，其下的用户子目录默认不可写，
@@ -185,7 +224,8 @@ def quarantine(data_dir, orig_path, roots, finding=None):
     meta = {
         "orig": orig_path, "rel": rel, "root": root, "qpath": qpath,
         "size": size, "mtime": mtime,
-        "sha256": f.get("sha256"), "signature": f.get("signature") or f.get("rule"),
+        # VA-01：调用方只传了身份（expect）没传 finding 时，隔离区 meta 也要有 sha256，否则恢复/审计对不上
+        "sha256": f.get("sha256") or (expect or {}).get("sha256") or None, "signature": f.get("signature") or f.get("rule"),
         "engine": f.get("engine"), "severity": f.get("severity"),
         "quarantined_at": int(time.time()),
     }
