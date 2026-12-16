@@ -85,8 +85,12 @@ def main(SB):
     try:
         for _ in range(30):
             time.sleep(0.3)
+            if srv.poll() is not None:
+                raise RuntimeError(f"E2E server exited during startup (code {srv.returncode})")
             if os.path.exists(os.path.join(SB, SOCK)):
                 break
+        else:
+            raise RuntimeError("E2E server socket not ready after 9s")
         st, h = call(SB, "GET", "/api/health")
         print("health", st, h.get("v"), "euid=", h.get("euid"))
         assert st == 200, h
@@ -154,10 +158,12 @@ def main(SB):
         assert [d["id"] for d in visits] == [e["detection_id"] for e in h["items"] if e.get("action") == "quarantine"]
         print("\nALL PASS")
     except Exception:
-        for name in ("server.log", "data/appdata/cav/run/clamd.out", "data/appdata/cav/run/clamd.log"):
-            path = Path(SB, name)
-            if path.exists():
-                print(name, path.read_bytes()[-4000:].decode(errors="replace"), file=sys.stderr)
+        # Report the known startup failure without publishing raw subprocess logs.
+        out = Path(SB, "data/appdata/cav/run/clamd.out")
+        if out.is_file():
+            with out.open("rb") as f:
+                if any(b"Failed to open log file" in line and b"Permission denied" in line for line in f):
+                    print("clamd: permission denied opening log file", file=sys.stderr)
         raise
     finally:
         srv.terminate()
@@ -170,5 +176,5 @@ def main(SB):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="qsrv-", dir=os.environ.get("RUNNER_TEMP") or Path(APP).parents[1]) as sandbox:
-        main(sandbox)
+    with tempfile.TemporaryDirectory(prefix="qsrv-", dir=os.environ.get("QUARANTINE_E2E_TMPDIR") or Path(APP).parents[1]) as sandbox:
+        main(os.path.realpath(sandbox))

@@ -72,17 +72,17 @@ jobs:
           export DEFEND_CAV_DB="/var/lib/clamav"
           mkdir -p /tmp/yx && sudo cp /usr/local/bin/yr /tmp/yx/yr && sudo chmod 755 /tmp/yx/yr
           export DEFEND_YARA_DIR="/tmp/yx"
-          # The test emits diagnostics for its private temporary directory before cleanup.
-          python3 scripts/test_quarantine_api.py
+          # Keep clamd runtime files outside /home; the script creates a private child of /tmp.
+          QUARANTINE_E2E_TMPDIR=/tmp python3 scripts/test_quarantine_api.py
 
   frontend:
     name: 前端构建
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
           cache-dependency-path: ui-src/package-lock.json
       - run: npm ci
@@ -97,7 +97,11 @@ jobs:
       - name: Vue 回归
         run: node --test tests/*.test.mjs
       - name: 真实 Vue 页面 · 模拟任务与嵌入窗口交互
-        run: node scripts/check_scan_ui.mjs
+        run: |
+          CHROME_BIN="$(command -v google-chrome)" || { echo '::error::Google Chrome is required'; exit 1; }
+          export CHROME_BIN
+          "$CHROME_BIN" --version
+          node scripts/check_scan_ui.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: vue-${{ github.sha }}

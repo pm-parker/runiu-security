@@ -1,4 +1,4 @@
-// Run with Node 20+: [CHROME_BIN=...] node scripts/check_scan_ui.mjs
+// Requires Node 22+ and installed Google Chrome: [CHROME_BIN=...] node scripts/check_scan_ui.mjs
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -60,25 +60,39 @@ function mock() {
   return m
 }
 
-// CDP frames on this child process's private fd 3/4. No discovery or attach-by-port.
-function pipe(child) {
-  const pending = new Map(); let id = 0, buffer = ''
-  child.stdio[4].setEncoding('utf8').on('data', chunk => {
-    buffer += chunk
-    let end
-    while ((end = buffer.indexOf('\0')) >= 0) {
-      const msg = JSON.parse(buffer.slice(0, end)); buffer = buffer.slice(end + 1)
-      pending.get(msg.id)?.(msg)
-    }
+// Read only our fresh private profile; never discover endpoints on an existing browser.
+async function browserEndpoint(profile, child) {
+  let endpoint
+  await until('Chrome DevToolsActivePort', async () => {
+    if (child.exitCode !== null || child.signalCode !== null) throw Error('Chrome exited during startup')
+    let data
+    try { data = await readFile(join(profile, 'DevToolsActivePort'), 'utf8') }
+    catch (e) { if (e.code === 'ENOENT') return false; throw e }
+    const match = /^(\d{1,5})\n(\/devtools\/browser\/[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})\n?$/i.exec(data)
+    if (!match || +match[1] < 1 || +match[1] > 65535) return false
+    endpoint = `ws://127.0.0.1:${match[1]}${match[2]}`
+    return true
   })
+  return endpoint
+}
+
+function cdp(socket) {
+  let id = 0
   return (method, params = {}, sessionId) => new Promise((resolve, reject) => {
     const key = ++id
-    const timer = setTimeout(() => { pending.delete(key); reject(Error('No Chrome reply: ' + method)) }, 12000)
-    pending.set(key, msg => {
-      clearTimeout(timer); pending.delete(key)
-      if (msg.error) reject(Error(`${method}: ${msg.error.message}`)); else resolve(msg.result)
-    })
-    child.stdio[3].write(JSON.stringify({ id: key, method, params, sessionId }) + '\0')
+    const listeners = new AbortController()
+    const timer = setTimeout(() => finish(Error('No Chrome reply: ' + method)), 12000)
+    function finish(error, result) {
+      clearTimeout(timer); listeners.abort()
+      if (error) reject(error); else resolve(result)
+    }
+    if (socket.readyState !== WebSocket.OPEN) return finish(Error('Chrome socket not open: ' + method))
+    socket.addEventListener('close', () => finish(Error('Chrome disconnected: ' + method)), { signal: listeners.signal })
+    socket.addEventListener('message', ({ data }) => {
+      const msg = JSON.parse(data)
+      if (msg.id === key) finish(msg.error && Error(`${method}: ${msg.error.message}`), msg.result)
+    }, { signal: listeners.signal })
+    socket.send(JSON.stringify({ id: key, method, params, sessionId }))
   })
 }
 
@@ -176,18 +190,29 @@ const server = createServer(async (req, res) => {
 })
 await mkdir(join(root, 'tmp'), { recursive: true })
 const profile = await mkdtemp(join(root, 'tmp/check-scan-ui-'))
-let child, exited
+let child, exited, socket, stderr = ''
 try {
   server.listen(0, '127.0.0.1'); await once(server, 'listening')
   const origin = `http://127.0.0.1:${server.address().port}`
-  child = spawn(chrome, ['--headless=new', '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check',
+  child = spawn(chrome, ['--headless=new', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check',
     '--disable-background-networking', '--disable-component-update', '--disable-sync', '--disable-extensions',
     '--proxy-server=127.0.0.1:0', `--proxy-bypass-list=<-loopback>;${origin.slice(7)}`, '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
-    `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] })
-  await once(child, 'spawn'); exited = once(child, 'exit')
-  await exercise(pipe(child), origin, m); assert.deepEqual(errors, [])
+    `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] })
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-4096) })
+  await once(child, 'spawn')
+  exited = once(child, 'exit')
+  const unexpectedExit = exited.then(([code, signal]) => { throw Error(`Chrome exited: code=${code} signal=${signal}`) })
+  const endpoint = await Promise.race([browserEndpoint(profile, child), unexpectedExit])
+  socket = new WebSocket(endpoint)
+  await Promise.race([once(socket, 'open', { signal: AbortSignal.timeout(12000) }), unexpectedExit,
+    once(socket, 'error').then(() => { throw Error('Chrome WebSocket handshake failed') })])
+  await Promise.race([exercise(cdp(socket), origin, m), unexpectedExit]); assert.deepEqual(errors, [])
+} catch (error) {
+  if (stderr) console.error('Chrome stderr (tail):', stderr.trimEnd())
+  throw error
 } finally {
-  if (exited) { child.kill(); const timer = setTimeout(() => child.kill('SIGKILL'), 3000); try { await exited } finally { clearTimeout(timer) } }
+  socket?.close()
+  if (exited && child.exitCode === null && child.signalCode === null) { child.kill(); const timer = setTimeout(() => child.kill('SIGKILL'), 3000); try { await exited } finally { clearTimeout(timer) } }
   server.close(); server.closeAllConnections()
   await rm(profile, { recursive: true, force: true, maxRetries: 4 })
 }
