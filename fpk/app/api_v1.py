@@ -497,6 +497,21 @@ def detections(srv, uid, q):
     return {"items": [detmod.serialize(d, vis) for d in items], "nextCursor": nxt, "total": total, "filtered": filtered}
 
 
+def detections_ids(srv, uid, q):
+    """GET /detections/ids：按与 /detections 相同的筛选条件返回全部待处置 id（不分页，仅 open 状态）。
+    供「处理全部筛选结果」使用：客户端先拿到数量并展示确认框，用户确认后再把 ids 原样 POST /detections/actions。
+    UX-01 不变：actions 仍只接受客户端显式提交的 ids；本端点不执行任何处置。"""
+    vis = srv.path_allowed_for(uid)
+    filters = dict(q=q.get("q"), source=q.get("source"), scan_id=q.get("scanId"), visible=vis)
+    try:
+        ids = srv._dets.ids(**filters)
+    except TaskError as e:
+        if e.code == "TOO_MANY":
+            err(e.code, e.message, e.http, filtered=srv._dets.query(status=detmod.OPEN_STATUSES, limit=1, **filters)[3])
+        err(e.code, e.message, e.http)
+    return {"ids": ids, "count": len(ids)}
+
+
 def detection(srv, uid, did):
     d = srv._dets.get(did)
     if not d:
