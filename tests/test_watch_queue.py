@@ -82,10 +82,63 @@ watch_queue.drain(sys.argv[1], process)
         self.assertEqual(queue.drain(self.path, self.fail), 0)
 
     def test_incomplete_record_is_retained(self):
+        # A torn tail is never parsed or dropped: complete records before it are
+        # delivered, the raw bytes are parked verbatim, and nothing is acked past them.
         Path(self.path).write_bytes(b'{"ts":1}\n{"ts":')
+        seen = []
+        queue.drain(self.path, seen.extend)
+        self.assertEqual(seen, [{'ts': 1}])
+        parked = list(self.root.glob('watch-queue.jsonl.pending.corrupt-*'))
+        self.assertEqual([p.read_bytes() for p in parked], [b'{"ts":'])
+        self.assertFalse(Path(self.path + '.pending').exists())
+
+    def test_torn_tail_after_complete_records_does_not_block_stream(self):
+        # Old watcher crashed mid-write after two good records. Both good records must
+        # still be delivered, the torn bytes parked verbatim, and the next append must
+        # not be refused behind the bad tail.
+        Path(self.path).write_bytes(b'{"ts":1}\n{"ts":2}\n{"ts":')
+        seen = []
+        queue.drain(self.path, seen.extend)
+        self.assertEqual(seen, [{'ts': 1}, {'ts': 2}])
+        self.assertFalse(Path(self.path + '.pending').exists())
+        parked = list(self.root.glob('watch-queue.jsonl.pending.corrupt-*'))
+        self.assertEqual([p.read_bytes() for p in parked], [b'{"ts":'])
+        queue.append(self.path, {'ts': 3})
+        seen2 = []
+        queue.drain(self.path, seen2.extend)
+        self.assertEqual(seen2, [{'ts': 3}])
+
+    def test_append_parks_torn_tail_in_active_queue(self):
+        # Torn tail in the ACTIVE file (no drain yet): producer must heal it itself.
+        Path(self.path).write_bytes(b'{"ts":1}\n{"ts":2}\n{"ts":')
+        queue.append(self.path, {'ts': 3})
+        self.assertEqual(Path(self.path).read_bytes(), b'{"ts":1}\n{"ts":2}\n{"ts": 3}\n')
+        parked = list(self.root.glob('watch-queue.jsonl.corrupt-*'))
+        self.assertEqual([p.read_bytes() for p in parked], [b'{"ts":'])
+        seen = []
+        queue.drain(self.path, seen.extend)
+        self.assertEqual(seen, [{'ts': 1}, {'ts': 2}, {'ts': 3}])
+
+    def test_oversized_record_is_parked_not_dropped(self):
+        big = b'{"pad":"' + b'x' * (queue.MAX_LINE + 10) + b'"}\n'
+        Path(self.path).write_bytes(b'{"ts":1}\n' + big + b'{"ts":3}\n')
+        seen = []
+        queue.drain(self.path, seen.extend)
+        self.assertEqual(seen, [{'ts': 1}])
+        parked = list(self.root.glob('watch-queue.jsonl.pending.corrupt-*'))
+        # Everything from the oversized record onward is parked together; ts=3 is
+        # after a known-bad boundary so it is not trusted as a clean record.
+        self.assertEqual(len(parked), 1)
+        self.assertTrue(parked[0].read_bytes().startswith(b'{"pad":"'))
+        self.assertFalse(Path(self.path + '.pending').exists())
+
+    def test_torn_record_at_cursor_is_explicit_failure(self):
+        # Cursor itself points at a bad record: cannot know what was acked, must fail loud.
+        Path(self.path + '.pending').write_bytes(b'{"ts":1}\n{"ts":')
+        Path(self.path + '.pending.offset').write_text('8')
         with self.assertRaises(ValueError):
             queue.drain(self.path, self.fail)
-        self.assertEqual(Path(self.path + '.pending').read_bytes(), b'{"ts":1}\n{"ts":')
+        self.assertTrue(Path(self.path + '.pending').exists())
 
 
 if __name__ == '__main__':
