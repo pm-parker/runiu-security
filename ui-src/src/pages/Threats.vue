@@ -61,6 +61,9 @@ const STATUS = { '': '全部处置', open: '待处置', quarantined: '已隔离'
 const SOURCE = { scan: '扫描任务', monitor: '实时监控' }
 const OPEN = new Set(['not_quarantined', 'quarantine_failed'])
 const esc = (s) => String(s ?? '').replace(/[&<>]/g, '')
+/* 列表第二行：引擎分类 · 危险度。内置规则的「方法」已在第一行（检出名），这里不重复 */
+const SEV = { high: '高危', low: '低危', medium: '中危' }
+const methodLine = (t) => [detectionLabel(t).split(' · ')[0], SEV[t.severity] || '中危'].join(' · ')
 const isOpen = (t) => OPEN.has(t.status)
 onPoll(() => { if (!busy.value && !moving.value) load() })
 
@@ -111,6 +114,7 @@ const tone = (s) => {
   return 'danger'   // not_quarantined 待处置
 }
 function detail(t) {
+  const ev = evidence(t)
   modal({
     title: '威胁详情', eyebrow: '检出历史',
     body: `<dl class="adm-detail">
@@ -118,7 +122,7 @@ function detail(t) {
       <div><dt>原始路径</dt><dd class="mono">${esc(t.displayPath)}</dd></div>
       <div><dt>检出名</dt><dd>${esc(signatureLabel(t.signature))}</dd></div>
       <div><dt>检出方式</dt><dd>${esc(detectionLabel(t))}</dd></div>
-      ${evidence(t).map(line => `<div><dt>规则证据</dt><dd>${esc(line)}</dd></div>`).join('')}
+      ${ev.length ? `<div><dt>规则证据</dt><dd>${ev.map(esc).join('<br>')}</dd></div>` : ''}
       <div><dt>来源</dt><dd>${esc(SOURCE_LABEL[t.source] || t.source)}</dd></div>
       <div><dt>检出时间</dt><dd>${fmt(t.detectedAt)}</dd></div>
       <div><dt>文件大小</dt><dd>${fmtSize(t.sizeBytes)}</dd></div>
@@ -245,7 +249,7 @@ async function ignoreMany(ids, scope = '本页') {
         <tbody><tr v-for="t in rows" :key="t.id" :class="{ 'is-open': isOpen(t), 'is-dim': !isOpen(t) }">
           <td class="adm-chk"><input v-if="isOpen(t)" type="checkbox" :aria-label="`选择 ${t.fileName}`" :checked="selected.has(t.id)" @change="toggle(t.id)"></td>
           <td><div class="adm-file"><span class="adm-glyph"><Ic k="file" :n="16" /></span><div><strong>{{ t.fileName }}</strong><small class="adm-path" :title="t.displayPath">{{ t.displayPath || '（路径不可见）' }}</small></div></div></td>
-          <td><span class="adm-sign">{{ signatureLabel(t.signature) }}</span><small>{{ detectionLabel(t) }} · {{ t.severity === 'high' ? '高危' : t.severity === 'low' ? '低危' : '中危' }}</small></td>
+          <td><span class="adm-sign" :title="signatureLabel(t.signature)">{{ signatureLabel(t.signature) }}</span><small>{{ methodLine(t) }}</small></td>
           <td>{{ SOURCE[t.source] || t.source }}</td>
           <td class="mono">{{ fmt(t.detectedAt) }}</td>
           <td><Badge :tone="tone(t.status)">{{ DISPOSITION_LABEL[t.status] || t.status }}</Badge><small v-if="t.quarantineError" class="adm-err">{{ t.quarantineError.message }}</small></td>
