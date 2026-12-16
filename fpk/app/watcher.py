@@ -17,6 +17,8 @@ import struct
 import sys
 import time
 
+import watch_queue
+
 # 隔离区目录名与 quarantine.QUARANTINE_DIRNAME 保持一致；历史名 .runiu-quarantine 也跳，防残留目录自激
 QUARANTINE_DIRNAMES = {"儒牛安全中心-隔离区", "飞牛安全中心-隔离区", ".runiu-quarantine"}
 
@@ -195,14 +197,7 @@ def main():
         ino.close()
         return 5
     print(f"watcher: {total} watches on {len(roots)} roots", file=sys.stderr)
-    # 写队列用 append 模式，父进程按行消费
-    try:
-        q = open(queue_file, "a", encoding="utf-8", buffering=1)
-    except OSError as e:
-        print(f"watcher: cannot open queue {queue_file}: {e!r}", file=sys.stderr)
-        _write_exit(state_file, "无法写入事件队列：%s" % e, 5)
-        ino.close()
-        return 5
+    exit_code = 0
     exit_reason = ""
     try:
         while True:
@@ -229,7 +224,7 @@ def main():
                 if not base or os.path.basename(base) in QUARANTINE_DIRNAMES:
                     continue
                 ev = "create" if mask & (IN_CREATE | IN_MOVED_TO) else "modify"
-                q.write(json.dumps({"path": os.path.join(base, name), "event": ev, "ts": int(time.time())}, ensure_ascii=False) + "\n")
+                watch_queue.append(queue_file, {"path": os.path.join(base, name), "event": ev, "ts": int(time.time())})
             if not got:
                 # 父进程消失则退出（孤儿保护）
                 if os.getppid() == 1:
@@ -237,15 +232,15 @@ def main():
                     break
     except KeyboardInterrupt:
         exit_reason = "收到停止信号"
-    except OSError as e:
-        exit_reason = "inotify 读失败：%s" % e
+    except (OSError, ValueError) as e:
+        exit_code = 5
+        exit_reason = "监控读取或队列写入失败：%s" % e
         print("watcher: " + exit_reason, file=sys.stderr)
     finally:
-        q.close()
         ino.close()
         if exit_reason:
-            _write_exit(state_file, exit_reason, 0)
-    return 0
+            _write_exit(state_file, exit_reason, exit_code)
+    return exit_code
 
 
 if __name__ == "__main__":

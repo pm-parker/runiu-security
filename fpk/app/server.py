@@ -22,6 +22,7 @@ from socketserver import ThreadingMixIn, UnixStreamServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import watch_queue
 import engine  # noqa: E402
 import fnos_api  # noqa: E402
 import guard  # noqa: E402
@@ -680,29 +681,16 @@ def watcher_status():
 
 def drain_watch_queue():
     """消费 watcher 写入的事件行，对新文件做即时扫描（ClamAV + 启发式 + 黑名单 + YARA）。返回处理条数。"""
-    if not os.path.exists(WATCH_QUEUE):
-        return 0
+    return watch_queue.drain(WATCH_QUEUE, _scan_watch_batch)
+
+
+def _scan_watch_batch(events):
     s = settings()
     _NullCtl.opts = _watch_opts(s)
     if s.get("engine_yara", True):
         _engine.ensure_yara()   # 刷新 yara_unavailable（规则刚更新完时要重新变成就绪）
-    try:
-        with open(WATCH_QUEUE, "r", encoding="utf-8") as f:
-            lines = f.readlines()
-    except OSError:
-        return 0
-    if not lines:
-        return 0
-    try:
-        os.unlink(WATCH_QUEUE)
-    except OSError:
-        pass
     n = 0
-    for ln in lines[-2000:]:
-        try:
-            ev = json.loads(ln)
-        except ValueError:
-            continue
+    for ev in events:
         p = ev.get("path")
         if not p or not os.path.isfile(p):
             continue
@@ -719,21 +707,31 @@ def drain_watch_queue():
             _record_monitor_detection(hit)
     # 实时场景把攒下的 YARA 批次立刻冲掉（不等 512），否则要等下次事件
     if _engine._yara_pending:
-        hits, err = engine_yara.scan_batch([q for q, _ in _engine._yara_pending])
+        # 只取没有 ClamAV hit 的条目：带 hit 的三元组是 engine._flush_yara 合并引擎标签用的，
+        # 这里若再上报一次就是重复告警。YARA 侧任何异常都不能让本批已落盘的 ClamAV 检出重放。
+        batch = _engine._yara_pending
         _engine._yara_pending = []
-        if not err:
-            for path, rules in hits.items():
-                rules.sort(key=lambda r: ({"high": 0, "medium": 1, "low": 2}[r["sev"]], r["rule"]))
-                top = rules[0]
-                try:
-                    st = os.stat(path)
-                except OSError:
-                    continue
-                hit = _engine._finding(path, st, "", "yara:" + top["rule"], "YARA-X 检出：" + top["rule"] + (" — " + top["desc"][:120] if top["desc"] else ""), top["sev"])
-                hit["engine"], hit["source"] = "yara", "realtime"
-                _findings.insert(0, hit)
-                _append_history({"kind": "finding", "mode": "realtime", **hit})
-                _record_monitor_detection(hit)
+        paths = [q[0] for q in batch if len(q) < 3]
+        hits = {}
+        if paths:
+            try:
+                hits, err = engine_yara.scan_batch(paths)
+                if err:
+                    hits = {}
+            except Exception:  # noqa: BLE001 - YARA 失败不阻塞实时流
+                traceback.print_exc()
+        for path, rules in hits.items():
+            rules.sort(key=lambda r: ({"high": 0, "medium": 1, "low": 2}[r["sev"]], r["rule"]))
+            top = rules[0]
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            hit = _engine._finding(path, st, "", "yara:" + top["rule"], "YARA-X 检出：" + top["rule"] + (" — " + top["desc"][:120] if top["desc"] else ""), top["sev"])
+            hit["engine"], hit["source"] = "yara", "realtime"
+            _findings.insert(0, hit)
+            _append_history({"kind": "finding", "mode": "realtime", **hit})
+            _record_monitor_detection(hit)
     return n
 
 
