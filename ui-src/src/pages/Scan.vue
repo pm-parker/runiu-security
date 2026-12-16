@@ -1,7 +1,7 @@
 <script setup>
 /* 2 · 扫描中心：三种方式入口 + 当前任务（实时进度）+ 扫描历史 */
 import { watch, ref, computed, onMounted, onBeforeUnmount } from 'vue'
-import { store, hasEngine, icon, fmt, num, MODE_LABEL, SCAN_STATE_LABEL, scanTerminal, refreshActive, onPoll, startedScan, scanCommandText, scanControl, toast } from '../core.js'
+import { store, hasEngine, icon, fmt, num, MODE_LABEL, SCAN_STATE_LABEL, scanTerminal, refreshActive, onPoll, startedScan, scanCommandText, scanControl, scanControlHint, toast } from '../core.js'
 import { get, post } from '../api.js'
 import { coverageNotice, coverageShort, progressOf } from '../scanOutcome.js'
 import { useList } from '../useList.js'
@@ -93,8 +93,8 @@ watch(() => picker.open, (v) => {
     <section id="current-task" ref="taskPanel" tabindex="-1" aria-label="当前任务" style="scroll-margin-top: 6rem" class="panel ops-panel">
       <div class="panel-head"><div><h2>当前任务</h2><p role="status" v-if="active">{{ busy || SCAN_STATE_LABEL[active.state] || '进行中' }}</p><p v-else>扫描队列空闲</p></div>
         <div v-if="active" class="panel-trailing">
-          <button type="button" class="btn" :disabled="!!busy" @click="scanControl(active, active.state === 'paused' ? 'resume' : 'pause')"><Ic :k="active.state === 'paused' ? 'play' : 'pause'" :n="16" />{{ active.state === 'paused' ? '继续' : '暂停' }}</button>
-          <button type="button" class="btn danger" :disabled="!!busy" @click="scanControl(active, 'stop')"><Ic k="square" :n="16" />停止</button>
+          <button type="button" class="btn" :title="scanControlHint(active, active.state === 'paused' ? 'resume' : 'pause')" :disabled="!!busy" @click="scanControl(active, active.state === 'paused' ? 'resume' : 'pause')"><Ic :k="active.state === 'paused' ? 'play' : 'pause'" :n="16" />{{ active.state === 'paused' ? '继续' : '暂停' }}</button>
+          <button type="button" class="btn danger" :title="scanControlHint(active, 'stop')" :disabled="!!busy" @click="scanControl(active, 'stop')"><Ic k="square" :n="16" />停止</button>
         </div>
       </div>
       <div v-if="active" class="ops-live">

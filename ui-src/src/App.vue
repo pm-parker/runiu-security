@@ -2,7 +2,7 @@
 /* 儒牛安全 · 银雾版窗口外壳：烟灰顶栏（三项主导航）+ 二级栏 + 跨页任务条 + 页脚 + 对话框 + toast */
 import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { useRoute, goto } from './router.js'
-import { store, scanTerminal, showTaskSlot, MODE_LABEL, refreshActive, bootstrap, stopPoll, scanControl, scanCommandText, modal, useToasts, dlg, closeModal, _dlgConfirm, icon, esc, fmt, fmtNext } from './core.js'
+import { store, scanTerminal, showTaskSlot, MODE_LABEL, refreshActive, bootstrap, stopPoll, scanControl, scanCommandText, scanControlHint, modal, useToasts, dlg, closeModal, _dlgConfirm, icon, esc, fmt, fmtNext } from './core.js'
 import { get, EMBEDDED } from './api.js'
 
 /* 嵌入模式：飞牛应用窗口内（网关前缀），去假桌面舞台；独立打开保留原型预览 */
@@ -138,15 +138,15 @@ onBeforeUnmount(() => { activityGeneration++; stopPoll(); if (visibleHandler) do
         <div class="task-caption"><span>{{ MODE_LABEL[active.mode] }} · <span role="status">{{ ctlBusy || (active.state === 'paused' ? '已暂停' : '进行中') }}</span></span></div>
         <div class="task-meter"><div class="mini-track" aria-hidden="true"><i v-if="activePct !== null" :style="{ width: activePct + '%' }"></i></div><b>{{ activePct === null ? '—' : activePct + '%' }}</b></div>
         <div class="task-commands">
-          <button type="button" :aria-label="active.state === 'paused' ? '继续扫描' : '暂停扫描'" :disabled="!!ctlBusy" @click="scanControl(active, active.state === 'paused' ? 'resume' : 'pause')">
+          <button type="button" :aria-label="active.state === 'paused' ? '继续扫描' : '暂停扫描'" :title="scanControlHint(active, active.state === 'paused' ? 'resume' : 'pause')" :disabled="!!ctlBusy" @click="scanControl(active, active.state === 'paused' ? 'resume' : 'pause')">
             <svg v-if="active.state === 'paused'" class="icon" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><path d="m7 4 13 8-13 8z"/></svg>
             <svg v-else class="icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M8 5v14m8-14v14"/></svg>
             <span>{{ active.state === 'paused' ? '继续' : '暂停' }}</span>
           </button>
-          <button type="button" aria-label="停止扫描" :disabled="!!ctlBusy" @click="scanControl(active, 'stop')">
+          <button type="button" aria-label="停止扫描" :title="scanControlHint(active, 'stop')" :disabled="!!ctlBusy" @click="scanControl(active, 'stop')">
             <svg class="icon" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="1.5"/></svg><span>停止</span>
           </button>
-          <button type="button" aria-label="查看扫描详情" @click="showDetails">
+          <button type="button" aria-label="查看扫描详情" :title="scanControlHint(active, 'details')" @click="showDetails">
             <svg class="icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6"/></svg><span>详情</span>
           </button>
         </div>
