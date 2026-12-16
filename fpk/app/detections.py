@@ -382,6 +382,15 @@ class DetectionStore:
         nxt = chunk[-1]["id"] if len(out) > limit else None
         return chunk, nxt, total, filtered
 
+    def ids(self, limit=5000, **filters):
+        """与 query() 完全相同的筛选，但只返回待处置项 id（不分页）。
+        用于「处理全部筛选结果」：服务端枚举 → 客户端在确认框展示数量 → 用户确认后才 POST /detections/actions。
+        UX-01 不变：actions 仍只接受客户端显式提交的 ids。超过 limit 抛 TOO_MANY（调用方应提示缩小范围）。"""
+        chunk, nxt, _, filtered = self.query(status=OPEN_STATUSES, limit=limit, **filters)
+        if nxt or filtered > limit:
+            raise TaskError("TOO_MANY", f"筛选结果 {filtered} 项超过单次上限 {limit}，请缩小筛选范围", http=413)
+        return [d["id"] for d in chunk]
+
 
 def serialize(det, visible=None):
     """检出 → 契约 Detection。displayPath 按读取者授权裁剪；path/_fp/_qpath 等内部字段不外泄。"""

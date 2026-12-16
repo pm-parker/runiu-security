@@ -75,6 +75,35 @@ function toggleAll() {
 }
 function clearFilters() { f.value = { q: '', status: scanId.value ? '' : 'open', source: '' } }
 
+/* ---------- 范围说明 + 「处理全部筛选结果」 ---------- */
+/* UX-01 延伸：确认框必须说清楚「这次处理哪些、不处理哪些」。三种范围：
+   - 本页：当前页可见的待处置项（游标分页一页 200）
+   - 所选：用户勾选的项
+   - 全部筛选结果：跨页的当前筛选条件下全部待处置项（服务端枚举 ids → 确认 → 提交） */
+function scopeNote(n, scope) {
+  if (scope === '全部筛选结果') return `<p class="muted">范围：当前筛选条件下<b>全部</b> ${num(n)} 项待处置（含未翻到的页）。不属于此筛选条件的记录不受影响。</p>`
+  if (scope === '所选') return `<p class="muted">范围：你勾选的 ${num(n)} 项。</p>`
+  return openCount.value > n ? `<p class="muted">仅处理当前列表中可见的 ${num(n)} 项；其余 ${num(openCount.value - n)} 项待处置不在本次范围。</p>` : ''
+}
+
+const resolving = ref('')   // 正在向服务端枚举 ids 的动作：'quarantine' | 'ignore'
+/* 「全部筛选结果」入口仅在 status=open 且筛选后总数 > 本页待处置数时显示：
+   filtered 已是筛选后总数；status 非 open 时 filtered 含非待处置项，不显示入口 */
+async function disposeAllFiltered(action) {
+  if (resolving.value) return
+  resolving.value = action
+  const r = await get('/detections/ids?' + filters.value)
+  resolving.value = ''
+  if (!r.ok) {
+    if (r.error.code === 'TOO_MANY') { toast(`筛选结果 ${num(r.error.fields.filtered)} 项超过单次上限，请先缩小筛选范围（如按来源或关键词）再处理`, 'warn'); return }
+    toast(`无法确定处理范围：${r.error.message}`, 'danger'); return
+  }
+  const ids = r.data.ids
+  if (!ids.length) { toast('当前筛选条件下没有待处置项', 'info'); await load(); return }
+  if (action === 'ignore') await ignoreMany(ids, '全部筛选结果')
+  else await quarantineMany(ids, '全部筛选结果')
+}
+
 const tone = (s) => {
   if (s === 'quarantined') return 'warn'
   if (s === 'quarantine_failed') return 'danger'
@@ -128,11 +157,11 @@ async function quarantineOne(t) {
   await load(); refreshActive()
 }
 
-async function quarantineMany(ids) {
+async function quarantineMany(ids, scope = '本页') {
   ids = [...new Set(ids)]
   const ok = await confirm({
     title: `隔离 ${num(ids.length)} 个文件`, eyebrow: '批量隔离', danger: true, confirmLabel: `隔离这 ${num(ids.length)} 个`,
-    body: `<p>文件将改名并移入隔离区（原目录不再保留副本），可在隔离区恢复。</p><ul class="adm-list">${ids.slice(0, 5).map((i) => { const t = all.items.find((x) => x.id === i); return t ? `<li>${esc(t.fileName)}</li>` : '' }).join('')}${ids.length > 5 ? `<li class="muted">…以及另外 ${ids.length - 5} 个</li>` : ''}</ul>${openCount.value > ids.length ? `<p class="muted">仅处理当前列表中可见的 ${num(ids.length)} 项；其余 ${num(openCount.value - ids.length)} 项待处置不在本次范围。</p>` : ''}`,
+    body: `<p>文件将改名并移入隔离区（原目录不再保留副本），可在隔离区恢复。</p><ul class="adm-list">${ids.slice(0, 5).map((i) => { const t = all.items.find((x) => x.id === i); return t ? `<li>${esc(t.fileName)}</li>` : '' }).join('')}${ids.length > 5 ? `<li class="muted">…以及另外 ${ids.length - 5} 个</li>` : ''}</ul>${scopeNote(ids.length, scope)}`,
     onConfirm: async () => {
       if (!stillActionable(ids)) return false
       const r = await post('/detections/actions', { action: 'quarantine', ids })
@@ -155,11 +184,11 @@ async function ignoreOne(t) {
   await load(); refreshActive()
 }
 
-async function ignoreMany(ids) {
+async function ignoreMany(ids, scope = '本页') {
   ids = [...new Set(ids)]
   await confirm({
     title: `忽略 ${num(ids.length)} 项威胁`, eyebrow: '批量忽略', confirmLabel: `忽略这 ${num(ids.length)} 项`,
-    body: `<p>忽略后不再计入待处置，文件保持原位。记录会保留，之后仍可改为隔离。</p>${openCount.value > ids.length ? `<p class="muted">仅处理当前列表中可见的 ${num(ids.length)} 项；其余 ${num(openCount.value - ids.length)} 项待处置不在本次范围。</p>` : ''}`,
+    body: `<p>忽略后不再计入待处置，文件保持原位。记录会保留，之后仍可改为隔离。</p>${scopeNote(ids.length, scope)}`,
     onConfirm: async () => {
       if (!stillActionable(ids)) return false
       const r = await post('/detections/actions', { action: 'ignore', ids })
@@ -180,6 +209,12 @@ async function ignoreMany(ids) {
         <span class="adm-bulk-n">本页 {{ num(openCount) }} 项待处置</span>
         <button type="button" class="btn danger" :disabled="!!busy || !visibleOpen.length" @click="quarantineMany(visibleOpen.map((t) => t.id))"><Ic k="vault" :n="14" />隔离本页待处置项</button>
         <button type="button" class="btn quiet" :disabled="!!busy || !visibleOpen.length" @click="ignoreMany(visibleOpen.map((t) => t.id))">忽略本页待处置项</button>
+        <template v-if="f.status === 'open' && all.filtered > openCount">
+          <span class="adm-bulk-sep"></span>
+          <span class="adm-bulk-n muted">筛选共 {{ num(all.filtered) }} 项待处置</span>
+          <button type="button" class="btn danger" :disabled="!!busy || !!resolving" @click="disposeAllFiltered('quarantine')"><Ic k="vault" :n="14" />{{ resolving === 'quarantine' ? '正在统计…' : '隔离全部筛选结果' }}</button>
+          <button type="button" class="btn quiet" :disabled="!!busy || !!resolving" @click="disposeAllFiltered('ignore')">{{ resolving === 'ignore' ? '正在统计…' : '忽略全部筛选结果' }}</button>
+        </template>
       </div>
     </div>
 
@@ -233,8 +268,10 @@ async function ignoreMany(ids) {
 </template>
 
 <style scoped>
-.adm-bulk { display: flex; align-items: center; gap: 8px; }
+.adm-bulk { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .adm-bulk-n { font-size: 13px; color: var(--warn, #b45309); font-weight: 600; margin-right: 4px; }
+.adm-bulk-n.muted { color: var(--sub); font-weight: 400; }
+.adm-bulk-sep { width: 1px; height: 18px; background: var(--line); margin: 0 4px; }
 /* U3 窄屏勾选不推走操作：selbar 始终占位，未选中时 visibility 隐藏（不像 v-if 那样插入/移除导致 panel-head 跳动） */
 .adm-selbar { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2, rgba(127,127,127,.06)); flex: none; }
 .adm-selbar.is-empty { visibility: hidden; pointer-events: none; }
