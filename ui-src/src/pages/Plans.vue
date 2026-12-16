@@ -1,22 +1,16 @@
 <script setup>
 /* 3 · 定时计划：列表 + 新建/编辑弹窗（草稿、校验失败留在表单）+ 启停/立即运行/删除 */
 import { watch, ref, reactive, computed, onMounted } from 'vue'
-import { store, hasEngine, icon, fmt, fmtNext, MODE_LABEL, DOW, toast, confirm, onPoll, esc } from '../core.js'
+import { store, hasEngine, icon, fmt, fmtNext, MODE_LABEL, DOW, toast, confirm, onPoll, esc, useList } from '../core.js'
 import { get, post, patch, del } from '../api.js'
 import Ic from '../components/Ic.vue'
 import Badge from '../components/Badge.vue'
 import Empty from '../components/Empty.vue'
 import Switch from '../components/Switch.vue'
 
-const list = ref({ items: [], loading: true, err: '' })
+const list = useList(() => get('/schedules'))   // U1：刷新失败保留列表、首载失败可重试、旧回包不覆盖新结果
+const load = list.load
 const tz = computed(() => store.overview?.timezone || 'Asia/Shanghai')
-async function load() {
-  const r = await get('/schedules')
-  list.value.loading = false
-  if (!r.ok) { list.value.err = r.error.message; return }
-  list.value.items = r.data.items || []
-  list.value.err = ''
-}
 onMounted(load)
 onPoll(() => { if (!store.active) load() })
 
@@ -114,7 +108,8 @@ watch(() => picker.open, (v) => {
     <section class="panel ops-panel">
       <div class="panel-head"><div><h2>扫描计划</h2><p>共 {{ list.items.length }} 项 · 设备时区 {{ tz }}</p></div></div>
       <Empty v-if="list.loading" title="加载中" />
-      <div v-else-if="list.err" class="ops-note"><Ic k="alert" :n="16" /><span>{{ list.err }}</span></div>
+      <div v-if="list.refreshFailed" class="ops-note adm-warn"><Ic k="alert" :n="16" /><span>刷新失败：{{ list.refreshFailed }}。已保留上次数据。</span><button type="button" class="btn quiet" @click="load">重试</button></div>
+      <Empty v-else-if="list.err" title="加载失败" :body="list.err" retry-label="重试" @retry="load" />
       <Empty v-else-if="!list.items.length" title="暂无定时计划" body="新增一个计划，设置扫描周期和范围。" />
       <div v-else class="table-wrap"><table class="ops-table"><thead><tr><th>计划 / 范围</th><th>执行周期</th><th>下次运行</th><th>状态</th><th>操作</th></tr></thead>
         <tbody><tr v-for="p in list.items" :key="p.id">

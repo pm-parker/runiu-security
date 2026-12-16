@@ -183,6 +183,8 @@ export async function refreshActive() {
 
 onPoll(() => { if (store.overview?.activeScanId) refreshActive() })
 
+export { useList } from './useList.js'
+
 /* ---------- 文案常量（与后端枚举一一对应） ---------- */
 export const MODE_LABEL = { quick: '快速扫描', custom: '指定目录扫描', full: '全盘扫描' }
 export const DOW = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
