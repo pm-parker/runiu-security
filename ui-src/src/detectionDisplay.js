@@ -16,13 +16,17 @@ function method(rule) {
 const ruleId = (rule) => heuristicRules.has(rule) ? rule : String(rule || '').startsWith('heuristic:') ? String(rule).slice('heuristic:'.length) : ''
 /** 规则证据的一行第三段：启发式/黑名单 → 规则中文名（ID）；其它（ClamAV/YARA）→ 威胁名（signature） */
 function ruleDetail(h) {
-  const id = ruleId(h.rule)
+  const id = ruleId(h.rule) || ruleId(h.signature)
   if (id) return ruleNames[id] ? `${ruleNames[id]}（${id}）` : id
-  if (h.rule === 'hash_blocklist') return '哈希黑名单'
+  if (h.rule === 'hash_blocklist' || h.signature === 'hash_blocklist') return '哈希黑名单'
+  // 裸 engine 名（heuri/clamav/yaraX）不是证据，不展示；证据行退回「内置规则 · 启发式规则」
+  if (['heuri', 'clamav', 'yaraX'].includes(h.signature)) return ''
   return h.signature || h.rule || ''
 }
 export function signatureLabel(value) {
-  if (value === 'heuri') return '内置规则'
+  // 裸 engine 名不作为检出名：heuri 退回方法名，clamav/yaraX 无方法名 → '—'
+  if (value === 'heuri') return methodNames.heuristic
+  if (['clamav', 'yaraX'].includes(value)) return '—'
   const label = method(value)
   if (!label) return value || '—'
   // 「启发式规则 · 双扩展名伪装（r_double_ext）」：方法 + 规则中文名 + 裸 ID
@@ -40,9 +44,10 @@ export function detectionLabel(t) {
 }
 /** 规则证据：每条 hit 一行 = 「引擎 · 方法 · 规则中文名（ID）」，同一行内去重；多 hit 完全相同也只留一行 */
 export function evidence(t) {
-  const lines = (Array.isArray(t.hits) ? t.hits : []).filter(Boolean).map(h =>
-    uniq([detectionLabel(h).split(' · ')[0], method(h.rule) || method(h.signature), ruleDetail(h)]).join(' · '))
-  return uniq(lines)
+  const hits = Array.isArray(t.hits) ? t.hits : []
+  const lines = (hits.length ? hits : [t]).filter(Boolean).map(h =>
+    [detectionLabel(h).split(' · ')[0], method(h.rule) || method(h.signature) || (h.engine === 'heuri' ? methodNames.heuristic : ''), ruleDetail(h)].filter(Boolean).join(' · '))
+  return uniq(lines.filter(Boolean))
 }
 export function matchesDetection(t, query) {
   return [t.fileName, t.displayPath, t.signature, signatureLabel(t.signature), detectionLabel(t), ...evidence(t),

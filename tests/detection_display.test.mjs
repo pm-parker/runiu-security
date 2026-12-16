@@ -35,8 +35,19 @@ test('检出名（列表列）带中文名和裸 ID；哈希黑名单不重复',
   assert.equal(signatureLabel('r_double_ext'), '启发式规则 · 双扩展名伪装（r_double_ext）')
   assert.equal(signatureLabel('hash_blocklist'), '哈希黑名单')
   assert.equal(signatureLabel('Eicar-Test-Signature'), 'Eicar-Test-Signature')
-  assert.equal(signatureLabel('heuri'), '内置规则')
+  assert.equal(signatureLabel('heuri'), '启发式规则')   // 裸 engine 名不作为检出名，退回方法名（CI fixture 回归）
+  assert.equal(signatureLabel('clamav'), '—')
   assert.equal(signatureLabel(''), '—')
+})
+
+test('CI fixture 回归：{engine:heuri,signature:heuri,rule:heuri} 这种无规则 ID 的 hit，证据/检出名都不出裸 heuri', () => {
+  const fixture = { engine: 'heuri', signature: 'heuri', rule: 'heuri' }
+  assert.doesNotMatch(evidence(fixture).join('|'), /\bheuri\b/i)
+  assert.equal(evidence(fixture).join('|'), '内置规则 · 启发式规则')   // 退回方法名，不是空（vm context 数组原型不同，用 join 比较）
+  assert.doesNotMatch(detectionLabel(fixture) + signatureLabel(fixture.signature), /\bheuri\b/i)
+  // 正常 ClamAV fixture 也不出裸 clamav
+  const av = { engine: 'clamav', signature: 'Eicar-Test-Signature', rule: 'Eicar-Test-Signature' }
+  assert.equal(evidence(av)[0], 'ClamAV · Eicar-Test-Signature')
 })
 
 test('搜索命中中文名也能找到（matchesDetection 含 ruleNames）', () => {
