@@ -871,9 +871,11 @@ def get_settings(srv, uid):
         "yaraX": bool(s.get("engine_yara", True)),
         "maxFileMiB": _to_mib(s.get("max_file_size")),
         "clamavIdleMinutes": max(0, _as_int(s.get("av_idle_stop_min"), 30)),
-        # 方案 P0：第三方签名库勾选 + PUA 开关
+        # 方案 P0：第三方签名库勾选 + PUA 开关；catalog/installed 只读旁路，供设置页渲染（不进 PUT）
         "thirdPartySigs": list(srv.clamd.thirdparty_selected()),
         "detectPUA": bool(s.get("av_pua", True)),
+        "thirdPartyCatalog": srv.clamd.thirdparty_catalog(),
+        "thirdPartyInstalled": srv.clamd.thirdparty_status(),
     }
 
 

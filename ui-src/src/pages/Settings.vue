@@ -1,18 +1,20 @@
 <script setup>
 /* 7 · 设置：草稿模式（输入只改草稿 → 保存才生效；与其它页「即改即生效」不同，此页按规格用保存按钮）
    4.1：《多引擎整合方案》P0 — 第三方签名库（SaneSecurity）逐库开关 + 预估内存 + PUA 开关 */
-import { ref, reactive, computed, watch, onMounted } from 'vue'
-import { toast, confirm, store } from '../core.js'
+import { ref, reactive, computed, onMounted } from 'vue'
+import { toast, confirm } from '../core.js'
 import { get, put } from '../api.js'
 import Ic from '../components/Ic.vue'
 
 const saved = ref({ clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 15, thirdPartySigs: [], detectPUA: true })
 const draft = reactive({ clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 15, thirdPartySigs: [], detectPUA: true })
 const loading = ref(true), err = ref(''), saving = ref(false)
-const catalog = ref([])          // [{id,label,file,category,size_kb,sigs,mem_mb,default}] 来自 /api/status av.thirdparty.catalog
+const catalog = ref([])          // [{id,label,file,category,size_kb,sigs,mem_mb,default}] 来自 GET /settings thirdPartyCatalog（只读旁路）
 const installed = ref([])        // [{id,installed,sigs,updated}] 已落盘状态
 const loadDraft = () => Object.assign(draft, saved.value, { thirdPartySigs: [...saved.value.thirdPartySigs] })
 function accept(data, before) {
+  if (Array.isArray(data?.thirdPartyCatalog)) catalog.value = data.thirdPartyCatalog
+  if (Array.isArray(data?.thirdPartyInstalled)) installed.value = data.thirdPartyInstalled
   for (const key of Object.keys(saved.value)) {
     const v = key === 'thirdPartySigs' ? [...(data[key] || [])] : data[key]
     saved.value[key] = v
@@ -29,11 +31,7 @@ async function load() {
   accept(r.data, before)
   err.value = ''
 }
-/* 第三方库目录：/api/status 的 av.thirdparty（已有轮询，直接读 store）；store 未就绪时退回默认不显示 */
-const tp = computed(() => store.status?.av?.thirdparty || null)
 const memTotal = computed(() => catalog.value.filter(c => draft.thirdPartySigs.includes(c.id)).reduce((s, c) => s + (c.mem_mb || 0), 0))
-/* 目录与已安装状态都来自 /api/status av.thirdparty（轮询已覆盖，不另发请求） */
-watch(tp, (v) => { if (v?.catalog) catalog.value = v.catalog; if (v?.installed) installed.value = v.installed }, { immediate: true })
 const installedStatus = (id) => installed.value.find(i => i.id === id)
 onMounted(() => { load() })
 const bothOff = computed(() => !draft.clamav && !draft.yaraX)
@@ -87,7 +85,7 @@ function toggleSig(id) {
           <div><h2>ClamAV 第三方签名库</h2><p>免费、免账号（SaneSecurity）。只访问 ftp.swin.edu.au，更新随病毒库一起进行；第三方库命中记为「可疑」，不单独定恶意。</p></div>
           <span v-if="memTotal" class="adm-tag">预估内存 +{{ memTotal }} MB</span>
         </div>
-        <div v-if="tp?.catalog?.length" class="adm-sigs">
+        <div v-if="catalog.length" class="adm-sigs">
           <label v-for="c in tp.catalog" :key="c.id" class="adm-line adm-sig" :class="{ off: !draft.clamav }">
             <input type="checkbox" :checked="draft.thirdPartySigs.includes(c.id)" :disabled="loading || saving" @change="toggleSig(c.id)">
             <span><strong>{{ c.label }}</strong>
