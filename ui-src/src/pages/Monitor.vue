@@ -43,7 +43,13 @@ function remove(w) {
   confirm({
     title: '移除防护目录？', confirmLabel: '确认移除', danger: true,
     body: `将移除 <strong class="mono">${esc(w.displayPath || '')}</strong>，已有记录不受影响。`,
-    onConfirm: async () => { const r = await del('/watches/' + encodeURIComponent(w.id)); if (!r.ok) toast(r.error.message); toast('防护目录已移除'); await load() },
+    onConfirm: async () => {
+      // U2：按回执——失败留框显示原因，成功才关框（_dlgConfirm 按 return 值决定）
+      const r = await del('/watches/' + encodeURIComponent(w.id))
+      if (!r.ok) { toast(r.error.message, 'danger'); return false }  // 留框
+      toast('防护目录已移除', 'success')
+      await load()
+    },
   })
 }
 const picker = reactive({ open: false, items: [], value: '', loading: false, err: '' })

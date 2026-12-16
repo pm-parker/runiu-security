@@ -76,7 +76,13 @@ function remove(p) {
   confirm({
     title: '移除扫描计划？', confirmLabel: '确认移除', danger: true,
     body: `将移除 <strong>${esc(p.name)}</strong>，已有记录不受影响。`,
-    onConfirm: async () => { const r = await del('/schedules/' + encodeURIComponent(p.id)); if (!r.ok) toast(r.error.message); toast('扫描计划已移除'); await load() },
+    onConfirm: async () => {
+      // U2：按回执——失败留框显示原因，成功才关框
+      const r = await del('/schedules/' + encodeURIComponent(p.id))
+      if (!r.ok) { toast(r.error.message, 'danger'); return false }
+      toast('扫描计划已移除', 'success')
+      await load()
+    },
   })
 }
 const scope = (p) => p.mode === 'custom' ? (p.displayPath || '指定目录') : (p.mode === 'full' ? '授权数据卷' : '授权目录 · 可执行文件')

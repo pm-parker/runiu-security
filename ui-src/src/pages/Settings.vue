@@ -27,7 +27,7 @@ async function doSave(confirmDisableAll) {
   saving.value = true
   try {
     const r = await put('/settings', { clamav: draft.clamav, yaraX: draft.yaraX, maxFileMiB: Number(draft.maxFileMiB), clamavIdleMinutes: Number(draft.clamavIdleMinutes), confirmDisableAll })
-    if (!r.ok) { toast(r.error.message); return }
+    if (!r.ok) { toast(r.error.message, 'danger'); return false }  // U2：确认框内失败留框
     toast('设置已保存')
     await load()
   } finally { saving.value = false }

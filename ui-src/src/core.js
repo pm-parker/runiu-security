@@ -46,42 +46,12 @@ export function toast(text, tone = 'info') {
 }
 export const useToasts = () => toasts
 
-/* ---------- 对话框（原生 <dialog>，危险确认默认聚焦「取消」） ---------- */
-export const dlg = reactive({
-  open: false, title: '', eyebrow: '', body: '', footer: '', danger: false,
-  confirmLabel: '确认', cancelLabel: '取消', busy: false,
-  _onConfirm: null, _focusBack: null,
-})
-export function closeModal() {
-  dlg.open = false
-  dlg._onConfirm = null
-  dlg.busy = false
-  const b = dlg._focusBack
-  dlg._focusBack = null
-  if (b && b.isConnected) b.focus({ preventScroll: true })
-}
-function openModal(o) {
-  if (!dlg.open) dlg._focusBack = document.activeElement
-  Object.assign(dlg, {
-    open: true, title: o.title || '', eyebrow: o.eyebrow || '操作确认', body: o.body || '',
-    footer: o.footer || '', danger: !!o.danger, confirmLabel: o.confirmLabel || '确认',
-    cancelLabel: o.cancelLabel || '取消', busy: false, _onConfirm: o.onConfirm || null,
-  })
-}
-/** 确认框：danger 时默认聚焦「取消」 */
-export function confirm({ title, body, confirmLabel, cancelLabel, onConfirm, danger = false, eyebrow }) {
-  openModal({ title, body, confirmLabel, cancelLabel, onConfirm, danger, eyebrow: eyebrow || '操作确认' })
-}
-/** 通用模态：body 是 HTML 字符串（调用方用 esc 转义用户数据）；footer 留空只有关闭 */
-export function modal({ title, body, footer = '', eyebrow = '操作确认' }) {
-  openModal({ title, body, footer, eyebrow, onConfirm: null })
-}
-export async function _dlgConfirm() {
-  const cb = dlg._onConfirm
-  if (!cb) return closeModal()
-  dlg.busy = true
-  try { await cb() } finally { dlg.busy = false }
-}
+/* ---------- 对话框（原生 <dialog>）：状态机在 dialog.js，这里只接 DOM 焦点钩子并重导出 ---------- */
+import { dlg as _dlg, focusHooks, closeModal as _closeModal, confirm as _confirm, modal as _modal, _dlgConfirm as _dlgConfirmRaw } from './dialog.js'
+focusHooks.get = () => document.activeElement
+focusHooks.restore = (el) => { if (el && el.isConnected) el.focus({ preventScroll: true }) }
+export const dlg = _dlg
+export const closeModal = _closeModal, confirm = _confirm, modal = _modal, _dlgConfirm = _dlgConfirmRaw
 
 /* ---------- 共享轮询存储（FRONTEND.md：有非终态任务才 2s 轮询，任务条与详情订阅同一结果） ---------- */
 export const store = reactive({

@@ -1,0 +1,57 @@
+/** 对话框状态机（纯逻辑，node 可直接 import 测试）。
+ *  DOM 副作用（document.activeElement / focus）通过 focusBack 钩子注入，默认空操作。
+ *  U2 契约：_dlgConfirm 按 onConfirm 的返回值决定关框——返回 false 留框+error，抛出留框+error，其他关框。 */
+import { reactive } from 'vue'
+
+export const dlg = reactive({
+  open: false, title: '', eyebrow: '', body: '', footer: '', danger: false,
+  confirmLabel: '确认', cancelLabel: '取消', busy: false, error: '',
+  _onConfirm: null, _focusBack: null,
+})
+
+/** 注入：取当前焦点元素 / 恢复焦点。App 在启动时接上真实 DOM；测试留空。 */
+export const focusHooks = { get: () => null, restore: () => {} }
+
+export function closeModal() {
+  dlg.open = false
+  dlg._onConfirm = null
+  dlg.busy = false
+  dlg.error = ''
+  const b = dlg._focusBack
+  dlg._focusBack = null
+  if (b) focusHooks.restore(b)
+}
+
+function openModal(o) {
+  if (!dlg.open) dlg._focusBack = focusHooks.get()
+  Object.assign(dlg, {
+    open: true, title: o.title || '', eyebrow: o.eyebrow || '操作确认', body: o.body || '',
+    footer: o.footer || '', danger: !!o.danger, confirmLabel: o.confirmLabel || '确认',
+    cancelLabel: o.cancelLabel || '取消', busy: false, error: '', _onConfirm: o.onConfirm || null,
+  })
+}
+
+/** 确认框：danger 时默认聚焦「取消」 */
+export function confirm({ title, body, confirmLabel, cancelLabel, onConfirm, danger = false, eyebrow }) {
+  openModal({ title, body, confirmLabel, cancelLabel, onConfirm, danger, eyebrow: eyebrow || '操作确认' })
+}
+
+/** 通用模态：body 是 HTML 字符串（调用方用 esc 转义用户数据）；footer 留空只有关闭 */
+export function modal({ title, body, footer = '', eyebrow = '操作确认' }) {
+  openModal({ title, body, footer, eyebrow, onConfirm: null })
+}
+
+export async function _dlgConfirm() {
+  const cb = dlg._onConfirm
+  if (!cb) return closeModal()
+  dlg.busy = true
+  try {
+    // U2：按回执关框——onConfirm 返回 false（或抛出）则留框让用户看到错误/重试；返回其他值（含 undefined）则关框。
+    // 这样每个调用点只需在失败分支 return false，不必自己记 closeModal。
+    const r = await cb()
+    if (r === false) { dlg.error = dlg.error || '操作失败，请重试'; return }
+    closeModal()
+  } catch (e) {
+    dlg.error = String(e?.message || e || '操作失败')
+  } finally { dlg.busy = false }
+}
