@@ -20,6 +20,8 @@ jobs:
           python-version: "3.11"
       - name: 语法编译（全部后端模块）
         run: python3 -m py_compile fpk/app/*.py scripts/*.py
+      - name: 监控队列交接回归
+        run: python3 -B -m unittest discover -s tests -p test_watch_queue.py -v
       - name: manifest / VERSION 一致性
         run: |
           VER_FILE="$(cat fpk/app/VERSION | tr -d '[:space:]')"

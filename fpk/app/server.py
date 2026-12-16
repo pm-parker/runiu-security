@@ -22,6 +22,7 @@ from socketserver import ThreadingMixIn, UnixStreamServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import watch_queue
 import engine  # noqa: E402
 import fnos_api  # noqa: E402
 import guard  # noqa: E402
@@ -680,29 +681,16 @@ def watcher_status():
 
 def drain_watch_queue():
     """消费 watcher 写入的事件行，对新文件做即时扫描（ClamAV + 启发式 + 黑名单 + YARA）。返回处理条数。"""
-    if not os.path.exists(WATCH_QUEUE):
-        return 0
+    return watch_queue.drain(WATCH_QUEUE, _scan_watch_batch)
+
+
+def _scan_watch_batch(events):
     s = settings()
     _NullCtl.opts = _watch_opts(s)
     if s.get("engine_yara", True):
         _engine.ensure_yara()   # 刷新 yara_unavailable（规则刚更新完时要重新变成就绪）
-    try:
-        with open(WATCH_QUEUE, "r", encoding="utf-8") as f:
-            lines = f.readlines()
-    except OSError:
-        return 0
-    if not lines:
-        return 0
-    try:
-        os.unlink(WATCH_QUEUE)
-    except OSError:
-        pass
     n = 0
-    for ln in lines[-2000:]:
-        try:
-            ev = json.loads(ln)
-        except ValueError:
-            continue
+    for ev in events:
         p = ev.get("path")
         if not p or not os.path.isfile(p):
             continue
