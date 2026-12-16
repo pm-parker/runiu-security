@@ -78,6 +78,17 @@ const commands = createScanControls({
 export function scanCommandText(scan) {
   return commandText.get(scan?.id) || (scan?.state === 'stopping' ? '正在停止' : scan?.pendingAction === 'pause' ? '正在暂停' : '')
 }
+/* PR-E：顶栏任务条与扫描页「当前任务」的暂停/继续/停止三按钮共用同一组悬浮提示。
+   <580px 时顶栏按钮文字隐藏只剩图标，aria-label 只服务读屏，title 是唯一可见提示。 */
+export function scanControlHint(scan, op) {
+  if (!scan) return ''
+  const scope = `${MODE_LABEL[scan.mode] || '扫描'}（已扫 ${num(scan.scannedFiles)}、检出 ${num(scan.detectedFiles)}）`
+  if (op === 'pause') return `暂停${scope}；已处理的结果保留，可随时继续`
+  if (op === 'resume') return `从暂停处继续${scope}`
+  if (op === 'stop') return `停止${scope}；已处理的结果和检出记录保留，未检查部分不再执行`
+  if (op === 'details') return `查看${scope}的进度和详情`
+  return ''
+}
 export function scanControl(scan, op) {
   if (!scan || scanCommandText(scan)) return
   const id = scan.id
