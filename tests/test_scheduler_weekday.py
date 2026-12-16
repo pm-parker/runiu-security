@@ -174,40 +174,33 @@ class OverviewDirectoryCountTests(unittest.TestCase):
         s.path_allowed_for.return_value = lambda p: True
         s.scheduler_parse_cron.side_effect = scheduler.parse_cron
         s._sched.list.return_value = []
-        items = [{"id": "d%d" % i, "displayPath": r, "effective": ef} for i, (r, ef) in enumerate(zip(roots, effective_flags))]
-        return s, items
+        s.status.return_value["watch"]["coverage"] = {api_v1.dir_id(r): "registered" for r in roots}
+        s._load_json.return_value = [r for r, enabled in zip(roots, effective_flags) if not enabled]
+        s.clamd.db_version.return_value = {}
+        s.engine_yara.db_version.return_value = {}
+        s._history.return_value = []
+        s.update_all_status.return_value = {}
+        return s
 
-    def test_count_is_effective_not_configured(self):
+    def test_counts_match_watches_in_same_state(self):
         roots = ["/vol1/a", "/vol1/b", "/vol1/c"]
-        srv, items = self._srv(roots, [True, False, True])  # b 被用户关掉或目录不存在
-        with patch.object(api_v1, "watches", return_value={"items": items}), \
-             patch.object(api_v1.quarantine, "list_items", return_value=[]), \
-             patch.object(api_v1, "definitions", return_value={"installedAt": None}), \
-             patch.object(api_v1, "_defs_version", return_value=None):
-            o = api_v1.overview(srv, None)
-        self.assertEqual(o["configuredDirectoryCount"], 3)
-        self.assertEqual(o["effectiveDirectoryCount"], 2)
+        for running in (True, False):
+            srv = self._srv(roots, [True, False, True], running=running)
+            with patch.object(api_v1.os.path, "isdir", return_value=True), patch.object(api_v1.quarantine, "list_items", return_value=[]):
+                o = api_v1.overview(srv, None)
+                srv.status.assert_called_once_with(None)
+                srv._history.assert_called_once_with(limit=200)
+                items = api_v1.watches(srv, None)["items"]
+            self.assertEqual(o["configuredDirectoryCount"], 3)
+            self.assertEqual(o["effectiveDirectoryCount"], sum(w["effective"] for w in items))
+            self.assertEqual(o["effectiveDirectoryCount"], 2 if running else 0)
 
-    def test_watcher_down_means_zero_effective(self):
-        roots = ["/vol1/a", "/vol1/b"]
-        srv, items = self._srv(roots, [False, False], running=False)
-        with patch.object(api_v1, "watches", return_value={"items": items}), \
-             patch.object(api_v1.quarantine, "list_items", return_value=[]), \
-             patch.object(api_v1, "definitions", return_value={"installedAt": None}), \
-             patch.object(api_v1, "_defs_version", return_value=None):
+    def test_watches_failure_never_falls_back_to_green(self):
+        srv = self._srv(["/vol1/a"], [True])
+        with patch.object(api_v1, "watches", side_effect=OSError("unavailable")), patch.object(api_v1.quarantine, "list_items", return_value=[]):
             o = api_v1.overview(srv, None)
-        self.assertEqual(o["configuredDirectoryCount"], 2)
         self.assertEqual(o["effectiveDirectoryCount"], 0)
-        self.assertEqual(o["health"], "warn")
-
-    def test_watches_failure_falls_back_not_crash(self):
-        srv, _ = self._srv(["/vol1/a"], [True])
-        with patch.object(api_v1, "watches", side_effect=RuntimeError("boom")), \
-             patch.object(api_v1.quarantine, "list_items", return_value=[]), \
-             patch.object(api_v1, "definitions", return_value={"installedAt": None}), \
-             patch.object(api_v1, "_defs_version", return_value=None):
-            o = api_v1.overview(srv, None)
-        self.assertEqual(o["effectiveDirectoryCount"], 1)  # 退回旧算法：running 且 protect_on → len(roots)
+        self.assertEqual(o["health"], "unknown")
 
 
 class ScheduleSkipReasonTests(unittest.TestCase):

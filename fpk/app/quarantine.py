@@ -12,7 +12,10 @@ import errno
 import json
 import os
 import hashlib
-import shutil
+import ctypes
+import sys
+import tempfile
+import uuid
 import time
 
 # 飞牛 trimacl 下，app(uid=996) 对用户文件的 unlink/move 需要源目录写权（授权目录内通常没有）。
@@ -97,6 +100,8 @@ def _rollback_move(qpath, orig):
 def _read_meta(qpath):
     """读元数据；缺失/损坏返回 {}（列表页要能容忍手工放进隔离区的文件）。"""
     try:
+        if os.path.islink(qpath + ".json"):
+            return {}
         with open(qpath + ".json", encoding="utf-8") as f:
             data = json.load(f)
         return data if isinstance(data, dict) else {}
@@ -119,10 +124,8 @@ def writable(root):
     try:
         if not os.path.isdir(root):
             return False
-        probe = os.path.join(root, ".probe-w-%d" % os.getpid())
-        with open(probe, "wb"):
+        with tempfile.NamedTemporaryFile(dir=root, prefix=".probe-w-"):
             pass
-        os.unlink(probe)
         return True
     except OSError:
         return False
@@ -144,9 +147,18 @@ def pick_root(orig_path, roots):
 
 
 def move(src, dst):
-    """本地 move（同盘 rename）。飞牛开放 API 不提供文件移动（网关白名单只有 trash.list/share.*），
-    所以隔离/恢复只能靠本地权限：源目录与目标目录都必须可写。"""
-    shutil.move(src, dst)
+    """Atomic no-replace rename. Never fall back to an overwriting rename/copy."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    src, dst = os.fsencode(src), os.fsencode(dst)
+    if sys.platform == "darwin" and hasattr(libc, "renamex_np"):
+        rc = libc.renamex_np(src, dst, 4)  # RENAME_EXCL
+    elif sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
+        rc = libc.renameat2(-100, src, -100, dst, 1)  # AT_FDCWD, RENAME_NOREPLACE
+    else:
+        raise OSError(errno.ENOTSUP, "文件系统不支持安全移动")
+    if rc:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
 
 
 def _sha256_of(path):
@@ -158,30 +170,23 @@ def _sha256_of(path):
 
 
 def check_identity(real, expect):
-    """隔离前核对文件身份（VA-01）：expect 是检出时记下的 {sha256, size, mtime}。
-    告警可能已陈旧——用户在检出后可能已把恶意文件换成正常文件，此时按旧告警隔离会误伤新文件。
-    有 sha256 时重算现值强校验；没有（YARA 路径未算摘要）则退化为 size+mtime 弱校验。
-    expect 为空 = 旧调用方未传身份，保持原行为。"""
-    if not expect:
-        return
+    """Only evidence recorded for this detection can authorize a move."""
+    expect = expect or {}
     try:
         st = os.lstat(real)
     except OSError:
-        return  # 调用方后面会报 not_found
+        raise QuarantineError("file_changed", "无法核对文件，请重新扫描") from None
     want_sha = expect.get("sha256") or ""
-    want_size, want_mtime = expect.get("size"), expect.get("mtime")
     if want_sha:
         try:
             changed = None if _sha256_of(real) == want_sha else "文件内容已变化"
         except OSError:
             changed = "无法读取文件"
-    elif want_size is not None or want_mtime is not None:
-        # 检出记录的 mtime 是整数秒（engine._finding 用 int(st.st_mtime)）， tolerate 截断
-        same = (want_size is None or st.st_size == want_size) and \
-               (want_mtime is None or int(st.st_mtime) == int(want_mtime))
-        changed = None if same else "文件大小或修改时间已变化"
+    elif all(expect.get(k) is not None for k in ("size", "mtime_ns", "ctime_ns", "ino", "dev")):
+        changed = None if (st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_dev) == tuple(
+            expect[k] for k in ("size", "mtime_ns", "ctime_ns", "ino", "dev")) else "文件版本已变化"
     else:
-        return
+        changed = "缺少可靠的检出版本信息"
     if changed:
         raise QuarantineError("file_changed", "文件已变化，不是检出时的那个文件（%s）。为避免误伤新文件已取消隔离，请重新扫描" % changed)
 
@@ -213,7 +218,10 @@ def quarantine(data_dir, orig_path, roots, finding=None, expect=None):
         raise QuarantineError("io_error", "只支持隔离普通文件（不支持目录/设备/链接）")
     if real.endswith(SUFFIX) and any(_is_within(real, q) for r in roots for q in _qdirs(r)):
         raise QuarantineError("exists", "文件已在隔离区中")
-    check_identity(real, expect)
+    if real != os.path.abspath(orig_path) or not any(_is_within(real, r) for r in roots):
+        raise QuarantineError("not_authorized", "源文件不在授权范围内或为链接")
+    checked = os.lstat(real)
+    check_identity(real, expect or finding)
 
     # 前置校验：move 需要源目录写权（unlink 源条目）。飞牛授权是精确路径语义——
     # 授权条目（如 /vol1、/vol1/1000）本身可写，其下的用户子目录默认不可写，
@@ -232,26 +240,23 @@ def quarantine(data_dir, orig_path, roots, finding=None, expect=None):
     if rel == ".." or rel.startswith(".." + os.sep) or os.path.isabs(rel):
         raise QuarantineError("not_authorized", "无法计算相对路径")
 
-    qdir = os.path.join(_qdir(root), os.path.dirname(rel))
+    qbase = _qdir(root)
+    if os.path.realpath(qbase) != os.path.join(os.path.realpath(root), QUARANTINE_DIRNAME):
+        raise QuarantineError("not_authorized", "隔离目录不能是链接")
     try:
-        os.makedirs(qdir, exist_ok=True)
-        probe = os.path.join(qdir, ".probe-%d" % os.getpid())
-        with open(probe, "wb"):
-            pass
-        os.unlink(probe)
+        os.makedirs(qbase, exist_ok=True)
+        qdir = os.path.join(qbase, uuid.uuid4().hex)
+        os.mkdir(qdir, 0o700)
+        qdir = os.path.join(qdir, os.path.dirname(rel))
+        os.makedirs(qdir, mode=0o700, exist_ok=True)
     except OSError as e:
-        if _perm_denied(e):
-            raise QuarantineError("need_write_permission", "授权目录不可写：" + PERM_HINT) from e
-        raise QuarantineError("io_error", "无法创建/写入隔离区目录：%s" % e) from e
-
-    qpath = os.path.join(_qdir(root), rel + SUFFIX)
-    if os.path.lexists(qpath):  # 同名威胁二次隔离：加时间戳，绝不覆盖已有隔离文件
-        qpath = os.path.join(_qdir(root), "%s.%d%s" % (rel, int(time.time()), SUFFIX))
+        raise QuarantineError("need_write_permission" if _perm_denied(e) else "io_error", "无法创建独占隔离目录") from e
+    qpath = os.path.join(qdir, os.path.basename(rel) + SUFFIX)
 
     size, mtime = _stat_safe(real)
     f = finding or {}
     meta = {
-        "orig": orig_path, "rel": rel, "root": root, "qpath": qpath,
+        "detection_id": f.get("detection_id"), "orig": orig_path, "rel": rel, "root": root, "qpath": qpath,
         "size": size, "mtime": mtime,
         # VA-01：调用方只传了身份（expect）没传 finding 时，隔离区 meta 也要有 sha256，否则恢复/审计对不上
         "sha256": f.get("sha256") or (expect or {}).get("sha256") or None, "signature": f.get("signature") or f.get("rule"),
@@ -264,6 +269,17 @@ def quarantine(data_dir, orig_path, roots, finding=None, expect=None):
         if _perm_denied(e):
             raise QuarantineError("need_write_permission", "源目录不可写（飞牛授权是精确路径语义，需把该目录本身授权为读写）：%s" % os.path.dirname(real), need_dir=os.path.dirname(real)) from e
         raise QuarantineError("io_error", "移动文件失败：%s" % e) from e
+    try:
+        moved = os.lstat(qpath)
+        if (not os.path.samestat(checked, moved) or checked.st_mtime_ns != moved.st_mtime_ns
+                or checked.st_size != moved.st_size or os.path.islink(qpath)):
+            raise QuarantineError("file_changed", "移动期间文件版本变化，请重新扫描")
+        if meta["sha256"]:
+            check_identity(qpath, {"sha256": meta["sha256"]})
+    except (OSError, QuarantineError):
+        failure = _rollback_move(qpath, real)
+        _append_log(data_dir, {"action": "identity_failed", "path": real, "qpath": qpath, "rollback_error": failure})
+        raise QuarantineError("file_changed", "文件版本已变化，请检查隔离记录并重新扫描") from None
     _commit_or_rollback(data_dir, qpath, real, meta)
 
     log_err = _append_log(data_dir, {"action": "quarantine", "path": orig_path, "to": qpath, "size": size,
@@ -275,12 +291,20 @@ def quarantine(data_dir, orig_path, roots, finding=None, expect=None):
     return out
 
 
+def _original_hint(real, qdir, root):
+    rel = os.path.relpath(real, qdir)[:-len(SUFFIX)]
+    head, sep, tail = rel.partition(os.sep)
+    if sep and len(head) == 32 and all(c in "0123456789abcdef" for c in head):
+        rel = tail
+    return os.path.join(root, rel)
+
+
 def list_items(roots):
     items = []
     for r in roots:
         for qdir in _qdirs(r):
             try:
-                if not os.path.isdir(qdir):
+                if os.path.islink(qdir) or not os.path.isdir(qdir):
                     continue
                 walk = list(os.walk(qdir))
             except OSError:
@@ -292,14 +316,13 @@ def list_items(roots):
                     if not fn.endswith(SUFFIX):
                         continue
                     qp = os.path.join(dp, fn)
+                    if os.path.islink(qp) or not os.path.isfile(qp):
+                        continue
                     meta = _read_meta(qp)
                     size, mt = _stat_safe(qp)
-                    rel = os.path.relpath(qp, qdir)
-                    if rel.endswith(SUFFIX):
-                        rel = rel[: -len(SUFFIX)]
-                    orig = meta.get("orig") or os.path.join(r, rel)
+                    orig = meta.get("orig") or _original_hint(qp, qdir, r)
                     items.append({
-                        "qpath": qp, "orig": orig, "name": os.path.basename(orig),
+                        "detection_id": meta.get("detection_id"), "qpath": qp, "orig": orig, "name": os.path.basename(orig),
                         "size": meta.get("size") or size, "mtime": meta.get("mtime") or mt,
                         "sha256": meta.get("sha256"), "signature": meta.get("signature"), "engine": meta.get("engine"),
                         "severity": meta.get("severity"), "quarantined_at": meta.get("quarantined_at") or mt, "root": r,
@@ -312,7 +335,8 @@ def list_items(roots):
 
 def _require_meta(qpath, roots, allow_derived=False):
     real = os.path.realpath(qpath)
-    if not any(_is_within(real, q) for r in roots for q in _qdirs(r)):
+    if (os.path.abspath(qpath) != real or not any(not os.path.islink(q) and _is_within(real, q)
+                                                   for r in roots for q in _qdirs(r))):
         raise QuarantineError("not_authorized", "该文件不在隔离区内")
     if not real.endswith(SUFFIX):
         raise QuarantineError("not_found", "不是隔离文件")
@@ -324,24 +348,24 @@ def _require_meta(qpath, roots, allow_derived=False):
             raise QuarantineError("not_found", "隔离元数据缺失，无法确定原始位置（可能是手工放入隔离区的文件）")
         # VA-02：meta 写失败/中断留下的孤儿。隔离区目录结构 = 原目录结构的镜像，可以从位置反推 orig。
         # 返回的 meta 标 derived=true，调用方必须让用户确认目标后再恢复，不能静默落到推导位置。
-        for r in roots:
-            qd = _qdir(r)
+        for r, qd in ((r, qd) for r in roots for qd in _qdirs(r)):
             if _is_within(real, qd):
-                rel = os.path.relpath(real, qd)[:-len(SUFFIX)]
-                meta = {"orig": os.path.join(r, rel), "derived": True, "qpath": real}
+                meta = {"orig": _original_hint(real, qd, r), "derived": True, "qpath": real}
                 break
         else:
             raise QuarantineError("not_found", "隔离元数据缺失，且无法从隔离区位置反推原始路径")
     return meta
 
 
-def restore(data_dir, qpath, roots, orig_override=None):
+def restore(data_dir, qpath, roots, orig_override=None, transaction=None):
     """orig_override：meta 缺失时由调用方传入用户确认过的目标路径（VA-02 正式找回入口）。
     有 meta 时忽略 override，以 meta 为准，防止把文件恢复到别处。"""
     meta = _require_meta(qpath, roots, allow_derived=bool(orig_override))
     orig = meta["orig"]
     if meta.get("derived") and orig_override:
         orig = orig_override
+    if not any(_is_within(orig, r) for r in roots) or any(_is_within(orig, q) for r in roots for q in _qdirs(r)):
+        raise QuarantineError("not_authorized", "恢复目标不在授权范围内")
     if os.path.lexists(orig):
         raise QuarantineError("exists", "原位置已存在同名文件，为避免覆盖用户文件，请先处理后重试：%s" % orig)
     real = os.path.realpath(qpath)
@@ -360,6 +384,8 @@ def restore(data_dir, qpath, roots, orig_override=None):
         raise QuarantineError("io_error", "无法创建原目录：%s" % e) from e
     try:
         move(real, orig)
+    except FileExistsError:
+        raise QuarantineError("exists", "目标已存在，未覆盖") from None
     except OSError as e:
         if _perm_denied(e):
             raise QuarantineError("need_write_permission", "原目录不可写（需把该目录授权为读写）：%s" % os.path.dirname(orig), need_dir=os.path.dirname(orig)) from e
@@ -368,7 +394,7 @@ def restore(data_dir, qpath, roots, orig_override=None):
         os.unlink(real + ".json")
     except OSError:
         pass
-    log_err = _append_log(data_dir, {"action": "restore", "from": real, "path": orig,
+    log_err = _append_log(data_dir, {"action": "restore", "transaction": transaction, "from": real, "path": orig,
                                      "sha256": meta.get("sha256"), "signature": meta.get("signature"),
                                      "via": "local"})
     out = {"orig": orig, "restored_at": int(time.time())}
@@ -377,12 +403,13 @@ def restore(data_dir, qpath, roots, orig_override=None):
     return out
 
 
-def delete(data_dir, qpath, roots, confirmed):
+def delete(data_dir, qpath, roots, confirmed, transaction=None):
     if not confirmed:
         raise QuarantineError("confirm_required", "彻底删除需要二次确认")
     real = os.path.realpath(qpath)
     # 隔离区边界校验（有无 meta 都必须在隔离区内才允许删）
-    if not any(_is_within(real, q) for r in roots for q in _qdirs(r)):
+    if (os.path.abspath(qpath) != real or not any(not os.path.islink(q) and _is_within(real, q)
+                                                   for r in roots for q in _qdirs(r))):
         raise QuarantineError("not_authorized", "该文件不在隔离区内")
     if not real.endswith(SUFFIX):
         raise QuarantineError("not_found", "不是隔离文件")
@@ -401,7 +428,7 @@ def delete(data_dir, qpath, roots, confirmed):
         os.unlink(real + ".json")
     except OSError:
         pass
-    log_err = _append_log(data_dir, {"action": "delete", "path": orig, "qpath": real,
+    log_err = _append_log(data_dir, {"action": "delete", "transaction": transaction, "path": orig, "qpath": real,
                                      "sha256": meta.get("sha256"), "signature": meta.get("signature"),
                                      "meta_missing": not bool(meta.get("orig"))})
     out = {"deleted": real, "orig": orig, "deleted_at": int(time.time())}

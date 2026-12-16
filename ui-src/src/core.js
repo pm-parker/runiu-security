@@ -65,6 +65,30 @@ export const store = reactive({
   productVersion: '',
   pollError: '',
 })
+import { createScanControls } from './scanControls.js'
+import { get, post } from './api.js'
+
+const commandText = reactive(new Map())
+const commands = createScanControls({
+  current: () => store.active,
+  post: (id, action) => post('/scans/' + encodeURIComponent(id) + '/actions', { action }),
+  read: readScan,
+  publish: (id, text) => text ? commandText.set(id, text) : commandText.delete(id),
+})
+export function scanCommandText(scan) {
+  return commandText.get(scan?.id) || (scan?.state === 'stopping' ? '正在停止' : scan?.pendingAction === 'pause' ? '正在暂停' : '')
+}
+export function scanControl(scan, op) {
+  if (!scan || scanCommandText(scan)) return
+  const id = scan.id
+  if (op !== 'stop') return commands.send(id, op).catch(e => toast(e.message, 'danger'))
+  confirm({ title: '停止本次扫描？', danger: true, confirmLabel: '停止扫描',
+    body: `<p>已处理的文件计数（已扫 ${num(scan.scannedFiles)}、跳过 ${num(scan.skippedFiles)}、检出 ${num(scan.detectedFiles)}）和检出记录会保留，未检查部分不再执行。</p>`,
+    onConfirm: () => commands.send(id, op),
+  })
+}
+
+let pollGeneration = 0
 let pollTimer = null, pollInFlight = false, lastOverviewOk = null
 const subscribers = new Set()
 /** 订阅每轮刷新（用于局部刷新列表）。U3：在组件 setup() 内调用时自动绑到组件生命周期，卸载即退订；
@@ -90,11 +114,15 @@ async function tick() {
   if (pollInFlight || document.hidden) return
   pollInFlight = true
   try {
-    const r = await import('./api.js').then((m) => m.get('/overview'))
+    const revision = activeRevision, generation = pollGeneration
+    const r = await get('/overview')
+    if (generation !== pollGeneration) return
     if (r.ok) {
       lastOverviewOk = r.data
       store.overview = r.data
-      store.active = r.data.activeScanId ? store.active : null
+      if (revision === activeRevision) selectActive(r.data.activeScanId)
+      bootFailures = 0
+      ensurePoll(!!activeId)
       if (!store.ready) { store.ready = true; store.failed = null }
       markFresh()
       subscribers.forEach((fn) => { try { fn(r.data) } catch (e) { console.warn('[poll]', e) } })
@@ -122,7 +150,7 @@ export function ensurePoll(activeFast) {
   pollTimer = setInterval(tick, period)
   pollPeriod = period
 }
-export function stopPoll() { if (pollTimer) clearInterval(pollTimer); pollTimer = null; pollPeriod = 0 }
+export function stopPoll() { pollGeneration++; activeRevision++; if (pollTimer) clearInterval(pollTimer); pollTimer = null; pollPeriod = 0 }
 
 export const enginesEnabled = computed(() => {
   const o = store.overview
@@ -136,31 +164,44 @@ export const hasEngine = computed(() => enginesEnabled.value.length > 0)
 
 /* 首载：等待 /overview 返回后再渲染（不显示零计数） */
 export async function bootstrap() {
+  ensurePoll(true)
   await tick()
-  if (!store.ready) return false
-  // 活动任务详情一次（任务条需要进度/方式）
-  const id = store.overview.activeScanId
-  if (id) {
-    const m = await import('./api.js').then((x) => x.get('/scans/' + encodeURIComponent(id)))
-    if (m.ok) store.active = m.data
-  }
-  ensurePoll(!!store.active)
-  return true
+  return store.ready
 }
 
-/** 轮询时同步活动任务详情（供任务条与扫描页用） */
-export async function refreshActive() {
-  const id = store.active?.id || store.overview?.activeScanId
-  if (!id) { store.active = null; ensurePoll(false); return null }
-  const m = await import('./api.js').then((x) => x.get('/scans/' + encodeURIComponent(id)))
-  if (m.ok) {
-    store.active = m.data
-    ensurePoll(!scanTerminal(m.data))
+let activeId = null, activeRevision = 0, readSeq = 0, appliedSeq = 0
+function selectActive(id) {
+  id = id || null
+  if (activeId === id) return
+  const previous = activeId
+  activeRevision++
+  activeId = id
+  store.active = null
+  if (previous) commands.detach(previous)
+}
+export function startedScan(scan) {
+  selectActive(scan.id)
+  store.active = scan
+  ensurePoll(true)
+}
+async function readScan(id) {
+  const revision = activeRevision, generation = pollGeneration, seq = ++readSeq
+  const r = await get('/scans/' + encodeURIComponent(id))
+  if (!r.ok || r.data?.id !== id) return null
+  if (generation === pollGeneration && pollTimer && revision === activeRevision && activeId === id && seq > appliedSeq) {
+    appliedSeq = seq
+    commands.observe(r.data)
+    if (scanTerminal(r.data)) { selectActive(null); ensurePoll(false) }
+    else store.active = r.data
   }
+  return r.data
+}
+export async function refreshActive() {
+  if (activeId) return readScan(activeId)
+  await tick()
   return store.active
 }
-
-onPoll(() => { if (store.overview?.activeScanId) refreshActive() })
+onPoll(() => { if (activeId) void readScan(activeId) })
 
 export { useList } from './useList.js'
 

@@ -152,7 +152,8 @@ def save_settings(patch):
             v = patch.get(k)
             if v and isinstance(v, str) and len(v) == 5 and v[2] == ":" and v[:2].isdigit() and v[3:].isdigit() and int(v[:2]) < 24 and int(v[3:]) < 60:
                 cur[k] = v
-        _save_json(SETTINGS_FILE, cur)
+        if not _save_json(SETTINGS_FILE, cur):
+            raise OSError("无法保存设置")
     if "watch_enabled" in patch or "realtime_protect" in patch:
         # 用户改了开关：清掉历史退避/熔断，让它立即按新设置拉起（force）
         with _watch_lock:
@@ -309,6 +310,8 @@ def _on_progress(snap):
     prev = (_last or {}).get("state")
     _last = dict(snap, mode=(_last or {}).get("mode") if _last else None)
     _last["state"] = snap["state"]
+    stats = {k: snap[k] for k in ("identity_errors", "av_checked", "av_errors", "av_skipped", "av_error",
+                                  "yara_checked", "yara_errors", "yara_skipped", "yara_error") if k in snap}
     # 同步扫描任务（契约 /scans）：运行期计数每 0.5s 落一次；终态由 finish() 一次性写入
     tid = snap.get("scan_id") or _current_task_id()
     if tid:
@@ -316,18 +319,18 @@ def _on_progress(snap):
         if tstate in tasks.TERMINAL:
             _tasks.finish(tid, tstate, error={"code": "SCAN_FAILED", "message": snap.get("error")} if snap.get("error") else None,
                           stop_reason="user" if tstate == "stopped" else None,
-                          counts={"scanned_files": snap.get("files", 0), "skipped_files": snap.get("skipped", 0),
+                          counts={"engine_stats": stats, "scanned_files": snap.get("files", 0), "skipped_files": snap.get("skipped", 0),
                                   "detected_files": snap.get("findings", 0), "progress_percent": snap.get("progress")})
         else:
-            _tasks.update(tid, state=tstate, progress_percent=snap.get("progress"),
+            _tasks.update(tid, state=tstate, engine_stats=stats, progress_percent=snap.get("progress"),
                           scanned_files=snap.get("files", 0), skipped_files=snap.get("skipped", 0),
                           detected_files=snap.get("findings", 0), current_file_path=snap.get("current") or None)
     # 终态落一条 history（UI「上次扫描」面板与日志页都消费它）；每秒多次回调只会在跨到终态时触发一次
     if snap.get("state") in ("done", "cancelled") and prev not in ("done", "cancelled"):
         _append_history({
-            "kind": "scan_done", "mode": _last.get("mode"), "state": snap["state"],
+            "kind": "scan_done", "scan_id": tid, "engine_stats": stats, "mode": _last.get("mode"), "state": snap["state"],
             "files": snap.get("files", 0), "skipped": snap.get("skipped", 0),
-            "findings": len(_findings), "findings_detail": list(_findings)[:50],
+            "findings": snap.get("findings", 0), "findings_detail": list(_findings)[:50],
             "duration": snap.get("elapsed", 0), "error": snap.get("error"),
         })
 
@@ -354,23 +357,18 @@ def _on_finding(hit):
         _append_history({"kind": "detection_persist_failed", "error": repr(e)[:200]})
 
 
-def _finding_meta(path, sha256):
-    """按 path（优先 sha256）从内存 findings / history 里找回威胁元数据，供隔离时写入隔离区 meta。"""
-    cands = [f for f in _findings if isinstance(f, dict)]
-    if not cands:
-        try:
-            for e in _history(400):
-                if isinstance(e, dict) and e.get("kind") == "finding":
-                    cands.append(e)
-        except Exception:  # noqa: BLE001 - history 损坏不应阻断隔离
-            pass
-    for f in cands:
-        if sha256 and f.get("sha256") == sha256 and f.get("sha256"):
-            return f
-    for f in cands:
-        if f.get("path") == path:
-            return f
-    return {}
+def _dispose_quarantine(qpath, roots, status, **kwargs):
+    qid = detmod.quarantine_id(qpath)
+    transaction = os.urandom(16).hex()
+    did = _dets.begin_action(qid, status, transaction)
+    operation = {"restored": quarantine.restore, "deleted": quarantine.delete}[status]
+    try:
+        result = operation(DATA_DIR, qpath, roots, transaction=transaction, **kwargs)
+    except quarantine.QuarantineError:
+        _dets.finish_action(did)
+        raise
+    _dets.finish_action(did, status)
+    return result, did
 
 
 def _quarantine_roots(uid):
@@ -379,20 +377,25 @@ def _quarantine_roots(uid):
     return [p for p in (r or []) if p and os.path.isdir(p)]
 
 
-def quarantine_finding(d):
+def quarantine_finding(d, roots=None):
+    with _dets.lock:
+        current = _dets.get(d.get("id"))
+        if not current or current.get("quarantine_id") or current.get("status") not in detmod.OPEN_STATUSES + (detmod.STATUS_IGNORED,):
+            raise tasks.TaskError("DISPOSITION_CONFLICT", "检出已变化，请刷新后核查", http=409)
+        return _quarantine_record(current, roots)
+
+
+def _quarantine_record(d, roots):
     """按 detection 记录隔离一个文件（v1 契约层用）。d: DetectionStore 里的记录（含 path/sha256）。返回 quarantine.quarantine() 的结果。
     VA-01：把检出时记下的 sha256/size/mtime 作为身份传下去，隔离前核对磁盘上还是不是同一个文件；
     不一致抛 file_changed（api_v1 层转 409 + detection 置 failed），避免按陈旧告警误隔离用户后来放的同路径新文件。"""
     p = d.get("path") or ""
     if not p:
         raise quarantine.QuarantineError("bad_request", "检出记录缺少文件路径")
-    meta = _finding_meta(p, d.get("sha256"))
-    meta.update({"signature": d.get("signature") or meta.get("signature"), "engine": d.get("engine") or meta.get("engine")})
-    expect = {"sha256": d.get("sha256") or meta.get("sha256") or "",
-              "size": d.get("size_bytes") if d.get("size_bytes") is not None else meta.get("size"),
-              "mtime": d.get("mtime") if d.get("mtime") is not None else meta.get("mtime")}
-    r = quarantine.quarantine(DATA_DIR, p, _quarantine_roots(None), meta, expect=expect)
-    _findings[:] = [f for f in _findings if not (isinstance(f, dict) and (f.get("path") == p or (r.get("sha256") and f.get("sha256") == meta.get("sha256"))))]
+    meta = {k: d.get(k) for k in ("signature", "engine", "sha256", "severity")}
+    meta["detection_id"] = d.get("id")
+    expect = dict(d.get("_identity") or {}, sha256=d.get("sha256"))
+    r = quarantine.quarantine(DATA_DIR, p, _quarantine_roots(None) if roots is None else roots, meta, expect=expect)
     _append_history({"kind": "quarantine", "action": "quarantine", "path": p, "to": r["qpath"], "size": r.get("size"),
                      "signature": meta.get("signature"), "engine": meta.get("engine"), "detection_id": d.get("id")})
     # 检出与隔离对象是两个资源，用 quarantineId 关联：必须把关联写回检出，否则 UI 拿不到 disposition 状态
@@ -434,17 +437,21 @@ def start_scan(mode, paths=None, uid=None, source="manual", extra_opts=None, dir
         try:
             task = _tasks.create(mode, source=source, schedule_id=schedule_id, target_directory_id=directory_id,
                                  display_paths=list(roots), paths=list(roots), opts=opts,
-                                 snapshot={"clamav": clamd.db_version(), "yara": engine_yara.db_version()})
+                                 snapshot=api_v1.scan_snapshot(opts, clamd.db_version(), engine_yara.db_version()))
         except tasks.TaskError as e:
             return False, e.message, None
         _findings = []
         _last = {"mode": mode, "source": source, "started": int(time.time()), "state": "running", "paths": list(roots)}
-        _ctl = _engine.start(roots, opts, on_progress=_on_progress, on_finding=_on_finding, scan_id=task["id"])
+        _tasks.update(task["id"], state="running", started_ts=time.time())
+        try:
+            _ctl = _engine.start(roots, opts, on_progress=_on_progress, on_finding=_on_finding, scan_id=task["id"])
+        except Exception:
+            _tasks.finish(task["id"], "failed", error={"code": "ENGINE_START_FAILED", "message": "启动扫描失败"})
+            raise
         if _ctl is None:
             _tasks.finish(task["id"], "failed", error={"code": "ENGINE_BUSY", "message": "引擎忙", "retryable": True})
             return False, "引擎忙", None
         _ctl.on_pause = _on_pause_state
-        _tasks.update(task["id"], state="running", started_ts=time.time())
         _append_history({"kind": "scan_start", "mode": mode, "source": source, "roots": roots[:8], "scan_id": task["id"], "schedule_id": schedule_id})
     touch_av()
     return True, "ok", _tasks.get(task["id"])
@@ -453,12 +460,15 @@ def start_scan(mode, paths=None, uid=None, source="manual", extra_opts=None, dir
 def _on_pause_state(ctl, paused):
     """引擎在文件安全边界真正进入/离开 paused 时的回执（契约：服务确认前 UI 不能显示已暂停）。"""
     tid = getattr(ctl, "scan_id", None)
-    if tid and not ctl.done:
-        _tasks.update(tid, state="paused" if paused else "running")
-
-
-def scan_status():
     with _lock:
+        if tid and ctl is _ctl and not ctl.done and not ctl.stopping and paused == ctl.is_paused():
+            _tasks.update(tid, state="paused" if paused else "running")
+
+
+def scan_status(task_id=None):
+    with _lock:
+        if task_id is not None:
+            return _ctl.snapshot() if _ctl and _ctl.scan_id == task_id else None
         if _ctl is not None:
             snap = _ctl.snapshot()
         elif _last:
@@ -479,14 +489,18 @@ def scan_status():
             snap["findings_detail"] = []
         snap["findings_total"] = len(_findings)  # 全局累计（含实时防护），供「发现」面板计数
         snap["rules"] = {"heuristic": len(engine.HEURISTICS), "hash_blocklist": _engine.rules.count()}
-        snap["av"] = {"active": not _engine.av_unavailable, "reason": _engine.av_unavailable, "running": clamd.ping()}
-        return snap
+        snap["av"] = {"active": not _engine.av_unavailable, "reason": _engine.av_unavailable}
+    snap["av"]["running"] = clamd.ping()
+    return snap
 
 
 def scan_control(action, task_id=None):
     """pause / resume / cancel（stop）。只表达意图，真实状态由引擎回执落库。"""
     with _lock:
-        c = _ctl
+        return _control_locked(_ctl, action, task_id)
+
+
+def _control_locked(c, action, task_id):
     if not c or c.done:
         return False, "没有进行中的扫描"
     if task_id and getattr(c, "scan_id", None) != task_id:
@@ -497,6 +511,8 @@ def scan_control(action, task_id=None):
         ok, msg = c.resume()
     elif action == "cancel":
         ok, msg = c.cancel()
+        if ok:
+            _tasks.update(c.scan_id, state="stopping")
     else:
         return False, "未知操作"
     return bool(ok), msg
@@ -691,20 +707,30 @@ def watcher_status():
         st["retry_in"] = max(0, int(st["next_retry_mono"] - time.monotonic()))
     st.pop("next_retry_mono", None)
     running = alive and bool(q)
+    s = settings()
+    report = _load_json(WATCH_STATE + ".coverage", {}) if running else {}
+    coverage = {}
+    if (isinstance(report, dict) and report.get("schema") == 1 and report.get("pid") == pid
+            and type(report.get("mono")) in (int, float) and 0 <= time.monotonic() - report["mono"] <= 20
+            and isinstance(report.get("roots"), dict)):
+        for r in q:
+            value = report["roots"].get(r)
+            coverage[api_v1.dir_id(r)] = value if value in ("registered", "partial", "failed") else "unknown"
     # 给 UI 的一句话状态：运行中 / 关闭 / 无目录 / 退避中 / 熔断 / 已退出
-    if not settings().get("watch_enabled", True) or not settings().get("realtime_protect", True):
+    if not s.get("watch_enabled", True) or not s.get("realtime_protect", True):
         text = "已关闭"
     elif not q:
         text = "未授权目录"
     elif running:
-        text = "运行中"
+        text = ("运行中" if coverage and all(v == "registered" for v in coverage.values())
+                else "运行中：覆盖不完整或未收到注册心跳")
     elif st.get("faulted"):
         text = "异常：" + (st.get("last_exit_reason") or "监控进程反复退出")
     elif st.get("retry_in"):
         text = "%ds 后重试：%s" % (st["retry_in"], st.get("last_exit_reason") or "监控进程已退出")
     else:
         text = "未运行：" + (st.get("last_exit_reason") or "")
-    return {"running": running, "pid": pid if alive else 0, "roots": len(q), "engine": "inotify" if running else "off",
+    return {"running": running, "coverage": coverage, "pid": pid if alive else 0, "roots": len(q), "engine": "inotify" if running else "off",
             "last_exit_reason": st.get("last_exit_reason", ""), "last_exit_ts": st.get("last_exit_ts", 0),
             "restarts": st.get("restarts", 0), "consecutive_fails": st.get("consecutive_fails", 0),
             "last_start_ts": st.get("last_start_ts", 0), "faulted": bool(st.get("faulted")), "retry_in": st.get("retry_in", 0), "text": text}
@@ -724,13 +750,15 @@ def _dedupe_watch_events(events):
     out = []
     for ev in events:
         p = ev.get("path")
-        if not p or not os.path.isfile(p):
+        if not p:
             continue
         try:
             st = os.lstat(p)
         except OSError:
             continue
-        key = (p, st.st_size, st.st_mtime_ns, st.st_ino, st.st_dev)
+        if not engine.stat.S_ISREG(st.st_mode):
+            continue
+        key = (p, engine.version_key(st))
         if key in seen:
             continue
         seen.add(key)
@@ -770,47 +798,41 @@ def _scan_watch_batch(events):
     # 没装 clamd 二进制 / 已标不可用 / 引擎关 → 不拉起（ensure_av 对前两者会直接返回失败，这里避免每批写一条 av_start_failed）
     if ctl.opts.get("use_av") and not _engine.av_unavailable and clamd.available() and not clamd.ping():
         _ensure_av_async()
-    n = 0
-    for p, st in _dedupe_watch_events(events):
+    ctl.av_error = _engine.av_unavailable
+    ctl.yara_unavailable = _engine.yara_unavailable
+    files = _dedupe_watch_events(events)
+    for p, st in files:
         hit = _engine._inspect(p, st, None, ctl.opts, ctl)
-        n += 1
         if hit:
-            hit["source"] = "realtime"
-            _findings.insert(0, hit)
-            _append_history({"kind": "finding", "mode": "realtime", **hit})
-            _record_monitor_detection(hit)
-    # 实时场景把攒下的 YARA 批次立刻冲掉（不等 512），否则要等下次事件
-    if _engine._yara_pending:
-        # 只取没有 ClamAV hit 的条目：带 hit 的三元组是 engine._flush_yara 合并引擎标签用的，
-        # 这里若再上报一次就是重复告警。YARA 侧任何异常都不能让本批已落盘的 ClamAV 检出重放。
-        batch = _engine._yara_pending
-        _engine._yara_pending = []
-        paths = [q[0] for q in batch if len(q) < 3]
-        hits = {}
-        if paths:
-            try:
-                hits, err = engine_yara.scan_batch(paths)
-                if err:
-                    hits = {}
-            except Exception:  # noqa: BLE001 - YARA 失败不阻塞实时流
-                traceback.print_exc()
-        for path, rules in hits.items():
-            rules.sort(key=lambda r: ({"high": 0, "medium": 1, "low": 2}[r["sev"]], r["rule"]))
-            top = rules[0]
-            try:
-                st = os.stat(path)
-            except OSError:
-                continue
-            hit = _engine._finding(path, st, "", "yara:" + top["rule"], "YARA-X 检出：" + top["rule"] + (" — " + top["desc"][:120] if top["desc"] else ""), top["sev"])
-            hit["engine"], hit["source"] = "yara", "realtime"
-            _findings.insert(0, hit)
-            _append_history({"kind": "finding", "mode": "realtime", **hit})
-            _record_monitor_detection(hit)
-    if ctl.av_errors:
-        # 每批最多一条，不按文件刷屏。没这条的话 clamd 掉线期间实时检出会静默退化到启发式+YARA。
-        _append_history({"kind": "av_unavailable", "mode": "realtime", "files": n, "av_errors": ctl.av_errors,
-                         "detail": "ClamAV 引擎已启用但 clamd 不可达，本批 AV 段未执行"})
-    return n
+            ctl.findings.append(hit)
+            # 实时 AV 命中已足以告警；不重放、不重复登记同文件。
+            if ctl._yara_pending and len(ctl._yara_pending[-1]) == 3:
+                ctl._yara_pending.pop()
+                ctl.yara_skipped += 1
+        if len(ctl._yara_pending) >= engine.engine_yara.BATCH:
+            _engine._flush_yara(ctl, None)
+    _engine._flush_yara(ctl, None)
+    if ctl.failed_paths:
+        # 先持久记录可补查的文件再发布告警。写失败则抛出，让队列保留批次。
+        entry = {"kind": "yara_incomplete", "mode": "realtime", "ts": int(time.time()),
+                 "files": len(ctl.failed_paths), "failures": ctl.failed_paths,
+                 "error": "YARA_INCOMPLETE",
+                 "message": "实时 YARA 有 %d 个文件未完成；请在引擎恢复后对失败清单中的目录执行自定义扫描" % len(ctl.failed_paths)}
+        with _lock, open(HISTORY_FILE, "a", encoding="utf-8") as stream:
+            stream.write(json.dumps(entry) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+    for hit in ctl.findings:
+        hit["source"] = "realtime"
+        _findings.insert(0, hit)
+        _append_history({"kind": "finding", "mode": "realtime", **hit})
+        _record_monitor_detection(hit)
+    if ctl.av_errors > ctl.av_identity_errors:
+        _append_history({"kind": "av_incomplete" if ctl.av_error else "av_unavailable", "mode": "realtime",
+                         "files": len(files), "av_errors": ctl.av_errors - ctl.av_identity_errors,
+                         "error": "AV_INCOMPLETE", "message": "实时 ClamAV 未完成，请补查",
+                         "detail": ctl.av_error or "ClamAV 未取得有效结果，请补查"})
+    return len(files)
 
 
 def _record_monitor_detection(hit):
@@ -828,19 +850,22 @@ def _watch_opts(s):
     return {"max_read_bps": 0, "use_av": bool(s.get("engine_av", True)), "use_yara": bool(s.get("engine_yara", True))}
 
 
-class _NullCtl:
-    """给 _inspect 用的最小控制对象：永不暂停/取消；计数器由 _inspect 累加。
-    实例属性而非类属性：_scan_watch_batch 每批新建一个，计数器不能跨批累积。"""
-
+class _NullCtl(engine.Control):
+    """实时批次拥有独立扫描状态，失败清单只保留到本次 ack。"""
     def __init__(self, opts=None):
-        self.opts = opts or {}
-        self.av_checked = 0
-        self.av_errors = 0
-        self.files_scanned = 0
-        self.current = ""
+        super().__init__([], opts, None, None)
+        self.failed_paths = []
+        self.av_identity_errors = 0
 
-    def check(self):
-        pass
+    def identity_failed(self, path, av=False):
+        super().identity_failed(path, av)
+        self.av_identity_errors += int(av)
+        _append_history({"kind": "scan_incomplete", "mode": "realtime", "path": path,
+                         "error": "FILE_IDENTITY_UNKNOWN", "message": "无法确认扫描文件身份，请补查"})
+
+    def yara_failed(self, path, reason):
+        super().yara_failed(path, reason)
+        self.failed_paths.append({"path": path, "reason": reason})
 
 
 def _watch_loop():
@@ -878,11 +903,13 @@ def _on_schedule(job):
     if mode == "custom" and not paths:
         paths = _watch_roots() or None
         mode = "custom" if paths else "quick"
-    ok, msg, _ = start_scan(mode, paths=paths, uid=None, source="schedule", schedule_id=job.get("id"))
+    ok, msg, _ = start_scan(mode, paths=paths, uid=None, source="schedule", schedule_id=job.get("id"),
+                            directory_id=job.get("target_directory_id"),
+                            extra_opts={"executable_only": True} if mode == "quick" else None)
     if not ok:
         # #3 C2：冲突 / 无引擎 / 无目录必须留下跳过原因，不能让计划「已启用」却从未跑过。
         # 写 history 供 /schedules 的 lastRun 展示；scan_start/scan_done 由 start_scan 自己记。
-        _append_history({"kind": "schedule_skipped", "id": job.get("id"), "name": job.get("name"),
+        _append_history({"kind": "schedule_skipped", "id": job.get("id"), "schedule_id": job.get("id"), "name": job.get("name"),
                          "mode": mode, "reason": msg})
 
 
@@ -1498,7 +1525,8 @@ class Handler(BaseHTTPRequestHandler):
                 # 隔离区列表 + 审计日志 + 可用性（授权目录为空 / 不可写时前端要引导去飞牛应用设置）
                 roots = _quarantine_roots(self._uid())
                 writable = [quarantine.writable(r) for r in roots]
-                items = quarantine.list_items(roots)
+                vis = path_allowed_for(self._uid())
+                items = [it for it in quarantine.list_items(roots) if vis(it.get("orig"))]
                 for it in items:
                     try:
                         it["can_restore"] = not os.path.lexists(it.get("orig") or "")
@@ -1510,7 +1538,8 @@ class Handler(BaseHTTPRequestHandler):
                     "roots": roots, "any_writable": any(writable),
                     "roots_detail": [{"root": r, "writable": bool(w)} for r, w in zip(roots, writable)],
                     "dirname": quarantine.QUARANTINE_DIRNAME, "suffix": quarantine.SUFFIX,
-                    "log": quarantine.log_tail(DATA_DIR, 100),
+                    "log": [{k: event[k] for k in ("ts", "action", "path", "reason", "rolled_back") if k in event}
+                            for event in quarantine.log_tail(DATA_DIR, 100) if vis(event.get("path"))],
                 })
             if path == "/api/update/status":
                 return self._json(update_all_status())
@@ -1550,25 +1579,24 @@ class Handler(BaseHTTPRequestHandler):
                 p = body.get("path") or ""
                 if not p:
                     return self._json({"ok": False, "code": "bad_request", "message": "缺少 path"}, HTTPStatus.BAD_REQUEST)
-                meta = _finding_meta(p, body.get("sha256"))
-                # 旧版按 path 隔离：有 sha256 就带上身份核对（VA-01），没有则退化为 size+mtime
-                expect = {"sha256": body.get("sha256") or meta.get("sha256") or "",
-                          "size": meta.get("size"), "mtime": meta.get("mtime")}
+                if not path_allowed_for(self._uid())(p):
+                    return self._json({"ok": False, "code": "not_authorized", "message": "文件不在授权范围内"}, HTTPStatus.FORBIDDEN)
+                d = _dets.by_path(p, body.get("sha256"))
+                if not d:
+                    return self._json({"ok": False, "code": "identity_required", "message": "找不到唯一且已授权的待处置检出，请重新扫描"}, HTTPStatus.CONFLICT)
                 try:
-                    r = quarantine.quarantine(DATA_DIR, p, roots, meta, expect=expect)
+                    r = quarantine_finding(d, roots)
                 except quarantine.QuarantineError as e:
                     code = HTTPStatus.CONFLICT if e.code in ("exists", "file_changed") else HTTPStatus.FORBIDDEN if e.code == "need_write_permission" else HTTPStatus.BAD_REQUEST
                     return self._json({"ok": False, "code": e.code, "message": e.message,
                                        "hint": quarantine.PERM_HINT if e.code == "need_write_permission" else None,
                                        "need_dir": getattr(e, "need_dir", None)}, code)
-                _findings[:] = [f for f in _findings if not (isinstance(f, dict) and (f.get("path") == p or (r.get("sha256") and f.get("sha256") == meta.get("sha256"))))]
-                _append_history({"kind": "quarantine", "action": "quarantine", "path": p, "to": r["qpath"], "size": r.get("size"), "signature": meta.get("signature"), "engine": meta.get("engine")})
                 return self._json({"ok": True, **r})
             if path == "/api/quarantine/restore":
                 roots = _quarantine_roots(self._uid())
                 qp = body.get("path") or body.get("qpath") or ""
                 try:
-                    r = quarantine.restore(DATA_DIR, qp, roots)
+                    r, _ = _dispose_quarantine(qp, roots, "restored")
                 except quarantine.QuarantineError as e:
                     code = HTTPStatus.CONFLICT if e.code in ("exists", "not_found") else HTTPStatus.FORBIDDEN if e.code == "need_write_permission" else HTTPStatus.BAD_REQUEST
                     return self._json({"ok": False, "code": e.code, "message": e.message,
@@ -1578,9 +1606,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True, **r})
             if path == "/api/settings":
                 saved = save_settings(body or {})
-                # 引擎开关变化 → 立即同步（关 ClamAV 就停掉 clamd 释放内存）
-                if "engine_av" in (body or {}) and not saved.get("engine_av", True):
-                    clamd.stop()
+                # 已开始的任务仍持有启动时的引擎配置；交给统一闲置回收。
                 return self._json({"ok": True, "settings": saved, "engines": engines_status()})
             if path == "/api/rules/import":
                 text = body.get("text") or ""
@@ -1657,7 +1683,7 @@ class Handler(BaseHTTPRequestHandler):
                 qp = (q.get("path") or [""])[0]
                 confirmed = (q.get("confirm") or ["0"])[0] == "1"
                 try:
-                    r = quarantine.delete(DATA_DIR, qp, roots, confirmed)
+                    r, _ = _dispose_quarantine(qp, roots, "deleted", confirmed=confirmed)
                 except quarantine.QuarantineError as e:
                     return self._json({"ok": False, "code": e.code, "message": e.message}, HTTPStatus.CONFLICT if e.code in ("exists", "confirm_required") else HTTPStatus.BAD_REQUEST)
                 _append_history({"kind": "quarantine", "action": "delete", "path": r.get("orig"), "qpath": qp})
@@ -1686,7 +1712,13 @@ def main():
             _append_history({"kind": "scan_interrupted", "scan_id": i, "error": "服务重启，任务被中断"})
     # VA-02：检出库与隔离区实际内容对账（崩溃在 move 与 set_quarantine 之间的窗口）
     try:
-        rec = _dets.reconcile_quarantine(quarantine.list_items(_quarantine_roots(None)))
+        completed = {}
+        for event in quarantine.log_tail(DATA_DIR, 10000):
+            action = event.get("action")
+            qp = event.get("from") if action == "restore" else event.get("qpath")
+            if qp and event.get("transaction") and action in ("restore", "delete"):
+                completed[(detmod.quarantine_id(qp), event["transaction"])] = "restored" if action == "restore" else "deleted"
+        rec = _dets.reconcile_quarantine(quarantine.list_items(_quarantine_roots(None)), completed)
         if rec["linked"] or rec["reopened"]:
             _append_history({"kind": "quarantine_reconciled", **rec})
     except Exception:  # noqa: BLE001 - 对账失败不阻断启动，下次重启再对

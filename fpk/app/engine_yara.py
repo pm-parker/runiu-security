@@ -138,20 +138,18 @@ def _parse_json(blob, paths):
     注：tags 不在输出里，严重度靠 meta.score + 规则名前缀判断。"""
     out = {}
     n = 0
-    try:
-        d = json.loads(blob) if blob.strip() else {}
-    except ValueError:
-        return out, 0
+    d = json.loads(blob)
+    allowed = set(paths)
     ms = d.get("matches") if isinstance(d, dict) else None
     if not isinstance(ms, list):
-        return out, 0
+        raise ValueError("matches 不是列表")
     for x in ms:
         if not isinstance(x, dict):
-            continue
+            raise ValueError("无效的命中记录")
         rule = x.get("rule") or ""
         fp = x.get("file") or x.get("path") or ""
-        if not rule or not fp:
-            continue
+        if not isinstance(rule, str) or not rule or not isinstance(fp, str) or fp not in allowed:
+            raise ValueError("无效的命中规则或文件")
         meta = x.get("meta")
         if not isinstance(meta, dict):
             meta = {}
@@ -182,12 +180,14 @@ def _severity(rule, meta):
     return "medium"
 
 
-def scan_batch(paths, on_spawn=None):
+def scan_batch(paths, on_spawn=None, *, on_process=None):
     """同步扫描一批文件。返回 ({path: [hit, ...]}, error_str)。
     实测要点（yr 1.25.0）：
     - 退出码恒为 0（命中/无命中/文件不存在都是 0），命中只能靠 JSON 输出判断，不能看返回码；
     - TARGET_PATH 只接受一个，多文件必须走 --scan-list 从 stdin 读路径（- 表示 stdin）；
     - -m 才输出 meta（description/score/author），-e 输出 namespace；tags 不输出。"""
+    if any("\n" in p or "\r" in p for p in paths):
+        return {}, "路径无法用 scan-list 表示"
     if not available() or not db_ready():
         return {}, "YARA-X 引擎未就绪（二进制或规则缺失）"
     rp = rules_path()
@@ -200,6 +200,8 @@ def scan_batch(paths, on_spawn=None):
                              stderr=subprocess.PIPE, env=_env(), cwd=data_dir())
     except OSError as e:
         return {}, "无法启动 yr：%s" % e
+    if on_process:
+        on_process(p)
     if on_spawn:
         on_spawn(p.pid)   # 让调用方在用户取消时能 kill 它（yr 收到 SIGTERM 会退出）
     try:
@@ -208,10 +210,15 @@ def scan_batch(paths, on_spawn=None):
         p.kill()
         p.communicate()
         return {}, "YARA-X 扫描超时（%ds）" % (BATCH_TIMEOUT + 30)
-    hits, _n = _parse_json((out or b"").decode("utf-8", "replace"), paths)
     if p.returncode != 0:
         err_txt = (err or b"").decode("utf-8", "replace").strip().splitlines()
-        return hits, "yr 退出码 %d：%s" % (p.returncode, err_txt[-1][:200] if err_txt else "")
+        return {}, "yr 退出码 %d：%s" % (p.returncode, err_txt[-1][:200] if err_txt else "")
+    if (err or b"").strip():
+        return {}, "YARA-X 未确认完整扫描：" + err.decode("utf-8", "replace")[-200:]
+    try:
+        hits, _ = _parse_json((out or b"").decode("utf-8"), paths)
+    except ValueError as exc:
+        return {}, "YARA-X 输出无效：" + str(exc)[:200]
     return hits, ""
 
 

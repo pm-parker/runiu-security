@@ -28,7 +28,9 @@ IN_MOVED_TO = 0x00000080
 IN_CREATE = 0x00000100
 IN_ISDIR = 0x40000000
 IN_Q_OVERFLOW = 0x00004000
-WATCH_MASK = IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_MODIFY
+IN_IGNORED = 0x00008000
+IN_MOVE_SELF = 0x00000800
+WATCH_MASK = IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_MODIFY | IN_MOVE_SELF
 
 # 仅对这些扩展名入队（避免给每个 .jpg 写入都算一次事件）
 WATCH_EXT = {
@@ -94,17 +96,23 @@ class Inotify:
             e = ctypes.get_errno()
             raise OSError(e, os.strerror(e))
         self.wd_paths = {}
+        self.failures = 0
+
+    def _failed(self, _error=None):
+        self.failures += 1
 
     def add(self, path):
         """递归对一个目录树加 watch。返回加上的 watch 数。隔离区目录整棵跳过。"""
         n = 0
-        for dp, dns, _ in os.walk(path):
+        for dp, dns, _ in os.walk(path, onerror=self._failed):
             dns[:] = [d for d in dns if d not in SKIP_DIRS and not d.startswith("@")
                       and d not in QUARANTINE_DIRNAMES]
             wd = self.libc.inotify_add_watch(self.fd, dp.encode("utf-8", "surrogateescape"), WATCH_MASK)
             if wd >= 0:
                 self.wd_paths[wd] = dp
                 n += 1
+            else:
+                self._failed()
         return n
 
     def close(self):
@@ -134,8 +142,6 @@ def _event_iter(fd, timeout_ms=1000):
     try:
         buf = os.read(fd, 65536)
     except BlockingIOError:
-        return
-    except OSError:
         return
     off = 0
     while off + 16 <= len(buf):
@@ -176,13 +182,34 @@ def main():
         _write_exit(state_file, "inotify 不可用：" + detail, 3)
         return 3
 
-    total = 0
-    for r in roots:
+    coverage = {}
+    last_report = 0
+
+    def report(force=False):
+        nonlocal last_report
+        now = time.monotonic()
+        if not state_file or (not force and now - last_report < 5):
+            return
+        path = state_file + ".coverage"
+        tmp = path + ".%d.tmp" % os.getpid()
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"schema": 1, "pid": os.getpid(), "mono": now, "roots": coverage}, f)
+        os.replace(tmp, path)
+        last_report = now
+
+    def register(path):
+        before = ino.failures
         try:
-            if os.path.isdir(r):
-                total += ino.add(r)
+            n = ino.add(path)
         except OSError:
-            pass
+            return 0, "failed"
+        return n, ("failed" if not n else "partial" if ino.failures != before else "registered")
+
+    total = 0
+    for root in roots:
+        n, coverage[root] = register(root)
+        total += n
+    report(True)
     if total == 0:
         print("watcher: no watchable directory", file=sys.stderr)
         _write_exit(state_file, "授权目录没有可监控的子目录（可能已被移除或无读取权限）", 4)
@@ -201,22 +228,38 @@ def main():
     exit_reason = ""
     try:
         while True:
+            report()
             got = False
             for wd, mask, name in _event_iter(ino.fd):
                 got = True
+                report()
                 if mask & IN_Q_OVERFLOW:
+                    for root in coverage:
+                        if coverage[root] == "registered":
+                            coverage[root] = "partial"
+                    report(True)
                     print("watcher: inotify queue overflow, some events dropped", file=sys.stderr)
                     continue
+                base = ino.wd_paths.get(wd)
+                if mask & (IN_IGNORED | IN_MOVE_SELF):
+                    for root in coverage:
+                        if base and (root == base or base.startswith(root.rstrip("/") + "/")):
+                            coverage[root] = "failed" if base == root else "partial"
+                    ino.wd_paths.pop(wd, None)
+                    report(True)
+                    continue
                 if mask & IN_ISDIR:
-                    if name in QUARANTINE_DIRNAMES:
+                    if name in QUARANTINE_DIRNAMES or name in SKIP_DIRS or name.startswith("@") or not mask & (IN_MOVED_TO | IN_CREATE):
                         continue
                     # 新目录：补 watch（隔离区目录不补，防自激）
                     base = ino.wd_paths.get(wd)
                     if base and os.path.basename(base) not in QUARANTINE_DIRNAMES:
-                        try:
-                            ino.add(os.path.join(base, name))
-                        except OSError:
-                            pass
+                        _, result = register(os.path.join(base, name))
+                        if result != "registered":
+                            for root in coverage:
+                                if coverage[root] == "registered" and (root == base or base.startswith(root.rstrip("/") + "/")):
+                                    coverage[root] = "partial"
+                            report(True)
                     continue
                 if not _interesting(name) or name.endswith(".runiu"):
                     continue

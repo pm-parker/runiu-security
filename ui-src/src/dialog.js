@@ -12,7 +12,9 @@ export const dlg = reactive({
 /** 注入：取当前焦点元素 / 恢复焦点。App 在启动时接上真实 DOM；测试留空。 */
 export const focusHooks = { get: () => null, restore: () => {} }
 
+let owner = 0
 export function closeModal() {
+  owner++
   dlg.open = false
   dlg._onConfirm = null
   dlg.busy = false
@@ -23,6 +25,7 @@ export function closeModal() {
 }
 
 function openModal(o) {
+  owner++
   if (!dlg.open) dlg._focusBack = focusHooks.get()
   Object.assign(dlg, {
     open: true, title: o.title || '', eyebrow: o.eyebrow || '操作确认', body: o.body || '',
@@ -42,16 +45,20 @@ export function modal({ title, body, footer = '', eyebrow = '操作确认' }) {
 }
 
 export async function _dlgConfirm() {
+  if (dlg.busy) return
+  const current = owner
   const cb = dlg._onConfirm
   if (!cb) return closeModal()
+  dlg.error = ''
   dlg.busy = true
   try {
     // U2：按回执关框——onConfirm 返回 false（或抛出）则留框让用户看到错误/重试；返回其他值（含 undefined）则关框。
     // 这样每个调用点只需在失败分支 return false，不必自己记 closeModal。
     const r = await cb()
+    if (current !== owner) return
     if (r === false) { dlg.error = dlg.error || '操作失败，请重试'; return }
     closeModal()
   } catch (e) {
-    dlg.error = String(e?.message || e || '操作失败')
-  } finally { dlg.busy = false }
+    if (current === owner) dlg.error = String(e?.message || e || '操作失败')
+  } finally { if (current === owner) dlg.busy = false }
 }

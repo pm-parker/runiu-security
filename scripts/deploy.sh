@@ -23,14 +23,13 @@ build() {
   [ -f app/ui/index.html ] && [ -d app/ui/assets ] || { echo "app/ui 缺 Vue 构建产物（先 cd ui-src && npm run build）" >&2; exit 1; }
   # 版本号随包：server /api/health 读 app/VERSION（飞牛不把 manifest 装进应用目录）
   printf '%s\n' "$VER" > app/VERSION
-  # 清理多次构建残留的旧 hash 产物，只保留 index.html 实际引用的
-  (cd app/ui && for f in assets/*; do grep -q "$(basename "$f")" index.html || rm -f "$f"; done)
   # 用 scripts/pack-fpk.py：fnpack build --directory . 不写 checksum；pack-fpk.py 按验证过的
   # 结构（app.tgz + manifest + cmd/config + ICON，checksum=app.tgz md5）打包到 dist/
   python3 "$ROOT/scripts/pack-fpk.py" "$VER"
   local built
   built="$ROOT/dist/$NAME-$VER.fpk"
   [ -f "$built" ] || { echo "pack-fpk 没有产出 $built" >&2; exit 1; }
+  python3 "$ROOT/scripts/check_package_ui.py" --mode smoke "$built"
   rm -f "$OUT"; cp -f "$built" "$OUT"
   ls -la "$OUT"
 }
@@ -47,7 +46,6 @@ case "${1:-}" in
       (cd "$ROOT/ui-src" && npm run build >/dev/null 2>&1) || { echo "ui-src build FAILED" >&2; exit 1; }
     fi
     printf '%s\n' "$VER" > app/VERSION
-    (cd app/ui && for f in assets/*; do grep -q "$(basename "$f")" index.html || rm -f "$f"; done)
     # 运行态垃圾绝不能进包：本地沙箱跑出来的库副本/历史/日志/缓存会让包体积翻倍且泄状态
     rm -rf app/var app/appdata app/__pycache__ "$FPK"/*.fpk
     mkdir -p wizard
@@ -56,8 +54,8 @@ case "${1:-}" in
     fnpack cert status | head -3
     fnpack build
     mkdir -p "$ROOT/dist"
-    mv -f runiu-security.fpk "$ROOT/dist/$NAME-$VER.fpk"
-    python3 - "$ROOT/dist/$NAME-$VER.fpk" <<'PY'
+    python3 "$ROOT/scripts/check_package_ui.py" --mode release runiu-security.fpk
+    python3 - runiu-security.fpk <<'PY'
 import hashlib, io, json, sys, tarfile
 p = sys.argv[1]
 ok = True
@@ -87,6 +85,7 @@ with tarfile.open(p) as t:
 print("RELEASE PACKAGE:", "PASS" if ok else "FAIL")
 sys.exit(0 if ok else 1)
 PY
+    mv -f runiu-security.fpk "$ROOT/dist/$NAME-$VER.fpk"
     ls -la "$ROOT/dist/$NAME-$VER.fpk"
     exit 0 ;;
   --build) build; exit 0 ;;

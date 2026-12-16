@@ -1,8 +1,11 @@
 <script setup>
 /* 2 · 扫描中心：三种方式入口 + 当前任务（实时进度）+ 扫描历史 */
 import { watch, ref, computed, onMounted, onBeforeUnmount } from 'vue'
-import { store, hasEngine, icon, fmt, num, MODE_LABEL, SCAN_STATE_LABEL, scanTerminal, refreshActive, onPoll, ensurePoll, toast, confirm } from '../core.js'
+import { store, hasEngine, icon, fmt, num, MODE_LABEL, SCAN_STATE_LABEL, scanTerminal, refreshActive, onPoll, startedScan, scanCommandText, scanControl, toast } from '../core.js'
 import { get, post } from '../api.js'
+import { coverageNotice, progressOf } from '../scanOutcome.js'
+import { useList } from '../useList.js'
+import { goto } from '../router.js'
 import Ic from '../components/Ic.vue'
 import Badge from '../components/Badge.vue'
 import Empty from '../components/Empty.vue'
@@ -39,39 +42,25 @@ async function start(mode, dirId) {
   try {
     const r = await post('/scans', mode === 'custom' ? { mode, targetDirectoryId: dirId } : { mode })
     if (!r.ok) return toast(r.error.message || '启动失败')
-    store.active = r.data
-    ensurePoll(true)
+    startedScan(r.data)
     await refreshActive()
   } finally { starting.value = '' }
 }
-async function control(op) {
-  const a = active.value
-  if (!a) return
-  if (op === 'stop') {
-    confirm({
-      title: '停止本次扫描？', confirmLabel: '停止扫描', danger: true,
-      body: `<p>已处理的文件计数（已扫 ${num(a.scannedFiles)}、跳过 ${num(a.skippedFiles)}、检出 ${a.detectedFiles}）和检出记录会保留，未检查部分不再执行。</p>`,
-      onConfirm: async () => { const r = await post(`/scans/${encodeURIComponent(a.id)}/actions`, { action: 'stop' }); if (!r.ok) { toast(r.error.message, 'danger'); return false } await refreshActive() }, // U2：失败留框
-    })
-    return
-  }
-  const r = await post(`/scans/${encodeURIComponent(a.id)}/actions`, { action: op })
-  if (!r.ok) toast(r.error.message)
-  await refreshActive()
+const busy = computed(() => scanCommandText(active.value))
+const taskPanel = ref(null)
+function focusTask() {
+  taskPanel.value?.scrollIntoView({ block: 'start' })
+  taskPanel.value?.focus({ preventScroll: true })
 }
+defineExpose({ focusTask })
 
 /* 历史 */
-const history = ref({ items: [], loading: true, err: '' })
-async function loadHistory() {
-  const r = await get('/scans?limit=50')
-  history.value.loading = false
-  if (!r.ok) { history.value.err = r.error.message; return }
-  history.value.items = (r.data.items || []).filter((s) => scanTerminal(s)).sort((a, b) => String(b.finishedAt).localeCompare(String(a.finishedAt)))
-}
-const unsub = onPoll(() => { loadHistory() })
-onMounted(loadHistory)
-onBeforeUnmount(unsub)
-const pct = computed(() => Math.max(0, Math.min(100, Math.round(+active.value?.progressPercent || 0))))
+const history = useList(() => get('/scans?limit=50'), {
+  map: d => (d.items || []).filter(scanTerminal).sort((a,b) => String(b.finishedAt).localeCompare(String(a.finishedAt))),
+})
+onPoll(() => { void history.load() })
+onMounted(history.load)
+const pct = computed(() => progressOf(active.value))
 const scopeLabel = (s) => s.mode === 'custom' ? (s.resolvedDisplayPaths?.[0] || '指定目录') : MODE_LABEL[s.mode]
 
 /* 真 modal 同步：state 开合 → showModal()/close()（open 属性会挤占文档流） */
@@ -101,18 +90,19 @@ watch(() => picker.open, (v) => {
     <div v-if="disabledReason" class="ops-note"><Ic k="info" :n="16" /><span>{{ disabledReason }}</span></div>
     <div class="ops-note"><Ic k="info" :n="16" /><span>快速扫描只检查可执行文件；全盘扫描遍历已授权的数据卷。超过单文件上限的文件将跳过。</span></div>
 
-    <section class="panel ops-panel">
-      <div class="panel-head"><div><h2>当前任务</h2><p v-if="active">{{ active.state === 'paused' ? '已暂停' : SCAN_STATE_LABEL[active.state] || '进行中' }}</p><p v-else>扫描队列空闲</p></div>
+    <section id="current-task" ref="taskPanel" tabindex="-1" aria-label="当前任务" style="scroll-margin-top: 6rem" class="panel ops-panel">
+      <div class="panel-head"><div><h2>当前任务</h2><p role="status" v-if="active">{{ busy || SCAN_STATE_LABEL[active.state] || '进行中' }}</p><p v-else>扫描队列空闲</p></div>
         <div v-if="active" class="panel-trailing">
-          <button type="button" class="btn" @click="control(active.state === 'paused' ? 'resume' : 'pause')"><Ic :k="active.state === 'paused' ? 'play' : 'pause'" :n="16" />{{ active.state === 'paused' ? '继续' : '暂停' }}</button>
-          <button type="button" class="btn danger" @click="control('stop')"><Ic k="square" :n="16" />停止</button>
+          <button type="button" class="btn" :disabled="!!busy" @click="scanControl(active, active.state === 'paused' ? 'resume' : 'pause')"><Ic :k="active.state === 'paused' ? 'play' : 'pause'" :n="16" />{{ active.state === 'paused' ? '继续' : '暂停' }}</button>
+          <button type="button" class="btn danger" :disabled="!!busy" @click="scanControl(active, 'stop')"><Ic k="square" :n="16" />停止</button>
         </div>
       </div>
       <div v-if="active" class="ops-live">
-        <div class="ops-line"><strong>{{ scopeLabel(active) }}<span v-if="active.mode === 'full'"> · 授权数据卷</span></strong><b>{{ active.state === 'paused' ? '已暂停 ' : '' }}{{ pct }}%</b></div>
-        <progress max="100" :value="pct" aria-label="扫描进度"></progress>
+        <div class="ops-line"><strong>{{ scopeLabel(active) }}<span v-if="active.mode === 'full'"> · 授权数据卷</span></strong><b>{{ active.state === 'paused' ? '已暂停 ' : '' }}{{ pct === null ? '进度未知' : pct + '%' }}</b></div>
+        <progress max="100" :value="pct ?? undefined" aria-label="扫描进度"></progress>
         <div class="ops-file mono">{{ active.currentFilePath || (active.state === 'queued' ? '正在排队…' : '正在枚举文件…') }}</div>
-        <div class="ops-counts">已扫描 <b>{{ num(active.scannedFiles) }}</b> 跳过 <b>{{ num(active.skippedFiles) }}</b> 检出 <b>{{ active.detectedFiles }}</b></div>
+        <p v-if="coverageNotice(active)" class="ops-note adm-warn">{{ coverageNotice(active) }}</p>
+        <div class="ops-counts">已处理 <b>{{ num(active.scannedFiles) }}</b> 跳过 <b>{{ num(active.skippedFiles) }}</b> 检出 <b>{{ active.detectedFiles }}</b></div>
         <div class="ops-counts" v-if="active.snapshot">引擎 <b>{{ [active.snapshot.clamav && 'ClamAV', active.snapshot.yaraX && 'YARA-X'].filter(Boolean).join(' + ') || '无' }}</b> 单文件上限 <b>{{ active.snapshot.maxFileMiB }} MiB</b></div>
       </div>
       <Empty v-else-if="!store.ready" title="加载中" />
@@ -121,16 +111,17 @@ watch(() => picker.open, (v) => {
 
     <section class="panel ops-panel">
       <div class="panel-head"><div><h2>扫描历史</h2><p>按结束时间排列</p></div></div>
-      <div v-if="history.err" class="ops-note"><Ic k="alert" :n="16" /><span>{{ history.err }}</span></div>
+      <div v-if="history.refreshFailed" class="ops-note adm-warn">刷新失败：{{ history.refreshFailed }}。已保留上次数据。<button type="button" class="btn quiet" @click="history.load">重试</button></div>
+      <Empty v-if="history.err" title="加载失败" :body="history.err" retry-label="重试" @retry="history.load" />
       <Empty v-else-if="history.loading" title="加载中" />
       <Empty v-else-if="!history.items.length" title="暂无扫描记录" body="启动扫描后，完成或停止的任务会显示在这里。" />
       <div v-else class="table-wrap"><table class="ops-table"><thead><tr><th>完成时间</th><th>扫描范围</th><th>结果</th><th>已扫 / 跳过</th><th>检出</th></tr></thead>
         <tbody><tr v-for="s in history.items" :key="s.id">
           <td class="mono">{{ fmt(s.finishedAt) }}</td>
           <td><strong>{{ MODE_LABEL[s.mode] }}</strong><small>{{ s.mode === 'custom' ? (s.resolvedDisplayPaths || []).join('、') : (s.mode === 'full' ? '授权数据卷' : '授权目录 · 可执行文件') }}</small></td>
-          <td><Badge :tone="s.state === 'completed' ? 'ok' : 'neutral'">{{ s.state === 'completed' ? '已完成' : SCAN_STATE_LABEL[s.state] }}</Badge></td>
+          <td><Badge :tone="coverageNotice(s) ? 'warn' : s.state === 'completed' ? 'ok' : 'neutral'">{{ SCAN_STATE_LABEL[s.state] || s.state }}</Badge><small v-if="coverageNotice(s)" class="adm-warn">{{ coverageNotice(s) }}</small></td>
           <td class="mono">{{ num(s.scannedFiles) }} / {{ num(s.skippedFiles) }}</td>
-          <td>{{ s.detectedFiles }} <button v-if="s.detectedFiles" type="button" class="btn quiet" @click="$router !== undefined || (location.hash = 'threats')">查看威胁</button></td>
+          <td>{{ s.detectedFiles }} <button v-if="s.detectedFiles" type="button" class="btn quiet" @click="goto('threats', { scanId: s.id })">查看威胁</button></td>
         </tr></tbody></table></div>
     </section>
 

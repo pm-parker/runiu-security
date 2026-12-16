@@ -6,6 +6,7 @@
 ② 无 meta 孤儿有正式找回入口：restore(orig_override=...)，服务端不静默落到反推位置。
 ③ 重启对账：崩溃在 move 与 set_quarantine 之间 → 补关联；检出声称已隔离但隔离区无此文件 → 退回待处置。
 """
+import hashlib
 import os
 import sys
 import tempfile
@@ -36,7 +37,7 @@ class QuarantineRecoverTests(unittest.TestCase):
 
     def _q(self):
         return quarantine.quarantine(str(self.data), str(self.target), [str(self.root)],
-                                     {'sha256': 'ab' * 32, 'signature': 'Sig'}, expect=None)
+                                     {'sha256': hashlib.sha256(self.target.read_bytes()).hexdigest(), 'signature': 'Sig'}, expect=None)
 
     def _qdir(self):
         return self.root / quarantine.QUARANTINE_DIRNAME
@@ -57,9 +58,13 @@ class QuarantineRecoverTests(unittest.TestCase):
 
     def test_meta_write_and_rollback_both_fail_keeps_file_recoverable(self):
         # 极端：meta 写不了 + 原目录突然不可写。文件留在隔离区，但错误里带 qpath，审计日志带 orig+sha256
+        move = quarantine.move
+        def fail_rollback(src, dst):
+            if Path(dst) == self.target:
+                raise OSError(13, 'denied')
+            return move(src, dst)
         with patch.object(quarantine, '_write_meta', side_effect=quarantine.QuarantineError('io_error', 'disk full')), \
-             patch.object(quarantine, 'move', side_effect=OSError(13, 'denied')) as mv:
-            mv.side_effect = [None, OSError(13, 'denied')]  # 第一次 move 成功，回滚失败
+             patch.object(quarantine, 'move', side_effect=fail_rollback):
             with self.assertRaises(quarantine.QuarantineError) as cm:
                 self._q()
         self.assertEqual(cm.exception.code, 'io_error')
@@ -67,9 +72,9 @@ class QuarantineRecoverTests(unittest.TestCase):
         log = quarantine.log_tail(str(self.data))
         self.assertEqual(log[-1]['rolled_back'], False)
         self.assertEqual(log[-1]['path'], str(self.target))
-        self.assertEqual(log[-1]['sha256'], 'ab' * 32)
+        self.assertEqual(log[-1]['sha256'], hashlib.sha256(b'evil payload').hexdigest())
         # 审计日志里的 orig 是找回线索：无 meta 的孤儿能从列表看到并走 override 恢复
-        self.assertEqual(log[-1]['qpath'], str(self._qdir() / 'vol' / 'a.exe.runiu'))
+        self.assertEqual(Path(log[-1]['qpath']).read_bytes(), b'evil payload')
 
     # ---------- ② 孤儿的正式找回入口 ----------
     def _make_orphan(self):

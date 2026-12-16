@@ -12,23 +12,30 @@ const checking = ref(false), installing = ref(false)
 const check = ref(null)  // { status, availableVersion, checkedAt }
 const job = ref(null)    // 安装任务（轮询到终态）
 let jobTimer = null
-let jobRetry = 0          // 弱网退避计数：非 404 错误不能卡死在「安装中」
+const jobRetry = ref(0)
+let disposed = false, generation = 0, loading = false
 
 async function load() {
+  loading = true
+  const request = ++generation
   const [d, l] = await Promise.all([get('/definitions'), get('/definitions/logs')])
+  if (request === generation) loading = false
+  if (disposed || request !== generation) return
   if (d.ok) defs.value = d.data
   logs.value.loading = false
   if (l.ok) logs.value.items = l.data.items || []
   if (d.ok && d.data.activeInstallJobId) follow(d.data.activeInstallJobId)
 }
 onMounted(load)
-onPoll(() => { if (!job.value) load() })
-onBeforeUnmount(() => { if (jobTimer) clearTimeout(jobTimer) })
+onPoll(() => { if (!loading && !job.value && !installing.value && !checking.value) load() })
+onBeforeUnmount(() => { disposed = true; clearTimeout(jobTimer) })
 
 async function doCheck() {
+  if (disposed || checking.value || installing.value || job.value) return
   checking.value = true
   try {
     const r = await post('/definitions/check')
+    if (disposed) return
     checking.value = false
     if (!r.ok) { toast(r.error.message || '检查失败', 'danger'); return }
     check.value = r.data
@@ -38,9 +45,12 @@ async function doCheck() {
   } catch { checking.value = false }
 }
 async function install() {
+  if (disposed || checking.value || installing.value || job.value) return
+  generation++; loading = false
   installing.value = true
   try {
     const r = await post('/definitions/install', { version: check.value?.availableVersion })
+    if (disposed) return
     installing.value = false
     if (!r.ok) {
       // 409（INSTALL_IN_PROGRESS / UPDATE_BUSY）带 jobId：不要只 toast，要接管那个任务继续展示进度
@@ -51,18 +61,26 @@ async function install() {
     follow(r.data.id)
   } catch { installing.value = false }
 }
-async function follow(id) {
+function follow(id) {
+  if (disposed || !id || job.value) return
+  generation++; loading = false
+  jobRetry.value = 0
+  job.value = { id, state: 'queued', version: check.value?.availableVersion }
+  pollJob(id)
+}
+async function pollJob(id) {
   const r = await get(`/definitions/jobs/${encodeURIComponent(id)}`)
+  if (disposed || job.value?.id !== id) return
   if (!r.ok) {
     // 404 = 任务不存在（服务重启丢了内存 job）→ 终止；其他错误（网络/5xx）→ 退避续查，上限 30s
-    if (r.status === 404) { job.value = null; toast(r.error.message || '安装任务不存在'); await load(); return }
-    jobRetry += 1
-    jobTimer = setTimeout(() => follow(id), Math.min(30000, 1000 * 2 ** jobRetry))
+    if (r.status === 404) { job.value = null; toast(r.error.message || '安装任务不存在'); return }
+    jobRetry.value += 1
+    jobTimer = setTimeout(() => pollJob(id), Math.min(30000, 1000 * 2 ** jobRetry.value))
     return
   }
-  jobRetry = 0
-  job.value = r.data
-  if (['queued', 'running'].includes(r.data.state)) { jobTimer = setTimeout(() => follow(id), 1500); return }
+  jobRetry.value = 0
+  job.value = { ...r.data, id }
+  if (['queued', 'running'].includes(r.data.state)) { jobTimer = setTimeout(() => pollJob(id), 1500); return }
   job.value = null
   const e = r.data.error
   // 后端引擎 key 是 clamav/yara；api.js 的 ENGINE_LABEL 用 yaraX（扫描快照命名）
@@ -85,7 +103,7 @@ function showLog(l) {
     <section class="panel adm-release">
       <div class="adm-emblem"><Ic k="database" :n="30" /></div>
       <div><div class="adm-label">当前病毒库</div><h2 class="mono">{{ defs?.currentVersion || (defs ? '—' : '加载中') }}</h2><p>安装时间 {{ defs?.installedAt ? fmt(defs.installedAt) : '—' }}</p></div>
-      <Badge :tone="available ? 'warn' : checkFailed ? 'danger' : check ? 'ok' : 'neutral'">{{ available ? '有可用更新' : checkFailed ? '检查失败' : check ? '已是最新' : job ? '安装中' : defs ? '已就绪' : '待检查' }}</Badge>
+      <Badge :tone="available ? 'warn' : checkFailed ? 'danger' : check ? 'ok' : 'neutral'">{{ job ? '安装中' : available ? '有可用更新' : checkFailed ? '检查失败' : check ? '已是最新' : defs ? '已就绪' : '待检查' }}</Badge>
     </section>
 
     <section class="panel adm-panel">
@@ -100,7 +118,7 @@ function showLog(l) {
         <div v-else class="ops-note"><Ic :k="available ? 'refresh' : 'info'" :n="16" /><span>{{ available ? `可更新至 ${check.availableVersion}。` : check ? '病毒库已是最新版本。' : '检查 ClamAV 病毒库与 YARA 规则库是否有更新。' }}</span></div>
         <div class="adm-buttons">
           <button type="button" class="btn" :class="available ? '' : 'primary'" :disabled="checking || installing || !!job" @click="doCheck"><Ic k="refresh" :n="16" />{{ checking ? '检查中…' : '检查更新' }}</button>
-          <button v-if="available" type="button" class="btn primary" :disabled="installing || !!job" @click="install"><Ic k="download" :n="16" />{{ installing ? '提交中…' : '更新病毒库' }}</button>
+          <button v-if="available" type="button" class="btn primary" :disabled="checking || installing || !!job" @click="install"><Ic k="download" :n="16" />{{ installing ? '提交中…' : '更新病毒库' }}</button>
         </div>
       </div>
     </section>

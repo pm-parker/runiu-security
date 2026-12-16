@@ -48,6 +48,7 @@ function validate() {
   return ''
 }
 async function save() {
+  if (form.saving) return
   const err = validate()
   if (err) { form.err = err; return }
   form.saving = true; form.err = ''
@@ -56,9 +57,9 @@ async function save() {
     if (form.mode === 'custom') body.targetDirectoryId = form.dirId
     const r = form.id ? await patch('/schedules/' + encodeURIComponent(form.id), body) : await post('/schedules', Object.assign({ enabled: true }, body))
     if (!r.ok) { form.err = r.error.message; return }
-    form.open = false
     toast(form.id ? '计划已更新' : '计划已创建')
     await load()
+    form.open = false
   } finally { form.saving = false }
 }
 async function toggle(p, v) {
@@ -113,8 +114,8 @@ watch(() => picker.open, (v) => {
 
     <section class="panel ops-panel">
       <div class="panel-head"><div><h2>扫描计划</h2><p>共 {{ list.items.length }} 项 · 设备时区 {{ tz }}</p></div></div>
-      <Empty v-if="list.loading" title="加载中" />
       <div v-if="list.refreshFailed" class="ops-note adm-warn"><Ic k="alert" :n="16" /><span>刷新失败：{{ list.refreshFailed }}。已保留上次数据。</span><button type="button" class="btn quiet" @click="load">重试</button></div>
+      <Empty v-if="list.loading" title="加载中" />
       <Empty v-else-if="list.err" title="加载失败" :body="list.err" retry-label="重试" @retry="load" />
       <Empty v-else-if="!list.items.length" title="暂无定时计划" body="新增一个计划，设置扫描周期和范围。" />
       <div v-else class="table-wrap"><table class="ops-table"><thead><tr><th>计划 / 范围</th><th>执行周期</th><th>下次运行</th><th>状态</th><th>操作</th></tr></thead>
@@ -133,21 +134,21 @@ watch(() => picker.open, (v) => {
     <div class="ops-note"><Ic k="info" :n="16" /><span>计划由 NAS 按设备时区调度。已有任务或没有启用引擎时，本次跳过并记录原因。「立即运行」不改变排期。</span></div>
 
     <!-- 新建 / 编辑 -->
-    <dialog class="dialog" ref="plansFormDlg" @cancel.prevent="form.open = false">
-      <div class="dialog-head"><div><h2>{{ form.id ? '编辑计划' : '新增计划' }}</h2></div><button class="icon-btn" type="button" aria-label="关闭弹窗" @click="form.open = false"><Ic k="x" /></button></div>
+    <dialog class="dialog" ref="plansFormDlg" @cancel.prevent="!form.saving && (form.open = false)">
+      <div class="dialog-head"><div><h2>{{ form.id ? '编辑计划' : '新增计划' }}</h2></div><button class="icon-btn" type="button" aria-label="关闭弹窗" :disabled="form.saving" @click="form.open = false"><Ic k="x" /></button></div>
       <form id="ops-plan" class="ops-form dialog-body" @submit.prevent="save">
-        <label class="field ops-field"><span>计划名称</span><input v-model="form.name" maxlength="50" required placeholder="例如：共享目录夜间检查"></label>
-        <label class="field ops-field"><span>扫描方式</span><select v-model="form.mode"><option v-for="[v, t] in MODE_OPTS" :key="v" :value="v">{{ t }}</option></select></label>
+        <label class="field ops-field"><span>计划名称</span><input :disabled="form.saving" v-model="form.name" maxlength="50" required placeholder="例如：共享目录夜间检查"></label>
+        <label class="field ops-field"><span>扫描方式</span><select :disabled="form.saving" v-model="form.mode"><option v-for="[v, t] in MODE_OPTS" :key="v" :value="v">{{ t }}</option></select></label>
         <div class="ops-field" v-if="needDir">
           <span>扫描目录</span>
-          <div class="ops-actions"><input class="mono" :value="form.dirLabel" readonly placeholder="未选择" :required="needDir"><button type="button" class="btn" @click="openPicker"><Ic k="folder" :n="14" />选择目录</button></div>
+          <div class="ops-actions"><input class="mono" :value="form.dirLabel" readonly placeholder="未选择" :required="needDir"><button type="button" class="btn" :disabled="form.saving" @click="openPicker"><Ic k="folder" :n="14" />选择目录</button></div>
         </div>
-        <label class="field ops-field"><span>执行周期</span><select v-model="form.frequency"><option v-for="[v, t] in FREQ_OPTS" :key="v" :value="v">{{ t }}</option></select></label>
-        <label v-if="form.frequency === 'weekly'" class="field ops-field"><span>星期</span><select v-model.number="form.weekday"><option v-for="(d, i) in DOW" :key="i" :value="i">星期{{ d.replace('周', '') }}</option></select></label>
-        <label class="field ops-field"><span>执行时间（设备本地）</span><input v-model="form.time" type="time" required></label>
+        <label class="field ops-field"><span>执行周期</span><select :disabled="form.saving" v-model="form.frequency"><option v-for="[v, t] in FREQ_OPTS" :key="v" :value="v">{{ t }}</option></select></label>
+        <label v-if="form.frequency === 'weekly'" class="field ops-field"><span>星期</span><select :disabled="form.saving" v-model.number="form.weekday"><option v-for="(d, i) in DOW" :key="i" :value="i">星期{{ d.replace('周', '') }}</option></select></label>
+        <label class="field ops-field"><span>执行时间（设备本地）</span><input :disabled="form.saving" v-model="form.time" type="time" required></label>
         <div v-if="form.err" class="ops-note adm-warn"><Ic k="alert" :n="16" /><span>{{ form.err }}</span></div>
       </form>
-      <div class="dialog-footer"><button type="button" class="btn" @click="form.open = false">取消</button><button type="submit" form="ops-plan" class="btn primary" :disabled="form.saving">{{ form.saving ? '保存中…' : '保存计划' }}</button></div>
+      <div class="dialog-footer"><button type="button" class="btn" :disabled="form.saving" @click="form.open = false">取消</button><button type="submit" form="ops-plan" class="btn primary" :disabled="form.saving">{{ form.saving ? '保存中…' : '保存计划' }}</button></div>
     </dialog>
 
     <!-- 嵌套目录选择 -->

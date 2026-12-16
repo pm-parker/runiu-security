@@ -88,4 +88,4 @@ DEFEND_SOCKET=/tmp/app.sock python3 fpk/app/server.py
 
 ## License
 
-源码 MIT。引擎遵循各自上游许可：ClamAV（GPL-3，YARA 规则集来自 yara-forge，GPL-3）、YARA-X（BSD-3，VirusTotal）。
+项目源码标注为 MIT。随包第三方组件分别遵守其上游许可：[ClamAV](https://github.com/Cisco-Talos/clamav/blob/main/COPYING.txt) 为 GPLv2，[YARA-X](https://github.com/VirusTotal/yara-x/blob/main/LICENSE) 为 BSD-3-Clause。引擎许可不自动覆盖病毒库、YARA 规则合集或其中每条规则；正式分发前应核对实际版本的许可证、版权声明及规则/特征来源。

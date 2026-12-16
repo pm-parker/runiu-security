@@ -174,6 +174,10 @@ class ScanStore:
             t = self.tasks.get(tid)
             if not t:
                 return None
+            if t.get("state") in TERMINAL:
+                return dict(t)
+            if t.get("state") == "stopping" and kw.get("state") in NON_TERMINAL:
+                kw.pop("state")
             t.update(kw)
             self.save()
             return dict(t)
@@ -192,7 +196,7 @@ class ScanStore:
             if stop_reason:
                 t["stop_reason"] = stop_reason
             if counts:
-                t.update({k: v for k, v in counts.items() if k in ("scanned_files", "skipped_files", "detected_files", "progress_percent")})
+                t.update({k: v for k, v in counts.items() if k in ("scanned_files", "skipped_files", "detected_files", "progress_percent", "engine_stats")})
             self.save()
             return dict(t)
 
