@@ -140,6 +140,9 @@ async function tick() {
 const TERMINAL = new Set(['completed', 'stopped', 'failed'])
 export function scanTerminal(s) { return !s || TERMINAL.has(s.state) }
 
+/** 顶栏任务条容器是否渲染：首载未返回前占位（避免任务条出现时推走下方内容），之后只在真有活动任务时渲染，空闲不留空白行。 */
+export function showTaskSlot(ready = store.ready, scan = store.active) { return !ready || !scanTerminal(scan) }
+
 /** 启动共享轮询：有活动任务 2s，否则 10s（总览轻量刷新）。后台标签降频由 tick 的 document.hidden 保证。 */
 let pollPeriod = 0
 export function ensurePoll(activeFast) {

@@ -36,6 +36,17 @@ class Entry(HTMLParser):
         self.local_script |= tag == 'script'
 
 
+OS_MIN_VERSION_FLOOR = (1, 2, 1200)   # 产品承诺的最低 fnOS 版本；manifest 里的 os_min_version 不得低于它
+
+
+def os_version_tuple(text):
+    """飞牛系统版本号形如 1.2.1202；只接受三段纯数字，其它写法一律拒绝而不是猜。"""
+    parts = text.strip().split('.')
+    if len(parts) != 3 or not all(p.isdigit() for p in parts):
+        raise ValueError(f'os_min_version must be N.N.N, got {text!r}')
+    return tuple(int(p) for p in parts)
+
+
 def required(tar, name):
     try:
         m = tar.getmember(name)
@@ -49,8 +60,15 @@ def required(tar, name):
 def verify(fileobj, mode):
     with tarfile.open(fileobj=fileobj) as outer:
         payload = outer.extractfile(required(outer, 'app.tgz')).read()
+        manifest = outer.extractfile(required(outer, 'manifest')).read().decode()
+        # fnpack 把 os_min_version 列为必填，漏掉或写错会在用户安装时才暴露；这里提前拦
+        m = re.search(r'^os_min_version[ \t]*=[ \t]*([^\s#]+)', manifest, re.M)
+        if not m:
+            raise ValueError('manifest missing os_min_version')
+        if os_version_tuple(m.group(1)) < OS_MIN_VERSION_FLOOR:
+            raise ValueError(f'os_min_version {m.group(1)} below required floor '
+                             f'{".".join(map(str, OS_MIN_VERSION_FLOOR))}')
         if mode == 'smoke':
-            manifest = outer.extractfile(required(outer, 'manifest')).read().decode()
             if not re.search(r'^checksum[ \t]*=[ \t]*' + hashlib.md5(payload).hexdigest() + r'[ \t]*$', manifest, re.M):
                 raise ValueError('manifest checksum mismatch')
         for name in ('ICON_256.PNG', 'cmd/main'):

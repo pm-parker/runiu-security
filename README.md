@@ -71,10 +71,17 @@ DEFEND_DEV=1 DEFEND_DEV_ROOTS=/tmp/scan-roots TRIM_PKGVAR=/tmp/pkgvar \
 DEFEND_SOCKET=/tmp/app.sock python3 fpk/app/server.py
 ```
 
+## 系统要求
+
+- **飞牛 fnOS ≥ 1.2.1202**（`fpk/manifest` 的 `os_min_version`，飞牛应用中心在安装/升级时硬校验，低于则报「system version too low」拒装）
+- x86_64；非 root 运行（飞牛包用户），不需要开启任何系统特权
+- 引擎二进制（ClamAV / YARA-X）随包内置，无需联网安装；仅病毒库/规则更新需要出网
+
 ## 发布物
 
 - fpk 安装包随版本放在懒猫网盘（不在 git 里）；git 只托管源码、脚本、文档
 - 版本号唯一来源：`fpk/manifest` 的 `version`，构建时写入 `fpk/app/VERSION`，server API 与 UI 都从这里读
+- `scripts/check_package_ui.py` 在打包阶段校验 `os_min_version` 存在且 ≥ 产品承诺下限（目前 1.2.1200，实际包填 1.2.1202）
 
 ## 版本里程碑
 
