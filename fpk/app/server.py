@@ -712,11 +712,38 @@ def _dedupe_watch_events(events):
     return out
 
 
+def _ensure_av_async():
+    """实时监控按需拉起 clamd（#3 C1 真机发现）。
+    ensure_av() 只在手动扫描前调；升级/重启后或 idle 停掉后，实时监控会永久退化到 YARA-only，
+    直到有人手动点一次扫描。这里在后台线程拉起（clamd.start 最多 180s，不能阻塞 2s 周期的 drain），
+    本批照常走：ping 失败 → av_errors → av_unavailable 事件，下一批就能用上。"""
+    if _av_waking[0]:
+        return
+    _av_waking[0] = True
+
+    def _run():
+        try:
+            ok, why = _engine.ensure_av()
+            if ok:
+                touch_av()
+            else:
+                _append_history({"kind": "av_start_failed", "mode": "realtime", "error": why[:200]})
+        except Exception as e:  # noqa: BLE001 - 拉起失败不能影响监控线程
+            _append_history({"kind": "av_start_failed", "mode": "realtime", "error": repr(e)[:200]})
+        finally:
+            _av_waking[0] = False
+
+    threading.Thread(target=_run, name="av-wake", daemon=True).start()
+
+
 def _scan_watch_batch(events):
     s = settings()
     ctl = _NullCtl(_watch_opts(s))
     if s.get("engine_yara", True):
         _engine.ensure_yara()   # 刷新 yara_unavailable（规则刚更新完时要重新变成就绪）
+    # 没装 clamd 二进制 / 已标不可用 / 引擎关 → 不拉起（ensure_av 对前两者会直接返回失败，这里避免每批写一条 av_start_failed）
+    if ctl.opts.get("use_av") and not _engine.av_unavailable and clamd.available() and not clamd.ping():
+        _ensure_av_async()
     n = 0
     for p, st in _dedupe_watch_events(events):
         hit = _engine._inspect(p, st, None, ctl.opts, ctl)
@@ -836,6 +863,7 @@ _sched = scheduler.Scheduler(DATA_DIR, _on_schedule)
 _av_lock = threading.Lock()
 _av_update_state = {"running": False, "started": None, "finished": None, "last_ok": None, "last_result": None, "log": []}
 _av_last_used = [0.0]   # monotonic，最后一次 clamd 被使用的时间
+_av_waking = [False]    # 实时监控已在后台拉起 clamd，不重复开线程
 
 
 def av_status():

@@ -9,6 +9,7 @@ import os
 import sys
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -24,10 +25,23 @@ import server  # noqa: E402
 EICAR = b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
 
 
+@contextmanager
+def _clamd():
+    """server.py 和 engine.py 各自 `import clamd`，是同一模块对象但 patch 的是名字绑定。
+    _scan_watch_batch 读 server.clamd，_inspect 读 engine.clamd —— 两处都要 patch 才是同一个 mock。"""
+    m = mock.MagicMock()
+    m.available.return_value = True
+    m.ping.return_value = True
+    m.scan_file.return_value = ("clean", "")
+    with mock.patch.object(server, "clamd", m), mock.patch.object(server.engine, "clamd", m):
+        yield m
+
+
 class _Base(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="c1-", dir=_CACHE))
         server._engine._yara_pending = []
+        server._av_waking[0] = False
         server._findings.clear()
         self.hist = []
         self.dets = []
@@ -36,6 +50,13 @@ class _Base(unittest.TestCase):
         p3 = mock.patch.object(server, "settings", return_value={"engine_av": True, "engine_yara": False})
         p4 = mock.patch.object(server._engine, "ensure_yara")
         p5 = mock.patch.object(server, "engine_yara")
+        # 拦住 Thread：ensure_av → clamd.start() 会真的去拉 clamd，测试里绝不能起真线程。
+        # AvWakeTests 直接断言 Thread 调用参数；其他类断言 wake 次数。
+        self.threads = []
+        p6 = mock.patch.object(server.threading, "Thread")
+        self.thr = p6.start()
+        self.addCleanup(p6.stop)
+        self.thr.side_effect = lambda **kw: (self.threads.append(kw) or mock.Mock())
         for p in (p1, p2, p3, p4, p5):
             p.start()
             self.addCleanup(p.stop)
@@ -118,7 +139,8 @@ class AvUnavailableTests(_Base):
         f1.write_text("x")
         f2.write_text("y")
         # 走真实 _inspect：验证 engine 层在 ping 失败时计数（不再静默）
-        with mock.patch.object(server.engine, "clamd") as clamd:
+        with _clamd() as clamd:
+            clamd.available.return_value = True
             clamd.ping.return_value = False
             n = server._scan_watch_batch([{"path": str(f1)}, {"path": str(f2)}])
         self.assertEqual(n, 2)
@@ -126,11 +148,12 @@ class AvUnavailableTests(_Base):
         self.assertEqual(len(av), 1)
         self.assertEqual(av[0]["files"], 2)
         self.assertEqual(av[0]["av_errors"], 2)
+        self.assertEqual(len(self.threads), 1, "clamd 掉线时应触发一次后台拉起")
 
     def test_clamd_up_emits_no_av_unavailable(self):
         f = self.tmp / "clean.txt"
         f.write_text("clean")
-        with mock.patch.object(server.engine, "clamd") as clamd:
+        with _clamd() as clamd:
             clamd.ping.return_value = True
             clamd.scan_file.return_value = ("clean", "")
             server._scan_watch_batch([{"path": str(f)}])
@@ -141,7 +164,7 @@ class AvUnavailableTests(_Base):
         f = self.tmp / "a.txt"
         f.write_text("x")
         with mock.patch.object(server, "settings", return_value={"engine_av": False, "engine_yara": False}), \
-             mock.patch.object(server.engine, "clamd") as clamd:
+             _clamd() as clamd:
             clamd.ping.return_value = False
             server._scan_watch_batch([{"path": str(f)}])
         self.assertEqual([h for h in self.hist if h.get("kind") == "av_unavailable"], [])
@@ -152,10 +175,78 @@ class AvUnavailableTests(_Base):
         f = self.tmp / "a.txt"
         f.write_text("x")
         with mock.patch.object(server._engine, "av_unavailable", True), \
-             mock.patch.object(server.engine, "clamd") as clamd:
+             _clamd() as clamd:
             clamd.ping.return_value = False
             server._scan_watch_batch([{"path": str(f)}])
         self.assertEqual([h for h in self.hist if h.get("kind") == "av_unavailable"], [])
+
+
+class AvWakeTests(_Base):
+    """真机发现（4.0.9）：ensure_av 只在手动扫描前调；升级/重启后或 idle 停掉后，
+    实时监控永久退化到 YARA-only，直到有人手动点一次扫描。现在 _scan_watch_batch 按需后台拉起。"""
+
+    def setUp(self):
+        super().setUp()
+        server._av_waking[0] = False
+
+    def _wait(self):
+        for kw in self.threads:
+            kw["target"]()
+
+    def test_clamd_down_triggers_background_wake(self):
+        f = self.tmp / "a.txt"
+        f.write_text("x")
+        with _clamd() as clamd:
+            clamd.available.return_value = True
+            clamd.ping.return_value = False
+            server._scan_watch_batch([{"path": str(f)}])
+        self.assertEqual(len(self.threads), 1)
+        self.assertEqual(self.threads[0]["name"], "av-wake")
+        self.assertTrue(self.threads[0]["daemon"])
+        # 本批不阻塞：ping 失败仍然记 av_unavailable，下一批才用得上 clamd
+        self.assertEqual(len([h for h in self.hist if h.get("kind") == "av_unavailable"]), 1)
+
+    def test_wake_success_touches_av_and_no_error_event(self):
+        server._av_waking[0] = True
+        with mock.patch.object(server, "touch_av") as t, \
+             mock.patch.object(server._engine, "ensure_av", return_value=(True, "")):
+            server._ensure_av_async()  # 已在拉起中 → 不重复开线程
+            self.assertEqual(len(self.threads), 0)
+            server._av_waking[0] = False
+            server._ensure_av_async()
+            self._wait()
+        t.assert_called_once()
+        self.assertEqual([h for h in self.hist if h.get("kind") == "av_start_failed"], [])
+        self.assertFalse(server._av_waking[0])
+
+    def test_wake_failure_emits_event_and_releases_flag(self):
+        with mock.patch.object(server._engine, "ensure_av", return_value=(False, "ClamAV 启动失败：xxx")):
+            server._ensure_av_async()
+            self._wait()
+        self.assertEqual(self.hist, [{"kind": "av_start_failed", "mode": "realtime", "error": "ClamAV 启动失败：xxx"}])
+        self.assertFalse(server._av_waking[0])
+
+    def test_wake_exception_is_contained(self):
+        with mock.patch.object(server._engine, "ensure_av", side_effect=OSError("nope")):
+            server._ensure_av_async()
+            self._wait()
+        self.assertEqual(self.hist[0]["kind"], "av_start_failed")
+        self.assertIn("OSError", self.hist[0]["error"])
+        self.assertFalse(server._av_waking[0])
+
+    def test_no_wake_when_clamd_up_or_av_disabled_or_flagged_or_missing(self):
+        f = self.tmp / "a.txt"
+        f.write_text("x")
+        # (ping, use_av, av_unavailable 已标, available)
+        for ping, use_av, flagged, avail in ((True, True, "", True), (False, False, "", True), (False, True, "X", True), (False, True, "", False)):
+            self.threads.clear()
+            with mock.patch.object(server, "settings", return_value={"engine_av": use_av, "engine_yara": False}), \
+                 mock.patch.object(server._engine, "av_unavailable", flagged), \
+                 _clamd() as clamd:
+                clamd.available.return_value = avail
+                clamd.ping.return_value = ping
+                server._scan_watch_batch([{"path": str(f)}])
+            self.assertEqual(self.threads, [], (ping, use_av, flagged, avail))
 
 
 if __name__ == "__main__":
