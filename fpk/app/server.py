@@ -173,10 +173,36 @@ def _append_history(entry):
 
 
 def _history(limit=50):
+    """末尾 limit 条**合法**记录（旧->新顺序）。从文件尾部倒序分块读，不解析整份（U3：history.jsonl
+    可长到几 MB，/overview 与 onPoll 每 2s 调一次，不能每轮全文读）。
+    与旧实现的有意差异：空行 / 坏 JSON 行跳过且不占 limit 名额（旧版坏 JSON 会让整批返回 []）；
+    limit<=0 返回 []（旧版 readlines()[-0:] 会返回全部，无调用方依赖）。"""
+    if limit <= 0:
+        return []
     try:
-        with open(HISTORY_FILE, "r", encoding="utf-8") as f:
-            lines = f.readlines()[-limit:]
-        return [json.loads(x) for x in lines if x.strip()]
+        with open(HISTORY_FILE, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            pos = f.tell()
+            chunk = 64 * 1024
+            tail = b""
+            # 倒着读直到够 limit 个非空行（多读一点无妨，下面再切）
+            while pos > 0 and tail.count(b"\n") <= limit:
+                step = min(chunk, pos)
+                pos -= step
+                f.seek(pos)
+                tail = f.read(step) + tail
+            lines = tail.split(b"\n")
+            if pos > 0:
+                lines = lines[1:]  # 第一个元素是被截断的残行（或空）
+            out = []
+            for raw in lines:
+                if not raw.strip():
+                    continue
+                try:
+                    out.append(json.loads(raw))
+                except ValueError:
+                    continue
+            return out[-limit:]
     except (OSError, ValueError):
         return []
 

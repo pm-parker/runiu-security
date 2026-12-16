@@ -34,6 +34,8 @@ jobs:
         run: python3 -B -m unittest discover -s tests -p test_realtime_dedup.py -v
       - name: 病毒库查检/安装状态如实上报回归（C3）
         run: python3 -B -m unittest discover -s tests -p test_definitions_status.py -v
+      - name: 历史日志尾读回归（U3：不重复读整份）
+        run: python3 -B -m unittest discover -s tests -p test_history_tail.py -v
       - name: 周计划七天语义 + 总览计数回归（C2）
         run: python3 -B -m unittest discover -s tests -p test_scheduler_weekday.py -v
       - name: manifest / VERSION 一致性
@@ -111,7 +113,7 @@ jobs:
       - run: npm run build
         working-directory: ui-src
       - name: 列表加载原语回归（U1：刷新失败保留数据 / 首载重试 / 旧回包不覆盖）
-        run: node --test ../tests/useList.test.mjs ../tests/dialog_receipt.test.mjs
+        run: node --test ../tests/useList.test.mjs ../tests/dialog_receipt.test.mjs ../tests/poll_unsubscribe.test.mjs
         working-directory: ui-src
       - name: 构建产物落位检查（fpk/app/ui 必须被 vite 产出刷新）
         run: |
