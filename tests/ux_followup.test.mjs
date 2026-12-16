@@ -92,3 +92,21 @@ for (const name of ['Plans', 'Monitor', 'Vault']) test(name + ' 刷新失败仍�
   })
   assert.match(html, /offline/); assert.match(html, /<table[ >]/)
 })
+
+test('设置页：第三方签名库目录渲染为逐库勾选（4.1 P0）', async () => {
+  // 真机曾因模板引用已删除的 tp.catalog 抛 TypeError → 页面空白；锁定：目录非空时必须出 9 个 checkbox + 库标签 + 已安装条数
+  const catalog = ['foxhole', 'foxhole_js', 'jurlbla', 'phish', 'badmacro', 'porcupine', 'rogue', 'ftm', 'msr'].map((id, i) => ({ id, label: '库' + i, sigs: 100 * (i + 1), size_kb: 500, mem_mb: i % 3 ? 10 : 0 }))
+  const installed = [{ id: 'jurlbla', installed: true, sigs: 677 }]
+  const html = await renderPage('Settings', {
+    catalog, installed, loading: false, saving: false, dirty: false, upToDate: false, checking: false,
+    draft: { clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 30, thirdPartySigs: ['jurlbla', 'rogue'], detectPUA: true },
+    saved: { clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 30, thirdPartySigs: ['jurlbla', 'rogue'], detectPUA: true },
+    memTotal: 10, installedStatus: id => installed.find(i => i.id === id), toggleSig() {}, load() {}, doSave() {}, checkNow() {}, installNow() {},
+    fmt: () => '', fmtDur: () => '', enginesEnabled: [], store: {}, version: '4.1.1', defs: {}, defsBusy: false, upd: {}, sigLabel: signatureLabel, toast() {}, confirm() {},
+  })
+  const n = (html.match(/class="adm-line adm-sig/g) || []).length
+  assert.equal(n, 9, 'catalog 有 9 项时应渲染 9 个 .adm-sig')
+  assert.match(html, /已安装 677 条/)
+  assert.match(html, /预估内存 \+10 MB/)
+  assert.doesNotMatch(html, /目录尚未加载/)
+})

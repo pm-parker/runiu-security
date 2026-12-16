@@ -86,7 +86,7 @@ function toggleSig(id) {
           <span v-if="memTotal" class="adm-tag">预估内存 +{{ memTotal }} MB</span>
         </div>
         <div v-if="catalog.length" class="adm-sigs">
-          <label v-for="c in tp.catalog" :key="c.id" class="adm-line adm-sig" :class="{ off: !draft.clamav }">
+          <label v-for="c in catalog" :key="c.id" class="adm-line adm-sig" :class="{ off: !draft.clamav }">
             <input type="checkbox" :checked="draft.thirdPartySigs.includes(c.id)" :disabled="loading || saving" @change="toggleSig(c.id)">
             <span><strong>{{ c.label }}</strong>
               <small>{{ c.sigs ? `${c.sigs.toLocaleString('zh-CN')} 条签名 · 约 ${c.size_kb >= 1024 ? (c.size_kb / 1024).toFixed(1) + ' MB' : c.size_kb + ' KB'}` : '体积很小' }}
