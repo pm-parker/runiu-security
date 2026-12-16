@@ -1,5 +1,5 @@
 /* 儒牛安全 · 共享层：图标、弹窗、提示、轮询存储（Vue 3 组合式）。无外部请求。 */
-import { reactive, ref, computed } from 'vue'
+import { reactive, ref, computed, getCurrentInstance, onBeforeUnmount } from 'vue'
 
 export const SH = {
  grid:'<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
@@ -67,8 +67,17 @@ export const store = reactive({
 })
 let pollTimer = null, pollInFlight = false, lastOverviewOk = null
 const subscribers = new Set()
-/** 订阅每轮刷新（页面在 onMounted 订阅、onBeforeUnmount 退订，用于局部刷新列表） */
-export function onPoll(fn) { subscribers.add(fn); return () => subscribers.delete(fn) }
+/** 订阅每轮刷新（用于局部刷新列表）。U3：在组件 setup() 内调用时自动绑到组件生命周期，卸载即退订；
+ *  在组件外调用（或测试）则返回手动退订函数。泄漏的后果：换页后旧页的 load() 仍每 2s 发请求，低配 NAS 无谓负载。 */
+export function onPoll(fn) {
+  subscribers.add(fn)
+  const off = () => subscribers.delete(fn)
+  const inst = getCurrentInstance()
+  if (inst) onBeforeUnmount(off)
+  return off
+}
+/** 当前订阅数（诊断/测试用） */
+export function subscriberCount() { return subscribers.size }
 
 let bootFailures = 0  // 首载连续失败计数：前 5 次静默重试（应用刚启动 socket 未就绪场景）
 

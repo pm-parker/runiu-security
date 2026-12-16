@@ -65,7 +65,9 @@ async function scanControl(op) {
   if (!a) return
   if (op === 'stop') {
     const body = `<p>已处理的文件计数（已扫 ${a.scannedFiles}、跳过 ${a.skippedFiles}、检出 ${a.detectedFiles}）和检出记录会保留，未检查部分不再执行。</p>`
-    dlgOpen({ title: '停止本次扫描？', body: `<div class="confirm-copy"><span class="confirm-icon is-risk">${icon('alert', 21)}</span><div>${body}</div></div>`, confirmLabel: '停止扫描', danger: true, onConfirm: async () => { await doAction('stop') } })
+    dlgOpen({ title: '停止本次扫描？', body: `<div class="confirm-copy"><span class="confirm-icon is-risk">${icon('alert', 21)}</span><div>${body}</div></div>`, confirmLabel: '停止扫描', danger: true,
+      // U2/U3：按回执关框——停止失败留框让用户看到错误并重试（doAction 失败返回 false）
+      onConfirm: () => doAction('stop') })
     return
   }
   await doAction(op)
@@ -75,12 +77,13 @@ function dlgOpen(o) {
 }
 async function doAction(op) {
   const a = active.value
-  if (!a) return
+  if (!a) return true
   ctlBusy.value = op
   try {
     const r = await post(`/scans/${encodeURIComponent(a.id)}/actions`, { action: op })
-    if (!r.ok) { toast(r.error.message || '操作失败'); return }
+    if (!r.ok) { toast(r.error.message || '操作失败', 'danger'); return false }
     await refreshActive()
+    return true
   } finally { ctlBusy.value = '' }
 }
 

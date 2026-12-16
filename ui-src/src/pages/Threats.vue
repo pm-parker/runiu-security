@@ -146,11 +146,11 @@ async function ignoreMany(ids) {
 
     <section class="panel adm-panel">
       <div class="panel-head"><div><h2>检出记录</h2><p>忽略的记录会保留但不再提醒；已隔离的文件可在「隔离区」恢复或彻底删除。</p></div>
-        <div v-if="selectedRows.length" class="adm-selbar">
+        <div class="adm-selbar" :class="{ 'is-empty': !selectedRows.length }" :aria-hidden="!selectedRows.length">
           <span>已选 {{ num(selectedRows.length) }} 项</span>
-          <button type="button" class="btn danger" :disabled="!!busy" @click="quarantineMany(selectedRows.map((t) => t.id))">隔离所选</button>
-          <button type="button" class="btn quiet" :disabled="!!busy" @click="ignoreMany(selectedRows.map((t) => t.id))">忽略所选</button>
-          <button type="button" class="btn quiet" @click="selected = new Set()">取消选择</button>
+          <button type="button" class="btn danger" :disabled="!!busy || !selectedRows.length" @click="quarantineMany(selectedRows.map((t) => t.id))">隔离所选</button>
+          <button type="button" class="btn quiet" :disabled="!!busy || !selectedRows.length" @click="ignoreMany(selectedRows.map((t) => t.id))">忽略所选</button>
+          <button type="button" class="btn quiet" :disabled="!selectedRows.length" @click="selected = new Set()">取消选择</button>
         </div>
       </div>
       <div class="adm-toolbar">
@@ -192,7 +192,14 @@ async function ignoreMany(ids) {
 <style scoped>
 .adm-bulk { display: flex; align-items: center; gap: 8px; }
 .adm-bulk-n { font-size: 13px; color: var(--warn, #b45309); font-weight: 600; margin-right: 4px; }
-.adm-selbar { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2, rgba(127,127,127,.06)); }
+/* U3 窄屏勾选不推走操作：selbar 始终占位，未选中时 visibility 隐藏（不像 v-if 那样插入/移除导致 panel-head 跳动） */
+.adm-selbar { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2, rgba(127,127,127,.06)); flex: none; }
+.adm-selbar.is-empty { visibility: hidden; pointer-events: none; }
+@media (max-width: 650px) {
+  .panel-head { flex-wrap: wrap; }
+  .adm-selbar { flex-basis: 100%; justify-content: flex-start; flex-wrap: wrap; }
+  .adm-bulk { flex-basis: 100%; flex-wrap: wrap; }
+}
 .adm-chk { width: 36px; text-align: center; }
 .adm-chk input { width: 14px; height: 14px; accent-color: var(--accent, #2563eb); cursor: pointer; }
 tr.is-open td { background: rgba(220, 38, 38, .035); }
