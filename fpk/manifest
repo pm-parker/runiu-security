@@ -1,5 +1,5 @@
 appname               = runiu-security
-version               = 4.1.0
+version               = 4.1.1
 display_name          = 儒牛安全中心
 desc                  = 儒牛安全中心：本地文件安全扫描与落地监控。ClamAV 病毒库 + YARA-X 行为规则双引擎，支持快速/全盘/指定目录/定时四种扫描，只监控飞牛授权目录，非 root 运行、不开放端口、不改系统配置
 maintainer            = pm-parker
