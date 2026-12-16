@@ -32,6 +32,7 @@ import engine_yara  # noqa: E402
 import tasks  # noqa: E402
 import detections as detmod  # noqa: E402
 import api_v1  # noqa: E402
+import allowlist  # noqa: E402
 
 APP_DEST = os.environ.get("TRIM_APPDEST", os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.environ.get("TRIM_PKGVAR") or os.path.join(APP_DEST, "var")
@@ -99,6 +100,9 @@ DEFAULTS = {
     "av_auto_update": True,              # 病毒库每日自动更新（仅访问 database.clamav.net）
     "av_update_time": "03:30",           # 自动更新时间 HH:MM
     "av_idle_stop_min": 30,              # clamd 空闲 N 分钟后退出释放内存（0 = 常驻）
+    # 第三方签名库（SaneSecurity，免费免账号；方案 P0）：勾选的库 id 列表，None = 默认子集
+    "av_thirdparty": list(clamd.THIRD_PARTY_DEFAULT),
+    "av_pua": True,                      # DetectPUA：PUA 命中记可疑不记恶意
 }
 
 _lock = threading.RLock()
@@ -139,9 +143,14 @@ def settings():
 def save_settings(patch):
     with _lock:
         cur = settings()
-        for k in ("realtime_protect", "watch_enabled", "engine_av", "engine_yara", "av_auto_update", "yara_auto_update"):
+        for k in ("realtime_protect", "watch_enabled", "engine_av", "engine_yara", "av_auto_update", "yara_auto_update", "av_pua"):
             if k in patch:
                 cur[k] = bool(patch[k])
+        if "av_thirdparty" in patch:
+            ids = patch.get("av_thirdparty")
+            if isinstance(ids, list):
+                valid = {c[0] for c in clamd.THIRD_PARTY_CATALOG}
+                cur["av_thirdparty"] = [i for i in ids if i in valid]
         for k in ("max_read_bps", "max_file_size", "quick_depth", "av_idle_stop_min"):
             if k in patch:
                 try:
@@ -929,8 +938,10 @@ def av_status():
     st["unavailable_reason"] = _engine.av_unavailable
     st["update"] = dict(_av_update_state, log=list(_av_update_state["log"])[-12:])
     s = settings()
-    st["settings"] = {"auto": bool(s.get("av_auto_update", True)), "time": s.get("av_update_time", "03:30"), "idle_stop_min": int(s.get("av_idle_stop_min", 30))}
+    st["settings"] = {"auto": bool(s.get("av_auto_update", True)), "time": s.get("av_update_time", "03:30"), "idle_stop_min": int(s.get("av_idle_stop_min", 30)),
+                       "thirdparty": clamd.thirdparty_selected(), "pua": bool(s.get("av_pua", True))}
     st["memory_mb"] = clamd.rss_mb()
+    st["thirdparty"] = {"catalog": clamd.thirdparty_catalog(), "installed": clamd.thirdparty_status()}
     return st
 
 
@@ -1356,6 +1367,15 @@ class Handler(BaseHTTPRequestHandler):
                 return A.quarantine_create(srv, uid, r1)
             if method == "POST" and r2 == "ignore":
                 return A.detection_ignore(srv, uid, r1)
+            if method == "POST" and r2 == "trust":
+                return A.detection_trust(srv, uid, r1)
+        if r0 == "allowlist":
+            if method == "GET" and not r1:
+                return A.allowlist_get(srv, uid)
+            if method == "POST" and not r1:
+                return A.allowlist_post(srv, uid, body)
+            if method == "DELETE" and r1:
+                return A.allowlist_delete(srv, uid, r1)
         if r0 == "quarantine":
             if method == "GET" and not r1:
                 return A.quarantine_list(srv, uid, q)
@@ -1736,6 +1756,9 @@ def main():
     threading.Thread(target=_watch_loop, daemon=True, name="watch-drain").start()
     threading.Thread(target=_av_housekeeping, daemon=True, name="av-housekeeping").start()
     _sched.start()
+    # 白名单/第三方库：注入设置读取回调（clamd 生成 freshclam.conf 时读 av_thirdparty/av_pua）
+    clamd.set_settings_loader(settings)
+    allowlist.init(DATA_DIR)
     sync_watcher()
     print("fnos-sec 3.0 listening on %s (euid=%d, data=%s)" % (SOCKET_PATH, os.geteuid(), DATA_DIR), file=sys.stderr)
     try:

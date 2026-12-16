@@ -38,6 +38,105 @@ _BASE_ENV = dict(os.environ, LD_LIBRARY_PATH=CAV_DIR)
 ENV = dict(_BASE_ENV, CVD_CERTS_DIR=_CERTS_DIR) if os.path.isdir(_CERTS_DIR) else _BASE_ENV
 MIRROR = os.environ.get("DEFEND_CAV_MIRROR", "database.clamav.net")
 
+# ---- 第三方签名库（SaneSecurity，免费免账号，HTTPS 镜像 + GPG 签名，freshclam 自动验签）----
+# 文档《多引擎整合方案》P0。只列误报低、NAS 场景相关的子集；spam 类不列（NAS 不收邮件）。
+# 单个库体积/签名数来自 2026-12-17 ftp.swin.edu.au 实测；mem_mb 是加载进 clamd 后的粗估增量。
+THIRD_PARTY_MIRROR = os.environ.get("DEFEND_SS_MIRROR", "https://ftp.swin.edu.au/sanesecurity")
+THIRD_PARTY_CATALOG = (
+    # (id, 文件名, 设置页文案, 类别, 实测 KB, 签名数, mem_mb)
+    ("foxhole", "foxhole_all.ndb", "Foxhole 全部（文档/脚本漏洞利用特征）", "foxhole", 6, 101, 2),
+    ("foxhole_js", "foxhole_js.ndb", "Foxhole JS（混淆 JavaScript）", "foxhole", 1, 4, 1),
+    ("jurlbla", "jurlbla.ndb", "URL 黑名单 A（钓鱼/挂马站点链接）", "phish", 85, 677, 4),
+    ("phish", "phish.ndb", "Phish（钓鱼页面特征）", "phish", 4765, 30000, 60),
+    ("scam", "scam.ndb", "Scam（诈骗文案特征）", "phish", 1962, 20000, 30),
+    ("badmacro", "badmacro.ndb", "Badmacro（Office 恶意宏）", "malware", 113, 900, 3),
+    ("porcupine", "porcupine.ndb", "Porcupine（恶意脚本/下载器）", "malware", 89, 600, 3),
+    ("rogue", "rogue.hdb", "Rogue（流氓软件哈希）", "malware", 126, 1156, 2),
+    ("ftm", "sanesecurity.ftm", "文件类型魔数补充（配合上面库识别）", "ftm", 12, 186, 0),
+)
+THIRD_PARTY_BY_ID = {c[0]: c for c in THIRD_PARTY_CATALOG}
+# 默认启用：小体积 + 低误报。phish/scam 体积大，默认关（内存 <4GB 机器按需开）
+THIRD_PARTY_DEFAULT = ("foxhole", "foxhole_js", "jurlbla", "badmacro", "porcupine", "rogue", "ftm")
+# DetectPUA 排除类别（误报多 / NAS 场景无意义）；PUA 命中由 engine 层记 suspicious 不记 malicious
+PUA_EXCLUDE = ("Packer", "PWTool", "NetTool", "RemoteAdmin", "Tool", "Archive", "Java")
+
+# 设置读取回调：server.settings 会订阅三方库开关，clamd 不反向 import server（避免循环）
+_settings_loader = None
+
+
+def set_settings_loader(fn):
+    """server 启动时注入 settings()，clamd 据此生成 freshclam.conf 的 DatabaseCustomURL。"""
+    global _settings_loader
+    _settings_loader = fn
+
+
+def thirdparty_selected():
+    """返回当前设置勾选的第三方库 id 列表（过滤掉未知 id）。设置不可用时退回默认子集。"""
+    sel = None
+    if _settings_loader:
+        try:
+            sel = _settings_loader().get("av_thirdparty")
+        except Exception:  # noqa: BLE001
+            sel = None
+    if sel is None:
+        return list(THIRD_PARTY_DEFAULT)
+    return [c[0] for c in THIRD_PARTY_CATALOG if c[0] in set(sel or ())]
+
+
+def thirdparty_enabled():
+    return bool(thirdparty_selected())
+
+
+def apply_thirdparty_selection(selected):
+    """用户改了勾选：把不再勾选的库文件从 DB_DIR 移除（否则 clamd 仍会加载），返回移除列表。
+    新勾选的库由下一次 update() 拉取（freshclam.conf 已按新勾选生成）。不 reload clamd：并发任务可能还在用。"""
+    removed = []
+    keep = {THIRD_PARTY_BY_ID[c][1] for c in selected}
+    try:
+        names = os.listdir(DB_DIR)
+    except OSError:
+        return removed
+    known = {c[1] for c in THIRD_PARTY_CATALOG}
+    for n in names:
+        base = n[:-4] if n.endswith(".sig") and n[:-4] in known else n
+        if base in known and base not in keep:
+            try:
+                os.remove(os.path.join(DB_DIR, n))
+                removed.append(n)
+            except OSError:
+                pass
+    return removed
+
+
+def thirdparty_status():
+    """每个已勾选库的落盘状态（已下载/签名数/大小），供设置页展示。"""
+    out = []
+    for cid in thirdparty_selected():
+        c = THIRD_PARTY_BY_ID[cid]
+        p = os.path.join(DB_DIR, c[1])
+        try:
+            size = os.path.getsize(p)
+            sigs = 0
+            with open(p, "r", encoding="utf-8", errors="replace") as f:
+                sigs = sum(1 for ln in f if ln.strip() and not ln.startswith("#"))
+            out.append({"id": cid, "label": c[2], "file": c[1], "category": c[3], "size": size, "sigs": sigs,
+                        "installed": True, "updated": int(os.path.getmtime(p))})
+        except OSError:
+            out.append({"id": cid, "label": c[2], "file": c[1], "category": c[3], "size": 0, "sigs": 0,
+                        "installed": False, "updated": 0})
+    return out
+
+
+def thirdparty_catalog():
+    """设置页：全部可选库 + 默认勾选 + 预估内存。"""
+    return [{"id": c[0], "label": c[2], "file": c[1], "category": c[3], "size_kb": c[4], "sigs": c[5], "mem_mb": c[6],
+             "default": c[0] in THIRD_PARTY_DEFAULT} for c in THIRD_PARTY_CATALOG]
+
+
+def is_pua(signature):
+    """ClamAV PUA 签名形如 'PUA.Win.Trojan.X' 或 'PUA.Pack.Tool.Y'。"""
+    return bool(signature) and signature.startswith("PUA.")
+
 # INSTREAM 单次发送块大小与超时
 CHUNK = 64 * 1024
 INSTREAM_TIMEOUT = 30
@@ -137,7 +236,8 @@ def ensure_db_seed():
 
 def db_version():
     """从 CVD 文件头解析版本（ClamAV-VDB: date: version: sigs: ...），避免依赖 freshclam.dat 格式。
-    返回 {'daily': 28211, 'main': 63, 'bytecode': 339, 'sigs': N, 'updated': ts, 'size_mb': N} 或 None。"""
+    返回 {'daily': 28211, 'main': 63, 'bytecode': 339, 'sigs': N, 'updated': ts, 'size_mb': N,
+          'thirdparty': [{id,file,sigs,size}], 'pua': bool} 或 None。"""
     out = {}
     sigs_total = 0
     latest = 0
@@ -158,6 +258,10 @@ def db_version():
                 continue
     if not out:
         return None
+    tp = thirdparty_status()
+    if tp:
+        out["thirdparty"] = [{"id": t["id"], "file": t["file"], "sigs": t["sigs"], "size": t["size"], "installed": t["installed"]} for t in tp]
+        sigs_total += sum(t["sigs"] for t in tp if t["installed"])
     out["sigs"] = sigs_total
     out["updated"] = int(latest)
     try:
@@ -179,6 +283,16 @@ def _write_conf():
     clamd_conf = os.path.join(RUN_DIR, "clamd.conf")
     fresh_conf = os.path.join(RUN_DIR, "freshclam.conf")
     user = _current_user()
+    # PUA：开启后 PUA.* 命中由 engine 层降级为 suspicious；排除误报多的类别
+    pua_lines = ""
+    pua_on = True
+    if _settings_loader:
+        try:
+            pua_on = bool(_settings_loader().get("av_pua", True))
+        except Exception:  # noqa: BLE001
+            pua_on = True
+    if pua_on:
+        pua_lines = "DetectPUA yes\n" + "".join("ExcludePUA %s\n" % c for c in PUA_EXCLUDE)
     clamd_text = (
         "DatabaseDirectory %s\n"
         "TemporaryDirectory %s\n"
@@ -200,8 +314,11 @@ def _write_conf():
         "ConcurrentDatabaseReload no\n"
         "SelfCheck 1800\n"
         "DisableCache yes\n"
-        % (DB_DIR, TMP_DIR, SOCK, user, os.path.join(RUN_DIR, "clamd.log"))
+        "%s"
+        % (DB_DIR, TMP_DIR, SOCK, user, os.path.join(RUN_DIR, "clamd.log"), pua_lines)
     )
+    # 第三方库：每库一行 DatabaseCustomURL；freshclam 自动拉同目录 <file>.sig 并 GPG 验签
+    custom = "".join("DatabaseCustomURL %s/%s\n" % (THIRD_PARTY_MIRROR, THIRD_PARTY_BY_ID[cid][1]) for cid in thirdparty_selected())
     fresh_text = (
         "DatabaseOwner %s\n"
         "DatabaseMirror %s\n"
@@ -209,7 +326,8 @@ def _write_conf():
         "ReceiveTimeout 60\n"
         "ConnectTimeout 30\n"
         "ScriptedUpdates yes\n"
-        % (user, MIRROR)
+        "%s"
+        % (user, MIRROR, custom)
     )
     _write_text(clamd_conf, clamd_text)
     _write_text(fresh_conf, fresh_text)
@@ -616,6 +734,12 @@ def update(on_log=None, timeout=900):
         m = re.match(r"(\w+)\.(?:cvd|cld) is up to date \(version: (\d+)", l)
         if m:
             dbs.setdefault(m.group(1), {"from": int(m.group(2)), "to": int(m.group(2)), "changed": False})
+            continue
+        # 第三方库行：'foxhole_all.ndb updated (version: custom database, sigs: 101)' / '... is up to date (version: custom database, sigs: 101)'
+        m = re.match(r"([\w-]+\.(?:ndb|hdb|db|ftm)) (updated|is up to date) \(version: custom database, sigs: (\d+)", l)
+        if m:
+            name = m.group(1).rsplit(".", 1)[0]
+            dbs.setdefault("thirdparty", {})[name] = {"changed": m.group(2) == "updated", "sigs": int(m.group(3))}
     out["dbs"] = dbs
     out["latest"] = p.returncode == 0 and changed == 0
     return p.returncode == 0, out

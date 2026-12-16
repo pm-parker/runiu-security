@@ -25,10 +25,12 @@ STATUS_DELETED = "deleted"
 STATUS_FAILED = "quarantine_failed"
 # 用户选择「忽略」：不隔离，不计入待处置，记录保留供审计；可再改为隔离。
 STATUS_IGNORED = "ignored"
+# 用户「信任此文件」（方案 P4 用户层白名单）：sha256 入 allowlist，记录保留；后续同哈希的可疑级检出被压制
+STATUS_TRUSTED = "trusted"
 # 待处置集合（总览角标 / health=warn 按此计数）
 OPEN_STATUSES = (STATUS_NOT_QUARANTINED, STATUS_FAILED)
-# 终态：已处置完（恢复/删除/忽略）。同文件再次检出时不再合并进旧条，视为新问题
-TERMINAL_STATUSES = (STATUS_RESTORED, STATUS_DELETED, STATUS_IGNORED)
+# 终态：已处置完（恢复/删除/忽略/信任）。同文件再次检出时不再合并进旧条，视为新问题
+TERMINAL_STATUSES = (STATUS_RESTORED, STATUS_DELETED, STATUS_IGNORED, STATUS_TRUSTED)
 
 ALL_STATUS = (STATUS_QUARANTINED, STATUS_RESTORED, STATUS_DELETED, STATUS_FAILED, STATUS_NOT_QUARANTINED, STATUS_IGNORED)
 
@@ -165,6 +167,9 @@ class DetectionStore:
                 "severity": finding.get("severity") or "medium",
                 "description": finding.get("desc") or "",
                 "hits": hits or [self._hit_from(finding)],
+                # 裁决结果（方案《裁决模型》）：四态 + 分数 + 证据 + 理由；白名单命中信息
+                "verdict": finding.get("verdict") or None,
+                "allow": finding.get("allow") or None,
                 "quarantine_error": None,
                 "_identity": identity,
                 "_fp": list(fp),
@@ -354,7 +359,7 @@ class DetectionStore:
                         continue
                     engine = hit.get("engine")
                     label = {"clamav": "ClamAV", "yara": "YARA-X", "yaraX": "YARA-X",
-                             "heuri": "内置规则"}.get(engine, "未知来源")
+                             "heuri": "内置规则"}.get(str(engine or ""), "未知来源")
                     for key in ("engine", "rule", "signature", "detectionMethod"):
                         rule = str(hit.get(key) or "")
                         fields.append(rule)
@@ -420,4 +425,7 @@ def serialize(det, visible=None):
         "quarantineError": ({"code": "disposition_pending", "message": "处置尚未对账，请勿重复操作文件"}
                             if det.get("_pending") else det.get("quarantine_error")),
         "hits": det.get("hits") or [],
+        # 裁决：verdict ∈ malicious|suspicious|clean|unknown|conflict，score，reasons（哪层压制/提升），evidences
+        **({"verdict": det["verdict"]} if det.get("verdict") else {}),
+        **({"allow": det["allow"]} if det.get("allow") else {}),
     }

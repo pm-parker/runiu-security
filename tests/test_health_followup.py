@@ -91,6 +91,9 @@ class Health(unittest.TestCase):
     def test_settings_validation(self):
         s = Mock()
         s.settings.return_value = {}
+        s.clamd.thirdparty_selected.return_value = []
+        s.clamd.thirdparty_catalog.return_value = []
+        s.clamd.apply_thirdparty_selection.return_value = []
         for key, values in [('maxFileMiB', (0, 4097, True, 1.5, '100')), ('clamavIdleMinutes', (-1, 1441, False))]:
             for value in values:
                 with self.assertRaises(api.V1Error):

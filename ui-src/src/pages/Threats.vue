@@ -57,7 +57,7 @@ function turn(delta) {
 }
 watch(filters, reset, { immediate: true })
 const busy = ref('')            // 正在处置的 id 或 'all'
-const STATUS = { '': '全部处置', open: '待处置', quarantined: '已隔离', ignored: '已忽略', restored: '已恢复', deleted: '已删除', quarantine_failed: '隔离失败', not_quarantined: '未处置' }
+const STATUS = { '': '全部处置', open: '待处置', quarantined: '已隔离', ignored: '已忽略', trusted: '已信任', restored: '已恢复', deleted: '已删除', quarantine_failed: '隔离失败', not_quarantined: '未处置' }
 /* 列表第二行：引擎分类 · 危险度。内置规则的「方法」已在第一行（检出名），这里不重复 */
 const SEV = { high: '高危', low: '低危', medium: '中危' }
 const methodLine = (t) => [detectionLabel(t).split(' · ')[0], SEV[t.severity] || '中危'].join(' · ')
@@ -110,7 +110,7 @@ async function disposeAllFiltered(action) {
 const tone = (s) => {
   if (s === 'quarantined') return 'warn'
   if (s === 'quarantine_failed') return 'danger'
-  if (s === 'ignored' || s === 'restored' || s === 'deleted') return 'neutral'
+  if (s === 'ignored' || s === 'restored' || s === 'deleted' || s === 'trusted') return 'neutral'
   return 'danger'   // not_quarantined 待处置
 }
 function detail(t) {
@@ -129,6 +129,31 @@ function detail(t) {
       <div><dt>当前处置</dt><dd>${esc(DISPOSITION_LABEL[t.status] || t.status)}</dd></div>
       ${t.quarantineError ? `<div><dt>处置失败原因</dt><dd>${esc(t.quarantineError.message)}</dd></div>` : ''}
     </dl>`,
+    eyebrow: isOpen(t) || t.status === 'ignored' ? '检出历史 · 可在列表中「信任」此文件' : '检出历史',
+  })
+}
+const TRUSTED_NOTE = '按文件内容（SHA-256）加入信任列表，同内容文件不再告警；可在隔离区页「信任列表」中移除。'
+async function trustOne(t) {
+  busy.value = t.id
+  try {
+    const r = await post(`/detections/${t.id}/trust`)
+    if (!r.ok) { toast(`信任失败：${r.error.message}`, 'danger'); return false }
+    toast(`已信任 ${t.fileName}，同内容文件将不再告警`, 'success')
+    selected.value = new Set()
+    await load(); refreshActive()
+    return true
+  } finally { busy.value = '' }
+}
+function confirmTrust(t) {
+  confirm({
+    title: '信任此文件？', eyebrow: '用户层白名单', confirmLabel: '信任并停止告警',
+    body: `<dl class="adm-detail">
+        <div><dt>文件名</dt><dd>${esc(t.fileName)}</dd></div>
+        <div><dt>原始路径</dt><dd class="mono">${esc(t.displayPath)}</dd></div>
+        <div><dt>检出名</dt><dd>${esc(signatureLabel(t.signature))}</dd></div>
+      </dl>
+      <div class="ops-note"><span>${TRUSTED_NOTE}</span></div>`,
+    onConfirm: () => trustOne(t),
   })
 }
 
@@ -259,6 +284,7 @@ async function ignoreMany(ids, scope = '本页') {
               <button type="button" class="btn quiet sm" :disabled="!!busy" @click="ignoreOne(t)">忽略</button>
             </div>
             <button v-else-if="t.status === 'ignored'" type="button" class="btn quiet sm" :disabled="!!busy" @click="quarantineOne(t)">改为隔离</button>
+            <button v-if="isOpen(t) || t.status === 'ignored'" type="button" class="btn quiet sm" :disabled="!!busy" @click="confirmTrust(t)">信任</button>
             <button type="button" class="btn quiet sm" @click="detail(t)"><Ic k="eye" :n="14" />详情</button>
           </td>
         </tr></tbody></table>

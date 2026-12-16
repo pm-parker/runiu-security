@@ -1,11 +1,33 @@
 <script setup>
 /* 6 · 隔离区：只列仍隔离文件；恢复/永久删除二次确认（文件名+完整路径）；按隔离对象 ID 处置 */
-import { ref, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { store, icon, fmt, fmtSize, num, onPoll, toast, confirm, useList } from '../core.js'
-import { get, post } from '../api.js'
+import { get, post, del } from '../api.js'
 import { signatureLabel } from '../detectionDisplay.js'
 import Ic from '../components/Ic.vue'
 import Empty from '../components/Empty.vue'
+
+// 4.1 P4：用户层白名单（信任列表）——按 SHA-256 信任，同内容文件不再告警；系统层（dpkg/fpk）只显示计数
+// /allowlist 返回 {dpkg, fpk, user:[…], catalog}：用 map 拆成列表项 + 旁路统计（catalog 供设置页，不在此展示）
+let trustMeta = reactive({ dpkg: 0, fpk: 0 })
+const trust = useList(() => get('/allowlist'), { map: (d) => { if (d) { trustMeta.dpkg = d.dpkg || 0; trustMeta.fpk = d.fpk || 0 } return d?.user ?? [] } })
+async function loadTrust() { return await trust.load() }
+function removeTrust(item) {
+  confirm({
+    title: '移除信任？', eyebrow: '用户层白名单', confirmLabel: '移除', danger: false,
+    body: `<dl class="adm-detail">
+        <div><dt>文件</dt><dd>${esc(item.path)}</dd></div>
+        <div><dt>SHA-256</dt><dd class="mono">${esc(item.sha256)}</dd></div>
+      </dl>
+      <div class="ops-note"><span>移除后，同内容文件再次检出时将重新告警。</span></div>`,
+    onConfirm: async () => {
+      const r = await del(`/allowlist/${encodeURIComponent(item.sha256)}`)
+      if (!r.ok) { toast(`移除失败：${r.error.message}`, 'danger'); return false }
+      toast('已移除信任')
+      await loadTrust()
+    },
+  })
+}
 
 // U1：useList 带请求序号守卫（恢复/删除后的新列表不被旧回包推翻）、刷新失败保留表格、首载失败可重试
 const list = useList(() => get('/quarantine'))
@@ -14,8 +36,8 @@ async function load() {
   if (r.ok) store.quarantineCount = list.items.length   // 仅在回包生效时同步计数
   return r
 }
-onMounted(load)
-onPoll(() => { load() })
+onMounted(() => { load(); loadTrust() })
+onPoll(() => { load(); loadTrust() })
 
 const esc = (s) => String(s ?? '').replace(/[&<>]/g, '')
 function dispose(q, restore) {
@@ -57,6 +79,21 @@ function dispose(q, restore) {
             <button type="button" class="btn" @click="dispose(q, true)"><Ic k="restore" :n="14" />恢复</button>
             <button type="button" class="btn danger" @click="dispose(q, false)"><Ic k="trash" :n="14" />永久删除</button>
           </div></td>
+        </tr></tbody></table></div>
+    </section>
+
+    <section class="panel adm-panel adm-trust">
+      <div class="panel-head"><div><h2>信任列表</h2><p>用户信任 {{ num(trust.items.length) }} 项 · 系统白名单 dpkg {{ num(trustMeta.dpkg) }} / fpk {{ num(trustMeta.fpk) }}（自动生成，不可编辑）</p></div></div>
+      <div v-if="trust.refreshFailed" class="ops-note adm-warn"><Ic k="alert" :n="16" /><span>信任列表刷新失败：{{ trust.refreshFailed }}。已保留上次数据。</span></div>
+      <Empty v-if="trust.loading" title="加载中" />
+      <Empty v-else-if="trust.err" title="信任列表加载失败" :body="trust.err" retry-label="重试" @retry="loadTrust" />
+      <Empty v-else-if="!trust.items.length" title="暂无用户信任项" body="在威胁记录中对误报文件点「信任」，同内容文件不再告警。" />
+      <div v-else class="table-wrap adm-scroll"><table class="adm-table"><thead><tr><th>文件 / 路径</th><th>SHA-256</th><th>信任时间</th><th></th></tr></thead>
+        <tbody><tr v-for="it in trust.items" :key="it.sha256">
+          <td><div class="adm-file"><span class="adm-glyph"><Ic k="shield" :n="16" /></span><div><strong>{{ it.path.split('/').pop() || it.path }}</strong><small class="adm-path" :title="it.path">{{ it.path }}</small><small v-if="it.note" class="muted">{{ it.note }}</small></div></div></td>
+          <td class="mono adm-sha">{{ it.sha256 }}</td>
+          <td class="mono">{{ fmt(it.ts) }}</td>
+          <td><div class="adm-buttons"><button type="button" class="btn danger sm" @click="removeTrust(it)"><Ic k="trash" :n="14" />移除</button></div></td>
         </tr></tbody></table></div>
     </section>
   </div>

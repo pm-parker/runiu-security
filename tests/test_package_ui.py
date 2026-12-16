@@ -38,7 +38,7 @@ def package(files, checksum=None, os_min_version=b'1.2.1202'):
 
 class PackageUI(unittest.TestCase):
     def setUp(self):
-        self.ui = dict.fromkeys((*ASSETS, 'ui/config', 'ui/images/icon_64.png', 'ui/images/icon_256.png'), b'x')
+        self.ui: dict = dict.fromkeys((*ASSETS, 'ui/config', 'ui/images/icon_64.png', 'ui/images/icon_256.png'), b'x')
         self.ui['ui/index.html'] = INDEX
 
     def test_engine_free_smoke(self):

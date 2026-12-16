@@ -53,7 +53,7 @@ test('筛选或任务变化清除旧游标、勾选和迟到回包；批量仅�
 test('设置初载和保存回执保留较新的草稿', async () => {
   let resolve
   const request = () => new Promise(r => { resolve = r })
-  const m = setup('pages/Settings.vue', { get: request, put: request, toast() {}, onMounted() {} }, 'load,doSave,draft,saved,dirty')
+  const m = setup('pages/Settings.vue', { get: request, put: request, toast() {}, onMounted() {}, watch() {}, store: {} }, 'load,doSave,draft,saved,dirty')
   const loaded = m.load(); m.draft.maxFileMiB = 131
   const response = { ...m.saved.value, maxFileMiB: 123, clamavIdleMinutes: 19 }
   resolve({ ok: true, data: response }); await loaded
