@@ -98,7 +98,7 @@ async function quarantineMany(ids) {
     body: `<p>文件将改名并移入隔离区（原目录不再保留副本），可在隔离区恢复。</p><ul class="adm-list">${ids.slice(0, 5).map((i) => { const t = all.items.find((x) => x.id === i); return t ? `<li>${esc(t.fileName)}</li>` : '' }).join('')}${ids.length > 5 ? `<li class="muted">…以及另外 ${ids.length - 5} 个</li>` : ''}</ul>${openCount.value > ids.length ? `<p class="muted">仅处理当前列表中可见的 ${num(ids.length)} 项；其余 ${num(openCount.value - ids.length)} 项待处置不在本次范围。</p>` : ''}`,
     onConfirm: async () => {
       const r = await post('/detections/actions', { action: 'quarantine', ids })
-      if (!r.ok) { toast(`批量隔离失败：${r.error.message}`, 'danger'); return }
+      if (!r.ok) { toast(`批量隔离失败：${r.error.message}`, 'danger'); return false }  // U2：留框
       const n = (r.data.succeeded || []).length, fl = (r.data.failed || [])
       toast(fl.length ? `已隔离 ${n} 个，${fl.length} 个失败` : `已隔离 ${n} 个文件`, fl.length ? 'warn' : 'success')
       selected.value = new Set()
@@ -124,7 +124,7 @@ async function ignoreMany(ids) {
     body: `<p>忽略后不再计入待处置，文件保持原位。记录会保留，之后仍可改为隔离。</p>${openCount.value > ids.length ? `<p class="muted">仅处理当前列表中可见的 ${num(ids.length)} 项；其余 ${num(openCount.value - ids.length)} 项待处置不在本次范围。</p>` : ''}`,
     onConfirm: async () => {
       const r = await post('/detections/actions', { action: 'ignore', ids })
-      if (!r.ok) { toast(`批量忽略失败：${r.error.message}`, 'danger'); return }
+      if (!r.ok) { toast(`批量忽略失败：${r.error.message}`, 'danger'); return false }  // U2：留框
       toast(`已忽略 ${(r.data.succeeded || []).length} 项`, 'info')
       selected.value = new Set()
       await load(); refreshActive()

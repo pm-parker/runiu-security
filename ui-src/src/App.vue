@@ -203,6 +203,7 @@ onBeforeUnmount(() => { if (visibleHandler) document.removeEventListener('visibi
   <dialog class="dialog" ref="mainDlg" @cancel.prevent="closeModal" @click.self="closeModal">
     <div class="dialog-head"><div><div class="eyebrow head-code"><i></i>{{ dlg.eyebrow }}</div><h2>{{ dlg.title }}</h2></div><button class="icon-btn" type="button" aria-label="关闭弹窗" @click="closeModal" v-html="icon('x')"></button></div>
     <div class="dialog-body" v-html="dlg.body"></div>
+    <div v-if="dlg.error" class="dialog-error ops-note adm-warn"><Ic k="alert" :n="16" /><span>{{ dlg.error }}</span></div>
     <div class="dialog-footer" v-if="dlg._onConfirm">
       <button type="button" class="btn" @click="closeModal" ref="cancelBtn">{{ dlg.cancelLabel }}</button>
       <button type="button" class="btn" :class="dlg.danger ? 'danger' : 'primary'" :disabled="dlg.busy" @click="_dlgConfirm">{{ dlg.confirmLabel }}</button>

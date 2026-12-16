@@ -51,7 +51,7 @@ async function control(op) {
     confirm({
       title: '停止本次扫描？', confirmLabel: '停止扫描', danger: true,
       body: `<p>已处理的文件计数（已扫 ${num(a.scannedFiles)}、跳过 ${num(a.skippedFiles)}、检出 ${a.detectedFiles}）和检出记录会保留，未检查部分不再执行。</p>`,
-      onConfirm: async () => { const r = await post(`/scans/${encodeURIComponent(a.id)}/actions`, { action: 'stop' }); if (!r.ok) toast(r.error.message); await refreshActive() },
+      onConfirm: async () => { const r = await post(`/scans/${encodeURIComponent(a.id)}/actions`, { action: 'stop' }); if (!r.ok) { toast(r.error.message, 'danger'); return false } await refreshActive() }, // U2：失败留框
     })
     return
   }
