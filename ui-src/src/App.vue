@@ -2,7 +2,7 @@
 /* 儒牛安全 · 银雾版窗口外壳：烟灰顶栏（三项主导航）+ 二级栏 + 跨页任务条 + 页脚 + 对话框 + toast */
 import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { useRoute, goto } from './router.js'
-import { store, scanTerminal, MODE_LABEL, refreshActive, bootstrap, stopPoll, scanControl, scanCommandText, modal, useToasts, dlg, closeModal, _dlgConfirm, icon, esc, fmt, fmtNext } from './core.js'
+import { store, scanTerminal, showTaskSlot, MODE_LABEL, refreshActive, bootstrap, stopPoll, scanControl, scanCommandText, modal, useToasts, dlg, closeModal, _dlgConfirm, icon, esc, fmt, fmtNext } from './core.js'
 import { get, EMBEDDED } from './api.js'
 
 /* 嵌入模式：飞牛应用窗口内（网关前缀），去假桌面舞台；独立打开保留原型预览 */
@@ -133,7 +133,7 @@ onBeforeUnmount(() => { activityGeneration++; stopPoll(); if (visibleHandler) do
         </button>
       </nav>
 
-      <div class="task-slot"><div v-if="active" class="task-strip" id="mini-task" aria-label="当前扫描">
+      <div v-if="showTaskSlot()" class="task-slot"><div v-if="active" class="task-strip" id="mini-task" aria-label="当前扫描">
         <div class="task-caption" v-html="icon('scan', 16)"></div>
         <div class="task-caption"><span>{{ MODE_LABEL[active.mode] }} · <span role="status">{{ ctlBusy || (active.state === 'paused' ? '已暂停' : '进行中') }}</span></span></div>
         <div class="task-meter"><div class="mini-track" aria-hidden="true"><i v-if="activePct !== null" :style="{ width: activePct + '%' }"></i></div><b>{{ activePct === null ? '—' : activePct + '%' }}</b></div>

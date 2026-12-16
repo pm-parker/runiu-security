@@ -29,10 +29,11 @@ def archive(files):
     return out.getvalue()
 
 
-def package(files, checksum=None):
+def package(files, checksum=None, os_min_version=b'1.2.1202'):
     data = archive(files)
-    return io.BytesIO(archive({'app.tgz': data, 'manifest': b'checksum = ' + (
-        checksum or hashlib.md5(data).hexdigest().encode()), 'ICON_256.PNG': b'i', 'cmd/main': b'm'}))
+    manifest = b'os_min_version = ' + os_min_version + b'\nchecksum = ' + (
+        checksum or hashlib.md5(data).hexdigest().encode())
+    return io.BytesIO(archive({'app.tgz': data, 'manifest': manifest, 'ICON_256.PNG': b'i', 'cmd/main': b'm'}))
 
 
 class PackageUI(unittest.TestCase):
@@ -60,6 +61,30 @@ class PackageUI(unittest.TestCase):
     def test_bad_manifest(self):
         with self.assertRaisesRegex(ValueError, 'checksum'):
             verify(package(self.ui, b'bad'), 'smoke')
+
+    def test_os_min_version_floor(self):
+        """os_min_version 是飞牛安装硬门槛（fnpack 必填），smoke/release 两模式都要提前拦。"""
+        for mode in ('smoke', 'release'):
+            for ver, msg in ((b'1.2.1200', None), (b'1.2.1202', None), (b'1.10.0', None),
+                             (b'1.2.1199', 'below required floor 1.2.1200'),
+                             (b'1.2.x', 'must be N.N.N'), (b'1202', 'must be N.N.N')):
+                with self.subTest(mode=mode, ver=ver):
+                    if msg is None:
+                        if mode == 'smoke':
+                            verify(package(self.ui, os_min_version=ver), mode)
+                        else:
+                            # release 会先查引擎二进制，这里只关心 manifest 校验能通过
+                            with self.assertRaisesRegex(ValueError, 'cav/clamd'):
+                                verify(package(self.ui, os_min_version=ver), mode)
+                    else:
+                        with self.assertRaisesRegex(ValueError, msg):
+                            verify(package(self.ui, os_min_version=ver), mode)
+        # 整行缺失也要拦（用不含 os_min_version 的 manifest）
+        data = archive(self.ui)
+        bare = io.BytesIO(archive({'app.tgz': data, 'manifest': b'checksum = ' + hashlib.md5(data).hexdigest().encode(),
+                                   'ICON_256.PNG': b'i', 'cmd/main': b'm'}))
+        with self.assertRaisesRegex(ValueError, 'missing os_min_version'):
+            verify(bare, 'smoke')
 
     def test_not_tar(self):
         with self.assertRaises(tarfile.TarError):
