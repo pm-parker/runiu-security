@@ -120,7 +120,7 @@ watch(() => picker.open, (v) => {
         <tbody><tr v-for="p in list.items" :key="p.id">
           <td><strong>{{ p.name }}</strong><small>{{ MODE_LABEL[p.mode] }} · {{ scope(p) }}</small></td>
           <td>{{ p.frequency === 'weekly' ? '每周' + DOW[p.weekday] : '每日' }} <span class="mono">{{ p.time }}</span></td>
-          <td class="mono">{{ p.enabled ? fmtNext(p.nextRunAt) : '—' }}</td>
+          <td class="mono">{{ p.enabled ? fmtNext(p.nextRunAt) : '—' }}<small v-if="p.lastRun" :style="p.lastRun.outcome === 'skipped' ? 'color:var(--warn)' : ''">{{ p.lastRun.outcome === 'skipped' ? '上次跳过：' + p.lastRun.reason : '上次运行：' + fmt(p.lastRun.at) }}</small></td>
           <td><Switch :model-value="p.enabled" :label="p.name" @change="(v) => toggle(p, v)" /></td>
           <td><div class="ops-actions">
             <button type="button" class="btn quiet" :disabled="!hasEngine || !!store.active" @click="runNow(p)"><Ic k="play" :n="14" />立即运行</button>
