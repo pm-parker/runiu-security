@@ -298,11 +298,33 @@ def path_allowed(path, uid, roots_cache):
     return False
 
 
+def _any_engine_on(s):
+    """至少一个引擎开着（含卡巴斯基）。三个引擎平等：卡巴斯基可以独立承担扫描/监控。"""
+    return bool(s.get("engine_av", True) or s.get("engine_yara", True) or s.get("engine_kvrt", False))
+
+
+def _kvrt_usable(s):
+    """卡巴斯基实际可用 = 开关开 && 已部署。未部署时调用方自动回退到 ClamAV/YARA，不出现无引擎状态。"""
+    return bool(s.get("engine_kvrt", False)) and engine_kvrt.available()
+
+
+def _engine_gate(s):
+    """扫描 / 监控启动前的引擎门槛。返回错误文案，None 表示放行。
+    - 三引擎全关 → 拒绝
+    - 只开卡巴斯基但尚未部署完成 → 拒绝并说明（部署中 / 失败都要走这里，不能静默无引擎跑）
+    - 其余组合放行：卡巴斯基可用则参与；不可用且有其他引擎则自动回退"""
+    if not _any_engine_on(s):
+        return "所有检测引擎均已关闭，请在「设置」里至少开启一个"
+    if s.get("engine_kvrt", False) and not engine_kvrt.available() and not s.get("engine_av", True) and not s.get("engine_yara", True):
+        return "卡巴斯基引擎尚未部署完成，暂不能单独承担扫描；请等待部署完成或先开启 ClamAV / YARA-X"
+    return None
+
+
 def _opts_for(mode, s, extra=None):
     o = {"max_read_bps": s.get("max_read_bps", 0), "max_file_size": s.get("max_file_size", 0),
          "use_av": bool(s.get("engine_av", True)), "use_yara": bool(s.get("engine_yara", True)),
-         # 卡巴斯基引擎（方案 P1）：只在定时全盘档跑；三引擎可独立开关
-         "use_kvrt": bool(s.get("engine_kvrt", False)) and mode == "full" and engine_kvrt.available()}
+         # 卡巴斯基引擎（方案 P1）：与 ClamAV / YARA-X 同等地位，参与所有扫描模式；未部署时自动为 False
+         "use_kvrt": _kvrt_usable(s)}
     if mode == "quick":
         o["max_depth"] = int(s.get("quick_depth", 6))
     if extra:
@@ -467,8 +489,9 @@ def start_scan(mode, paths=None, uid=None, source="manual", extra_opts=None, dir
             roots = _quick_roots(uid)
         if not roots:
             return False, "没有可扫描的目录（未授权或存储卷未挂载）", None
-        if not s.get("engine_av", True) and not s.get("engine_yara", True):
-            return False, "ClamAV 与 YARA-X 都已关闭，请在「设置」里至少开启一个", None
+        msg = _engine_gate(s)
+        if msg:
+            return False, msg, None
         opts = _opts_for(mode, s, extra_opts)
         try:
             task = _tasks.create(mode, source=source, schedule_id=schedule_id, target_directory_id=directory_id,
@@ -885,8 +908,10 @@ def _record_monitor_detection(hit):
 
 def _watch_opts(s):
     """落地监控用的扫描 opts：不限速（单文件）、尊重引擎开关。YARA 只开给 ≥ 这个尺寸的文件没意义，
-    所以统一交给引擎层按 MAX_FILE 过滤；ClamAV 关掉时只用启发式 + 黑名单 + YARA。"""
-    return {"max_read_bps": 0, "use_av": bool(s.get("engine_av", True)), "use_yara": bool(s.get("engine_yara", True))}
+    所以统一交给引擎层按 MAX_FILE 过滤；ClamAV 关掉时只用启发式 + 黑名单 + YARA。
+    卡巴斯基与扫描路径同等对待：开关开且已部署才传 True（消费方攒批后整体跑 KVRT）。"""
+    return {"max_read_bps": 0, "use_av": bool(s.get("engine_av", True)), "use_yara": bool(s.get("engine_yara", True)),
+            "use_kvrt": _kvrt_usable(s)}
 
 
 class _NullCtl(engine.Control):

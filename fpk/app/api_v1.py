@@ -940,6 +940,24 @@ def kaspersky_check(srv):
     return out
 
 
+def _resolve_engine_patch(cur, body, patch):
+    """引擎开关组合决策（纯函数，便于单测）。就地修改 patch，返回组合后的 (clamav, yaraX, kaspersky)。
+
+    规则（用户 m05894 ① + m05936 确认）：
+    - 卡巴斯基与 ClamAV / YARA-X 同等地位，可以独立承担扫描与监控
+    - 卡巴斯基「本次从关变开」→ 其他引擎自动关闭（前端按 enginesAutoDisabled 提示）；
+      用户随后可手动再开做双引擎
+    - 启发式规则不受引擎开关影响、始终在
+    """
+    new = {k: (body[k] if k in body else cur[k]) for k in ("clamav", "yaraX", "kaspersky")}
+    if new["kaspersky"] and not cur["kaspersky"]:
+        for uk, mk in (("clamav", "engine_av"), ("yaraX", "engine_yara")):
+            if uk not in body:
+                new[uk] = False
+                patch[mk] = False
+    return new["clamav"], new["yaraX"], new["kaspersky"]
+
+
 def put_settings(srv, uid, body):
     cur = get_settings(srv, uid)
     patch = {}
@@ -971,9 +989,9 @@ def put_settings(srv, uid, body):
         if type(v) is not int or not 0 <= v <= 1440:
             err("VALIDATION", "clamavIdleMinutes 范围 0–1440", 422, clamavIdleMinutes=body["clamavIdleMinutes"])
         patch["av_idle_stop_min"] = v
-    new = dict(cur, **{k: (body[k] if k in body else cur[k]) for k in ("clamav", "yaraX", "maxFileMiB", "clamavIdleMinutes")})
-    # 契约：两引擎全关需要 confirmDisableAll，否则 409
-    if not new["clamav"] and not new["yaraX"] and body.get("confirmDisableAll") is not True:
+    clamav_on, yara_on, kvrt_on = _resolve_engine_patch(cur, body, patch)
+    # 契约：全部引擎（含卡巴斯基）都关才需要 confirmDisableAll，否则 409
+    if not (clamav_on or yara_on or kvrt_on) and body.get("confirmDisableAll") is not True:
         err("ENGINES_ALL_DISABLED", "关闭全部引擎需要确认（confirmDisableAll=true）", 409, confirmDisableAll="required")
     # 改了第三方库勾选：下一次更新会按新勾选拉取；被取消勾选的库文件从库目录移除（否则 clamd 仍会加载）
     if "av_thirdparty" in patch:
@@ -988,6 +1006,9 @@ def put_settings(srv, uid, body):
     # 开启卡巴斯基引擎 → 后台拉取部署（首次开启、尚未部署时才起线程）
     if patch.get("engine_kvrt") is True:
         out["kasperskyDeployStarted"] = _kvrt_start(srv, force=False)
+    # 告诉前端本次是否自动关掉了其他引擎（设置页据此提示，不让用户以为是自己误操作）
+    if kvrt_on and any(patch.get(k) is False for k in ("engine_av", "engine_yara")):
+        out["enginesAutoDisabled"] = [lbl for k, lbl in (("engine_av", "clamav"), ("engine_yara", "yaraX")) if patch.get(k) is False]
     return out
 
 

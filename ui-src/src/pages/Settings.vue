@@ -24,6 +24,10 @@ function accept(data, before) {
 }
 const sig = (d) => JSON.stringify([d.clamav, d.yaraX, Number(d.maxFileMiB), Number(d.clamavIdleMinutes), d.enhanced, d.detectPUA, d.kaspersky])
 const dirty = computed(() => sig(draft) !== sig(saved.value))
+// 引擎权重对齐（m05894 ①）：卡巴斯基可以独立承担扫描/监控，所以「全关」要把它算进去
+const allOff = computed(() => !draft.clamav && !draft.yaraX && !draft.kaspersky)
+// 本次保存是否会把卡巴斯基「从关变开」→ 后端会自动关掉 ClamAV / YARA-X，保存前要让用户知道
+const kvrtTurningOn = computed(() => draft.kaspersky && !saved.value.kaspersky && (draft.clamav || draft.yaraX))
 async function load() {
   const before = JSON.parse(JSON.stringify({ ...draft }))
   const r = await get('/settings')
@@ -33,8 +37,6 @@ async function load() {
   err.value = ''
 }
 const sigInstalled = computed(() => installed.value.filter(i => i.installed).reduce((s, i) => s + (i.sigs || 0), 0))
-onMounted(() => { load() })
-const bothOff = computed(() => !draft.clamav && !draft.yaraX)
 function discard() { loadDraft(); toast('已还原为保存的设置') }
 async function doSave(confirmDisableAll) {
   const before = JSON.parse(JSON.stringify({ ...draft }))
@@ -46,6 +48,9 @@ async function doSave(confirmDisableAll) {
     accept(r.data, before)
     const notes = []
     if (draft.enhanced && !before.enhanced) notes.push('新增签名库将在下次病毒库更新时下载')
+    // 后端自动关掉了其他引擎（卡巴斯基从关变开）：明说，别让用户以为是自己误操作
+    const autoOff = r.data?.enginesAutoDisabled
+    if (autoOff?.length) notes.push(`已自动关闭 ${autoOff.join(' / ')}（卡巴斯基开启时默认不使用其他引擎；如需双引擎可手动再开）`)
     if (r.data?.kasperskyDeployStarted) { notes.push('卡巴斯基引擎开始后台部署'); kvPoll(true) }
     toast(notes.length ? '设置已保存。' + notes.join('；') : '设置已保存')
   } finally { saving.value = false }
@@ -87,7 +92,16 @@ function save() {
   const n1 = Number(draft.maxFileMiB), n2 = Number(draft.clamavIdleMinutes)
   if (!Number.isInteger(n1) || n1 < 1 || n1 > 4096) return toast('单文件上限需为 1–4096 的整数')
   if (!Number.isInteger(n2) || n2 < 0 || n2 > 1440) return toast('空闲回收需为 0–1440 的整数')
-  if (bothOff.value) {
+  if (kvrtTurningOn.value) {
+    // 开启卡巴斯基 = 其他引擎自动关闭（m05936 用户确认）：保存前说清楚，包含部署中的回退行为
+    confirm({
+      title: '开启卡巴斯基反病毒引擎？', confirmLabel: '开启并关闭其他引擎',
+      body: '<div class="ops-note"><span>卡巴斯基是最强引擎，开启后默认不再使用 ClamAV / YARA-X，以节省系统资源。'
+        + '内置的 NAS 启发式规则（Windows 可执行落地、勒索说明文档等）仍然生效。</span></div>'
+        + '<p class="muted" style="margin:8px 0 0">首次开启需要从卡巴斯基官方下载约 165 MB 引擎，期间扫描暂时沿用当前引擎，部署完成后自动切换。如需双引擎，保存后可再手动打开 ClamAV / YARA-X。</p>',
+      onConfirm: () => doSave(false),
+    })
+  } else if (allOff.value) {
     confirm({
       title: '关闭全部检测引擎？', confirmLabel: '确认无引擎运行', danger: true,
       body: '<div class="ops-note adm-warn"><span>新扫描无法启动，目录检测将停用。正在运行的任务继续使用启动时的配置。历史威胁记录和隔离文件不受影响。</span></div>',
@@ -103,11 +117,11 @@ function save() {
     <div v-if="err" class="ops-note"><Ic k="alert" :n="16" /><span>{{ err }}</span></div>
     <form id="adm-settings" class="adm-stack" @submit.prevent="save">
       <section class="panel adm-panel">
-        <div class="panel-head"><div><h2>检测引擎</h2><p>引擎可独立启停；进行中的扫描沿用启动时配置，新任务使用保存后的设置。</p></div></div>
+        <div class="panel-head"><div><h2>检测引擎</h2><p>三个引擎可独立启停，卡巴斯基可单独使用；进行中的扫描沿用启动时配置，新任务使用保存后的设置。</p></div></div>
         <label class="adm-line"><span><strong>ClamAV</strong><small>基于病毒特征库检测已知威胁。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.clamav" :disabled="loading || saving"></label>
         <label class="adm-line"><span><strong>YARA-X</strong><small>使用规则匹配可疑文件。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.yaraX" :disabled="loading || saving"></label>
-        <label class="adm-line adm-line-last"><span><strong>卡巴斯基反病毒引擎</strong><small>第三引擎，与 ClamAV / YARA-X 并行检测。不随应用分发；开启后从卡巴斯基官方下载引擎（约 165 MB），下载完成后自动接入定时全盘扫描。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.kaspersky" :disabled="loading || saving"></label>
-        <div v-if="bothOff" class="ops-note adm-warn"><Ic k="alert" :n="16" /><span>三个引擎均已关闭。保存后将进入无引擎模式，新扫描无法启动，目录检测将停用。</span></div>
+        <label class="adm-line adm-line-last"><span><strong>卡巴斯基反病毒引擎</strong><small>最强引擎，可单独承担扫描与目录保护；开启后默认关闭 ClamAV / YARA-X。不随应用分发，开启后从卡巴斯基官方下载（约 165 MB），在「病毒库」页统一更新。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.kaspersky" :disabled="loading || saving"></label>
+        <div v-if="allOff" class="ops-note adm-warn"><Ic k="alert" :n="16" /><span>三个引擎均已关闭。保存后将进入无引擎模式，新扫描无法启动，目录检测将停用。</span></div>
       </section>
 
       <section v-if="saved.kaspersky" class="panel adm-panel" id="adm-kaspersky" aria-live="polite">
