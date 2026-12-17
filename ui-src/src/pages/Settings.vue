@@ -1,27 +1,26 @@
 <script setup>
 /* 7 · 设置：草稿模式（输入只改草稿 → 保存才生效；与其它页「即改即生效」不同，此页按规格用保存按钮）
-   4.1：《多引擎整合方案》P0 — 第三方签名库（SaneSecurity）逐库开关 + 预估内存 + PUA 开关 */
+   4.1：《多引擎整合方案》P0 — 第三方签名库（SaneSecurity）+ PUA 开关
+   4.1.5：第三方库不再逐库暴露给用户（太工程化），改为「增强防护」统一开关：
+   开 → 恢复默认推荐组合（THIRD_PARTY_DEFAULT），关 → 全部不勾选；后端 enhanced 布尔同步生效 */
 import { ref, reactive, computed, onMounted } from 'vue'
 import { toast, confirm } from '../core.js'
 import { get, put } from '../api.js'
 import Ic from '../components/Ic.vue'
 
-const saved = ref({ clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 15, thirdPartySigs: [], detectPUA: true })
-const draft = reactive({ clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 15, thirdPartySigs: [], detectPUA: true })
+const saved = ref({ clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 15, enhanced: true, detectPUA: true })
+const draft = reactive({ clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 15, enhanced: true, detectPUA: true })
 const loading = ref(true), err = ref(''), saving = ref(false)
-const catalog = ref([])          // [{id,label,file,category,size_kb,sigs,mem_mb,default}] 来自 GET /settings thirdPartyCatalog（只读旁路）
-const installed = ref([])        // [{id,installed,sigs,updated}] 已落盘状态
-const loadDraft = () => Object.assign(draft, saved.value, { thirdPartySigs: [...saved.value.thirdPartySigs] })
+const installed = ref([])        // [{id,installed,sigs,updated}] 已落盘状态，只用于副标题显示「已安装 N 条签名」
+const loadDraft = () => Object.assign(draft, saved.value)
 function accept(data, before) {
-  if (Array.isArray(data?.thirdPartyCatalog)) catalog.value = data.thirdPartyCatalog
   if (Array.isArray(data?.thirdPartyInstalled)) installed.value = data.thirdPartyInstalled
   for (const key of Object.keys(saved.value)) {
-    const v = key === 'thirdPartySigs' ? [...(data[key] || [])] : data[key]
-    saved.value[key] = v
-    if (Object.is(draft[key], before[key]) || (key === 'thirdPartySigs' && JSON.stringify(draft[key]) === JSON.stringify(before[key]))) draft[key] = Array.isArray(v) ? [...v] : v
+    saved.value[key] = data[key]
+    if (Object.is(draft[key], before[key])) draft[key] = data[key]
   }
 }
-const sig = (d) => JSON.stringify([d.clamav, d.yaraX, Number(d.maxFileMiB), Number(d.clamavIdleMinutes), [...d.thirdPartySigs].sort(), d.detectPUA])
+const sig = (d) => JSON.stringify([d.clamav, d.yaraX, Number(d.maxFileMiB), Number(d.clamavIdleMinutes), d.enhanced, d.detectPUA])
 const dirty = computed(() => sig(draft) !== sig(saved.value))
 async function load() {
   const before = JSON.parse(JSON.stringify({ ...draft }))
@@ -31,8 +30,7 @@ async function load() {
   accept(r.data, before)
   err.value = ''
 }
-const memTotal = computed(() => catalog.value.filter(c => draft.thirdPartySigs.includes(c.id)).reduce((s, c) => s + (c.mem_mb || 0), 0))
-const installedStatus = (id) => installed.value.find(i => i.id === id)
+const sigInstalled = computed(() => installed.value.filter(i => i.installed).reduce((s, i) => s + (i.sigs || 0), 0))
 onMounted(() => { load() })
 const bothOff = computed(() => !draft.clamav && !draft.yaraX)
 function discard() { loadDraft(); toast('已还原为保存的设置') }
@@ -41,10 +39,10 @@ async function doSave(confirmDisableAll) {
   saving.value = true
   try {
     const r = await put('/settings', { clamav: draft.clamav, yaraX: draft.yaraX, maxFileMiB: Number(draft.maxFileMiB), clamavIdleMinutes: Number(draft.clamavIdleMinutes),
-      thirdPartySigs: [...draft.thirdPartySigs], detectPUA: draft.detectPUA, confirmDisableAll })
+      enhanced: draft.enhanced, detectPUA: draft.detectPUA, confirmDisableAll })
     if (!r.ok) { toast(r.error.message, 'danger'); return false }  // U2：确认框内失败留框
     accept(r.data, before)
-    toast('设置已保存' + (r.data.thirdPartySigs?.length !== undefined ? '。新增的第三方库将在下次病毒库更新时下载' : ''))
+    toast('设置已保存' + (draft.enhanced && !before.enhanced ? '。新增签名库将在下次病毒库更新时下载' : ''))
   } finally { saving.value = false }
 }
 function save() {
@@ -60,11 +58,6 @@ function save() {
       onConfirm: () => doSave(true),
     })
   } else doSave(false)
-}
-function toggleSig(id) {
-  const i = draft.thirdPartySigs.indexOf(id)
-  if (i >= 0) draft.thirdPartySigs.splice(i, 1)
-  else draft.thirdPartySigs.push(id)
 }
 </script>
 
@@ -82,22 +75,9 @@ function toggleSig(id) {
 
       <section v-if="draft.clamav" class="panel adm-panel">
         <div class="panel-head">
-          <div><h2>ClamAV 第三方签名库</h2><p>免费、免账号（SaneSecurity）。只访问 ftp.swin.edu.au，更新随病毒库一起进行；第三方库命中记为「可疑」，不单独定恶意。</p></div>
-          <span v-if="memTotal" class="adm-tag">预估内存 +{{ memTotal }} MB</span>
+          <div><h2>增强防护</h2><p>在 ClamAV 官方病毒库之外，叠加免费的第三方签名库（SaneSecurity）：恶意脚本、钓鱼链接、恶意宏等。只访问 ftp.swin.edu.au，更新随病毒库一起进行；命中记为「可疑」，不单独定恶意。{{ sigInstalled ? `已安装 ${sigInstalled.toLocaleString('zh-CN')} 条签名。` : '开启后将在下次病毒库更新时下载。' }}</p></div>
         </div>
-        <div v-if="catalog.length" class="adm-sigs">
-          <label v-for="c in catalog" :key="c.id" class="adm-line adm-sig" :class="{ off: !draft.clamav }">
-            <input type="checkbox" :checked="draft.thirdPartySigs.includes(c.id)" :disabled="loading || saving" @change="toggleSig(c.id)">
-            <span><strong>{{ c.label }}</strong>
-              <small>{{ c.sigs ? `${c.sigs.toLocaleString('zh-CN')} 条签名 · 约 ${c.size_kb >= 1024 ? (c.size_kb / 1024).toFixed(1) + ' MB' : c.size_kb + ' KB'}` : '体积很小' }}
-                <template v-if="c.mem_mb"> · 内存 +{{ c.mem_mb }} MB</template>
-                <template v-if="installedStatus(c.id)?.installed"> · <em class="ok">已安装 {{ installedStatus(c.id).sigs.toLocaleString('zh-CN') }} 条</em></template>
-                <template v-else-if="draft.thirdPartySigs.includes(c.id)"> · <em>保存后下次更新下载</em></template>
-              </small>
-            </span>
-          </label>
-        </div>
-        <div v-else class="ops-note"><Ic k="alert" :n="16" /><span>第三方库目录尚未加载（引擎状态同步中），保存其它设置不受影响。</span></div>
+        <label class="adm-line adm-line-last"><span><strong>增强防护（第三方签名库）</strong><small>使用推荐的默认签名库组合；关闭后不再加载第三方签名，下次更新时释放已下载的库文件。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.enhanced" :disabled="loading || saving"></label>
         <label class="adm-line adm-line-last"><span><strong>检测潜在有害程序（PUA）</strong><small>打包器/远程工具等「不是病毒但常被滥用」的程序记为「可疑」；已排除安装包、Java 等误报多的类别。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.detectPUA" :disabled="loading || saving || !draft.clamav"></label>
       </section>
 
