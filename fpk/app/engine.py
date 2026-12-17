@@ -613,7 +613,14 @@ class Engine:
             ctl.kvrt_error = err
             ctl.kvrt_errors += 1
         ctl.kvrt_checked = len(paths)
-        by_path = dict(files_all)
+        self.kvrt_findings_for(ctl, hits or {}, dict(files_all))
+        self._report(ctl)
+
+    def kvrt_findings_for(self, ctl, hits, by_path):
+        """KVRT 命中 → finding（含 same_version 校验、verified_digest、信任裁决）。扫描与落地监控共用。
+        返回新生成的 findings 列表（已 append 到 ctl.findings 并回调 on_finding）。
+        by_path: {path: st}，st 为枚举时的 lstat；文件在扫描期间被改写 / 删除 → kvrt_errors 而不是误报。"""
+        out = []
         for p, h in (hits or {}).items():
             ctl.check()
             st = by_path.get(p)
@@ -628,12 +635,13 @@ class Engine:
             tev, allow = self._trust_of(p, digest, st)
             self._adjudicate_finding(hit, [V.ev_kvrt(h["name"], h.get("detail", ""))] + ([tev] if tev else []), allow)
             ctl.findings.append(hit)
+            out.append(hit)
             if ctl.on_finding:
                 try:
                     ctl.on_finding(hit)
                 except Exception:
                     pass
-        self._report(ctl)
+        return out
 
     def _inspect(self, p, st, bucket, opts, ctl):
         ctx = {"shared": "/共享" in p or "shared" in p.lower() or bool(opts.get("treat_as_shared"))}
