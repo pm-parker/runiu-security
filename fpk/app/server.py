@@ -102,6 +102,7 @@ DEFAULTS = {
     # 双引擎独立开关（用户要求：能在设置里分别开关）。关掉的引擎不 fork、不下载、不占内存
     "engine_av": True,                  # ClamAV：签名库（3.6M+ 签名，压缩包内部，成熟稳定）
     "engine_yara": True,                # YARA-X：行为/家族规则（yara-forge，不依赖样本哈希）
+    "engine_heuri": True,               # 内置启发式（8 条 NAS 场景规则：双扩展名/勒索信/Windows 可执行落地等）
     # 卡巴斯基反病毒引擎（第三引擎，方案 P1）：默认关闭——不随包分发、开启时才从官方直链拉取部署
     "engine_kvrt": False,
     "yara_auto_update": True,           # YARA 规则每日自动更新（仅访问 github.com/YARAHQ）
@@ -157,7 +158,7 @@ def settings():
 def save_settings(patch):
     with _lock:
         cur = settings()
-        for k in ("realtime_protect", "watch_enabled", "engine_av", "engine_yara", "engine_kvrt", "av_auto_update", "yara_auto_update", "av_pua"):
+        for k in ("realtime_protect", "watch_enabled", "engine_av", "engine_yara", "engine_heuri", "engine_kvrt", "av_auto_update", "yara_auto_update", "av_pua"):
             if k in patch:
                 cur[k] = bool(patch[k])
         if "av_thirdparty" in patch:
@@ -299,8 +300,8 @@ def path_allowed(path, uid, roots_cache):
 
 
 def _any_engine_on(s):
-    """至少一个引擎开着（含卡巴斯基）。三个引擎平等：卡巴斯基可以独立承担扫描/监控。"""
-    return bool(s.get("engine_av", True) or s.get("engine_yara", True) or s.get("engine_kvrt", False))
+    """至少一个引擎开着（含卡巴斯基、启发式）。三个引擎平等：卡巴斯基可以独立承担扫描/监控。"""
+    return bool(s.get("engine_av", True) or s.get("engine_yara", True) or s.get("engine_heuri", True) or s.get("engine_kvrt", False))
 
 
 def _kvrt_usable(s):
@@ -323,6 +324,7 @@ def _engine_gate(s):
 def _opts_for(mode, s, extra=None):
     o = {"max_read_bps": s.get("max_read_bps", 0), "max_file_size": s.get("max_file_size", 0),
          "use_av": bool(s.get("engine_av", True)), "use_yara": bool(s.get("engine_yara", True)),
+         "use_heuri": bool(s.get("engine_heuri", True)),
          # 卡巴斯基引擎（方案 P1）：与 ClamAV / YARA-X 同等地位，参与所有扫描模式；未部署时自动为 False
          "use_kvrt": _kvrt_usable(s)}
     if mode == "quick":
@@ -911,6 +913,7 @@ def _watch_opts(s):
     所以统一交给引擎层按 MAX_FILE 过滤；ClamAV 关掉时只用启发式 + 黑名单 + YARA。
     卡巴斯基与扫描路径同等对待：开关开且已部署才传 True（消费方攒批后整体跑 KVRT）。"""
     return {"max_read_bps": 0, "use_av": bool(s.get("engine_av", True)), "use_yara": bool(s.get("engine_yara", True)),
+            "use_heuri": bool(s.get("engine_heuri", True)),
             "use_kvrt": _kvrt_usable(s)}
 
 

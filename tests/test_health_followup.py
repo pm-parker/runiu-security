@@ -100,7 +100,7 @@ class Health(unittest.TestCase):
                     api.put_settings(s, None, {key: value})
         for value in ('false', 1, None):
             with self.assertRaises(api.V1Error):
-                api.put_settings(s, None, dict(clamav=False, yaraX=False, confirmDisableAll=value))
+                api.put_settings(s, None, dict(clamav=False, yaraX=False, heuristic=False, confirmDisableAll=value))
         s.save_settings.assert_not_called()
         for value in (1, 4096):
             api.put_settings(s, None, dict(maxFileMiB=value, clamav=False))

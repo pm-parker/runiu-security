@@ -650,10 +650,11 @@ class Engine:
                 return hit
             ctl.check()
         # 2) 启发式（便宜，对 ClamAV 覆盖弱的 NAS 场景：勒索信 / 脚本下载器 / 双扩展名）
+        #    开关 engine_heuri（用户 m06438 ①：关掉 YARA 后仍见「内置规则」命中，分不清来源；现可单独关）
         if not same_version(p, st):
             ctl.identity_failed(p)
             return None
-        for rule in HEURISTICS:
+        for rule in (HEURISTICS if opts.get("use_heuri", True) else ()):
             try:
                 res = rule(p) if rule.__code__.co_argcount == 1 else rule(p, ctx)
             except OSError:

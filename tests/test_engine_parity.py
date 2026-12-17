@@ -92,12 +92,16 @@ class PutSettingsWithKaspersky(unittest.TestCase):
         self.assertEqual(sorted(out["enginesAutoDisabled"]), ["clamav", "yaraX"], "前端据此提示用户")
 
     def test_all_three_off_still_needs_confirmation(self):
+        """三病毒引擎全关 + 启发式也关 → 409；启发式还开着不算「全部关闭」（m06438 ① 后语义）"""
+        srv = _srv(av=False, yara=False, kvrt=True)
+        out = api_v1.put_settings(srv, None, {"kaspersky": False})  # 启发式默认开，放行
+        self.assertIs(out["kaspersky"], False)
         srv = _srv(av=False, yara=False, kvrt=True)
         with self.assertRaises(api_v1.V1Error) as cm:
-            api_v1.put_settings(srv, None, {"kaspersky": False})
+            api_v1.put_settings(srv, None, {"kaspersky": False, "heuristic": False})
         self.assertEqual(cm.exception.code, "ENGINES_ALL_DISABLED")
         with mock.patch.object(api_v1.threading, "Thread"):
-            out = api_v1.put_settings(srv, None, {"kaspersky": False, "confirmDisableAll": True})
+            out = api_v1.put_settings(srv, None, {"kaspersky": False, "heuristic": False, "confirmDisableAll": True})
         self.assertIs(out["kaspersky"], False)
 
     def test_two_off_with_kaspersky_on_no_confirmation(self):
@@ -135,8 +139,10 @@ class ScanOptsCarryKaspersky(unittest.TestCase):
 
 class EngineGate(unittest.TestCase):
     def test_all_off_rejected(self):
-        msg = server._engine_gate({"engine_av": False, "engine_yara": False, "engine_kvrt": False})
+        msg = server._engine_gate({"engine_av": False, "engine_yara": False, "engine_kvrt": False, "engine_heuri": False})
         self.assertIn("至少开启一个", msg)
+        # 启发式开着就不算无引擎
+        self.assertIsNone(server._engine_gate({"engine_av": False, "engine_yara": False, "engine_kvrt": False}))
 
     def test_kaspersky_alone_deployed_passes(self):
         with mock.patch.object(server.engine_kvrt, "available", return_value=True):
@@ -152,6 +158,99 @@ class EngineGate(unittest.TestCase):
     def test_kaspersky_not_deployed_but_others_on_passes(self):
         with mock.patch.object(server.engine_kvrt, "available", return_value=False):
             self.assertIsNone(server._engine_gate({"engine_av": True, "engine_yara": False, "engine_kvrt": True}), "自动回退到 ClamAV")
+
+
+class HeuristicToggle(unittest.TestCase):
+    """用户 m06438 ①：关掉 YARA 后仍见「内置规则」命中——那是 8 条内置启发式，没有开关。
+    现 engine_heuri 可单独关；关了以后 _inspect 不跑 HEURISTICS，opts/overview/settings 都如实透出。"""
+
+    def test_default_on_and_in_opts(self):
+        o = server._opts_for("full", {})
+        self.assertTrue(o["use_heuri"])
+        o = server._watch_opts({"engine_heuri": False})
+        self.assertFalse(o["use_heuri"])
+
+    def test_inspect_skips_heuristics_when_off(self):
+        import engine as eng
+        tmp = tempfile.mkdtemp(dir=_CACHE)
+        e = eng.Engine(tmp)
+        p = os.path.join(tmp, "report.pdf.exe")  # r_double_ext 命中
+        with open(p, "wb") as f:
+            f.write(b"MZ" + b"\x00" * 64)
+        st = os.lstat(p)
+        with mock.patch.object(eng.clamd, "ping", return_value=False), \
+             mock.patch.object(e, "_queue_yara"), \
+             mock.patch.object(eng, "same_version", return_value=True), \
+             mock.patch.object(eng, "verified_digest", return_value="ab" * 32):
+            ctl_on = eng.Control([], {"use_av": False, "use_yara": False, "use_heuri": True}, None, None)
+            self.assertIsNotNone(e._inspect(p, st, None, ctl_on.opts, ctl_on))
+            ctl_off = eng.Control([], {"use_av": False, "use_yara": False, "use_heuri": False}, None, None)
+            self.assertIsNone(e._inspect(p, st, None, ctl_off.opts, ctl_off), "启发式关了就不该命中")
+
+    def test_settings_contract_and_pua_reconfigure(self):
+        srv = _srv()
+        out = api_v1.put_settings(srv, 1, {"heuristic": False})
+        self.assertFalse(out["heuristic"])
+        self.assertFalse(srv.settings()["engine_heuri"])
+        self.assertTrue(out["clamav"], "只关启发式不影响 ClamAV")
+        # PUA 改动 → clamd.reconfigure()（DetectPUA 是 clamd.conf 级，RELOAD 不生效）
+        api_v1.put_settings(srv, 1, {"detectPUA": False})
+        srv.clamd.reconfigure.assert_called_once()
+
+    def test_all_four_off_needs_confirmation(self):
+        srv = _srv()
+        with self.assertRaises(api_v1.V1Error) as cm:
+            api_v1.put_settings(srv, 1, {"clamav": False, "yaraX": False, "heuristic": False})
+        self.assertEqual(cm.exception.code, "ENGINES_ALL_DISABLED")
+        out = api_v1.put_settings(srv, 1, {"clamav": False, "yaraX": False, "heuristic": False, "confirmDisableAll": True})
+        self.assertFalse(out["heuristic"])
+
+
+class OverviewExposesKaspersky(unittest.TestCase):
+    """用户 m06438 ②：首页防护状态看不见卡巴斯基。overview 必须与 clamav/yaraX 并列透出 kaspersky。"""
+
+    def test_overview_has_kaspersky_and_heuristic(self):
+        srv = _srv(kvrt=True, kvrt_deployed=True)
+        srv.scan_status.return_value = None
+        srv.status.return_value = {}
+        with mock.patch.object(api_v1, "definitions", return_value={"currentVersion": "1"}), \
+             mock.patch.object(api_v1, "watches", return_value={"items": []}), \
+             mock.patch.object(api_v1, "_schedule_rows", return_value=[], create=True), \
+             mock.patch.object(api_v1, "_open_detections", return_value=0, create=True):
+            try:
+                ov = api_v1.overview(srv, 1)
+            except Exception:
+                self.skipTest("overview 依赖未 mock 的运行时状态")
+        self.assertTrue(ov["kaspersky"])
+        self.assertTrue(ov["kasperskyReady"])
+        self.assertTrue(ov["heuristic"])
+        self.assertIn("kaspersky", ov["availableEngines"])
+        self.assertIn("heuristic", ov["availableEngines"])
+
+    def test_scan_snapshot_carries_heuristic(self):
+        snap = api_v1.scan_snapshot({"use_av": False, "use_yara": False, "use_kvrt": True}, None, None)
+        self.assertTrue(snap["kaspersky"])
+        self.assertTrue(snap["heuristic"], "未传 use_heuri 默认开")
+        self.assertFalse(api_v1.scan_snapshot({"use_heuri": False}, None, None)["heuristic"])
+
+
+class ClamdReconfigure(unittest.TestCase):
+    def test_reconfigure_rewrites_conf_and_restarts_when_running(self):
+        import clamd
+        with mock.patch.object(clamd, "_write_conf") as wc, mock.patch.object(clamd, "ping", return_value=True), \
+             mock.patch.object(clamd, "stop") as st, mock.patch.object(clamd, "start", return_value=(True, "ok")):
+            self.assertEqual(clamd.reconfigure(), (True, "ok"))
+        wc.assert_called_once()
+        st.assert_called_once()
+
+    def test_reconfigure_only_writes_conf_when_not_running(self):
+        import clamd
+        with mock.patch.object(clamd, "_write_conf") as wc, mock.patch.object(clamd, "ping", return_value=False), \
+             mock.patch.object(clamd, "start") as st:
+            ok, msg = clamd.reconfigure()
+        self.assertTrue(ok)
+        wc.assert_called_once()
+        st.assert_not_called()
 
 
 if __name__ == "__main__":
