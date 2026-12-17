@@ -56,16 +56,25 @@ _yr_ver = {"v": ""}
 
 
 def _yara_x_version(srv):
-    """yr CLI 版本（缓存）。输出形如 'yara-x-cli 1.25.0' → '1.25.0'。"""
+    """yr CLI 版本（缓存）。输出形如 'yara-x-cli 1.25.0' → '1.25.0'。
+
+    注意：engine_yara 模块里是 YR_BIN（没有 YR 属性）——曾因写错属性名抛 AttributeError，
+    被下面的 except 吞掉，导致关于页 YARA-X 版本永远空白（真机 4.1.13 复现）。
+    失败不写缓存（保持可重试），并保留异常类型便于定位。"""
     if _yr_ver["v"]:
         return _yr_ver["v"]
+    ey = srv.engine_yara
     try:
         import subprocess
-        out = subprocess.run([srv.engine_yara.YR, "--version"], capture_output=True, text=True, timeout=5).stdout.strip()
-        _yr_ver["v"] = out.split()[-1] if out else ""
+        if not ey.available():
+            return ""
+        out = subprocess.run([ey.YR_BIN, "--version"], capture_output=True, text=True, timeout=5).stdout.strip()
+        v = out.split()[-1] if out else ""
+        if v:
+            _yr_ver["v"] = v
+        return v
     except Exception:  # noqa: BLE001
-        _yr_ver["v"] = ""
-    return _yr_ver["v"]
+        return ""
 
 
 def _next_ts(next_str):
