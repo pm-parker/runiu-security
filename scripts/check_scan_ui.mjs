@@ -118,11 +118,11 @@ async function exercise(call, origin, m) {
   }
   const wait = async expr => {
     try { await until(expr, () => evaluate(`Boolean(${expr})`)) }
-    catch (error) { console.error(await evaluate(`document.body?.innerText.slice(0, 1800)`)); throw error }
+    catch (error) { console.error(await evaluate(`document.body?.innerText.slice(0, 1800)`)); console.error('MAIN:', await evaluate(`document.querySelector('main')?.innerHTML.slice(0, 600)`)); console.error('HASH:', await evaluate('location.hash')); throw error }
   }
   const click = async (scope, text) => {
     const el = `btn(${JSON.stringify(scope)},${JSON.stringify(text)})`
-    await wait(`${el}?.getClientRects().length && !${el}.disabled`)
+    await wait(`${el}?.getClientRects().length && !${el}?.disabled`)
     // Test the element under the pointer, not just a bound Vue callback.
     const point = await evaluate(`(() => {const e=${el}; e.scrollIntoView({block:'center',inline:'nearest'}); const r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;return {x,y,hits:e.contains(document.elementFromPoint(x,y))}})()`)
     assert.ok(point.hits, `button is covered: ${text}`)

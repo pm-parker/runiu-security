@@ -146,3 +146,27 @@ test('script 里 ref({...}) 对象不得裸读属性（Scan 目录选择器自 4
     }
   }
 })
+
+test('关于页：运行环境块已移除（用户 m03874：不要展示）', async () => {
+  // 产品区 + 引擎与授权表，仅此两块。锁定不再出现「运行环境」面板及其三行 dt。
+  const html = await renderPage('About', {
+    comps: { items: [{ name: 'ClamAV', version: '1.4.2', runtimeState: 'running', licenseName: 'GPL-2.0' }], loading: false, err: '' },
+    store: { overview: { productVersion: '4.1.11' } },
+    stateLabel: { running: '运行中', idle: '空闲', disabled: '已停用', failed: '异常' }, license() {},
+  })
+  assert.doesNotMatch(html, /运行环境/)
+  assert.doesNotMatch(html, /运行身份|产品更新时间/)
+  assert.match(html, /引擎与授权/)
+  assert.match(html, /产品版本 4\.1\.11/)
+})
+
+test('页面切换有过渡（Transition out-in + key + CSS 类）', () => {
+  const app = src('App.vue')
+  assert.match(app, /<Transition[^>]*name="page"[^>]*mode="out-in"/, 'App.vue 必须用 <Transition name="page" mode="out-in"> 包页面组件')
+  assert.match(app, /<component[^>]*:key="view"/, '页面组件必须带 :key="view"，否则同类型组件切换不触发过渡')
+  const css = src('glass.css')
+  for (const cls of ['.page-enter-active', '.page-leave-active', '.page-enter-from', '.page-leave-to']) {
+    assert.ok(css.includes(cls), `glass.css 缺少 ${cls}`)
+  }
+  assert.match(css, /@media\(prefers-reduced-motion:reduce\)/, '必须保留 prefers-reduced-motion 兜底')
+})
