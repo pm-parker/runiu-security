@@ -49,7 +49,8 @@
 .adm-toolbar {padding:4px 0 14px}.adm-count,.adm-footer>span {color:var(--sub);font-size:13px}.adm-count {padding:10px 0;border-top:1px solid var(--line)}
 .adm-line,.adm-footer {display:flex;align-items:center;gap:14px;padding:12px 0}.adm-footer {border-top:1px solid var(--line);flex-wrap:wrap}.adm-block {justify-items:start;padding:0 0 16px}.adm-block>.adm-note {padding:0 0 6px}
 .about-brand{display:block;flex:0 0 auto;line-height:0}.about-brand .app-icon-mark{display:block;width:58px;height:58px}.adm-product.panel{padding-block:20px}.adm-release h2 {font-size:21px}.adm-release p {font-size:13px}.adm-number {white-space:nowrap;color:var(--sub)}.adm-number input {width:78px}.adm-switch {width:17px;height:17px;flex:none;accent-color:var(--good)}
-.adm-detail {margin:0}.adm-detail>div {display:grid;grid-template-columns:5em minmax(0,1fr);gap:12px;padding:9px 0;border-bottom:1px solid var(--line)}.adm-detail dt {color:var(--sub)}.adm-detail dd {margin:0}.adm-notes {padding-inline-start:1.5em;line-height:1.8}
+/* 标签列 6.5em：最长标签「产品更新时间」是 6 个汉字（6em），原 5em 会折成两行（用户 m03798） */
+.adm-detail {margin:0}.adm-detail>div {display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:12px;padding:9px 0;border-bottom:1px solid var(--line)}.adm-detail dt {color:var(--sub)}.adm-detail dd {margin:0}.adm-notes {padding-inline-start:1.5em;line-height:1.8}
 .adm-sigs {display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:0 24px}
 .adm-sig {gap:10px;padding:9px 0;cursor:pointer}.adm-sig>input {width:15px;height:15px;flex:none;margin:0;accent-color:var(--good)}.adm-sig span {min-width:0}.adm-sig strong {font-weight:520}.adm-sig em {font-style:normal;color:var(--sub)}.adm-sig em.ok {color:var(--good)}
 .adm-tag {font-size:12px;color:var(--sub);border:1px solid var(--line);padding:2px 8px;border-radius:3px;white-space:nowrap}
