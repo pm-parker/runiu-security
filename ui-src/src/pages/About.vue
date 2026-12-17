@@ -25,6 +25,13 @@ function license(c) {
   })
 }
 const stateLabel = { running: '运行中', idle: '空闲', disabled: '已停用', failed: '异常' }
+/* 构建时间（server._pkg_build_time 读包内 BUILD_TIME，RFC3339 UTC）：本地时区显示「YYYY-MM-DD」；旧包无该字段不显示 */
+const buildDate = () => {
+  const s = store.overview?.productUpdatedAt
+  if (!s) return ''
+  const d = new Date(s)
+  return isNaN(d) ? '' : ' · 构建于 ' + d.toLocaleDateString('sv-SE')
+}
 </script>
 
 <template>
@@ -32,7 +39,7 @@ const stateLabel = { running: '运行中', idle: '空闲', disabled: '已停用'
     <div class="page-heading"><div><h1>关于</h1><p>查看产品版本与检测引擎信息。</p></div></div>
     <section class="panel adm-release adm-product">
       <span class="about-brand"><img src="/runiu-desktop-orange.svg" width="58" height="58" alt="Runiu Antivirus"></span>
-      <div><h2>Runiu Antivirus</h2><p>儒牛安全 · NAS 版 · 产品版本 {{ store.overview?.productVersion || '—' }}</p></div>
+      <div><h2>Runiu Antivirus</h2><p>儒牛安全 · NAS 版 · 产品版本 {{ store.overview?.productVersion || '—' }}{{ buildDate() }}</p></div>
     </section>
     <section class="panel adm-panel">
       <div class="panel-head"><div><h2>引擎与授权</h2><p>以下为实机实际分发的组件版本。</p></div></div>
