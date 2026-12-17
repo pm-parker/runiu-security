@@ -127,7 +127,7 @@ test('隔离区：/allowlist 的 dpkg/fpk 是对象，信任列表面板统计�
     trust: list, trustMeta: meta, loadTrust() {}, removeTrust() {}, esc: String,
   })
   assert.doesNotMatch(html, /NaN/)
-  assert.match(html, /dpkg 1,270 个包 \/ 83,375 个文件/)
+  assert.match(html, /系统软件 1,270 个 \/ 83,375 个文件/, 'm06438 ④：不暴露 dpkg 内部术语')  // 原文案「dpkg N 个包」是内部术语，已改为「系统软件」
   assert.match(html, /飞牛应用 5 个 \/ 41 个文件/)
 })
 

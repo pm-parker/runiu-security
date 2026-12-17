@@ -615,6 +615,16 @@ def reload():
     return False
 
 
+def reconfigure():
+    """DetectPUA / ExcludePUA 等 clamd.conf 级设置变更后立即生效（用户 m06438 ①）。
+    RELOAD 只重读病毒库不重读 clamd.conf，必须重启。clamd 没在跑 → 只重写配置，下次 start 自然生效。"""
+    _write_conf()
+    if not ping():
+        return True, "已写入配置，下次启动生效"
+    stop()
+    return start()
+
+
 def _cmd(payload, timeout=5.0):
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:

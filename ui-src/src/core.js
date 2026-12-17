@@ -170,11 +170,13 @@ export const enginesEnabled = computed(() => {
   const o = store.overview
   if (!o) return []
   const e = []
+  // 卡巴斯基与 ClamAV / YARA-X 并列（用户 m06438 ②）；启发式不是病毒引擎，不进此列表
+  if (o.kaspersky) e.push('卡巴斯基')
   if (o.clamav) e.push('ClamAV')
   if (o.yaraX) e.push('YARA-X')
   return e
 })
-export const hasEngine = computed(() => enginesEnabled.value.length > 0)
+export const hasEngine = computed(() => enginesEnabled.value.length > 0 || !!(store.overview && store.overview.heuristic))
 
 /* 首载：等待 /overview 返回后再渲染（不显示零计数） */
 export async function bootstrap() {

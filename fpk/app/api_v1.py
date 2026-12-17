@@ -25,7 +25,7 @@ V1 = "/api/v1"
 TZ = "Asia/Shanghai"            # 契约：显示用 NAS 的 IANA 时区；飞牛系统 TZ 固定 CST（UTC+8）
 WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0]   # 周一…周日
 
-ENGINE_LABEL = {"clamav": "ClamAV", "yaraX": "YARA-X", "yara": "YARA-X", "heuri": "启发式", "hash": "哈希黑名单"}
+ENGINE_LABEL = {"clamav": "ClamAV", "yaraX": "YARA-X", "yara": "YARA-X", "kaspersky": "卡巴斯基", "kvrt": "卡巴斯基", "heuri": "启发式规则", "heuristic": "启发式规则", "hash": "哈希黑名单"}
 
 
 class V1Error(Exception):
@@ -181,7 +181,7 @@ def scan_snapshot(opts, av, ya):
     """仅使用本任务的执行参数和启动时读取的本地库元数据。"""
     size = opts.get("max_file_size")
     return {"clamav": opts.get("use_av"), "yaraX": opts.get("use_yara"),
-            "kaspersky": bool(opts.get("use_kvrt")),
+            "kaspersky": bool(opts.get("use_kvrt")), "heuristic": bool(opts.get("use_heuri", True)),
             "maxFileMiB": size / _MIB if isinstance(size, int) else None,
             "definitionsVersion": str((av or {}).get("daily") or (ya or {}).get("version") or "")}
 
@@ -319,6 +319,11 @@ def overview(srv, uid):
         available_engines.append("clamav")
     if yara_on and ya.get("available") and ya.get("db_ready"):
         available_engines.append("yaraX")
+    # 卡巴斯基与 ClamAV / YARA-X 并列参与「可用引擎」判定（用户 m06438 ②）：开着且已部署才算可用
+    if s.get("engine_kvrt", False) and srv.engine_kvrt.available():
+        available_engines.append("kaspersky")
+    if s.get("engine_heuri", True):
+        available_engines.append("heuristic")
 
     # 健康四级（ACCEPTANCE §1）：ok / warn / off / unknown
     if not roots:
@@ -365,6 +370,10 @@ def overview(srv, uid):
         "protectionEnabled": protect_on,
         "clamav": clamav_on,
         "yaraX": yara_on,
+        # 卡巴斯基与 ClamAV / YARA-X 并列（用户 m06438 ②）：首页防护状态按同一位次展示
+        "kaspersky": bool(s.get("engine_kvrt", False)),
+        "kasperskyReady": bool(s.get("engine_kvrt", False)) and srv.engine_kvrt.available(),
+        "heuristic": bool(s.get("engine_heuri", True)),
         "availableEngines": available_engines,
         "activeScanId": active["id"] if active else None,
         "latestScanId": last["id"] if last else None,
@@ -892,6 +901,8 @@ def get_settings(srv, uid):
         "enhanced": bool(srv.clamd.thirdparty_selected()),
         # 第三引擎（卡巴斯基反病毒引擎，方案 P1）：默认关闭；开启后后端后台拉取部署，设置接口不阻塞
         "kaspersky": bool(s.get("engine_kvrt", False)),
+        # 内置启发式（8 条 NAS 场景规则）。用户 m06438 ①：关掉 YARA 后仍见「内置规则」命中，分不清来源；现可单独关
+        "heuristic": bool(s.get("engine_heuri", True)),
     }
 
 
@@ -940,10 +951,28 @@ def kaspersky_check(srv):
     return out
 
 
+def _resolve_engine_patch(cur, body, patch):
+    """引擎开关组合决策（纯函数，便于单测）。就地修改 patch，返回组合后的 (clamav, yaraX, kaspersky)。
+
+    规则（用户 m05894 ① + m05936 确认）：
+    - 卡巴斯基与 ClamAV / YARA-X 同等地位，可以独立承担扫描与监控
+    - 卡巴斯基「本次从关变开」→ 其他引擎自动关闭（前端按 enginesAutoDisabled 提示）；
+      用户随后可手动再开做双引擎
+    - 启发式规则不受引擎开关影响、始终在
+    """
+    new = {k: (body[k] if k in body else cur.get(k, k != "kaspersky")) for k in ("clamav", "yaraX", "kaspersky", "heuristic")}
+    if new["kaspersky"] and not cur["kaspersky"]:
+        for uk, mk in (("clamav", "engine_av"), ("yaraX", "engine_yara")):
+            if uk not in body:
+                new[uk] = False
+                patch[mk] = False
+    return new["clamav"], new["yaraX"], new["kaspersky"]
+
+
 def put_settings(srv, uid, body):
     cur = get_settings(srv, uid)
     patch = {}
-    for k, mk in (("clamav", "engine_av"), ("yaraX", "engine_yara"), ("detectPUA", "av_pua"), ("kaspersky", "engine_kvrt")):
+    for k, mk in (("clamav", "engine_av"), ("yaraX", "engine_yara"), ("detectPUA", "av_pua"), ("kaspersky", "engine_kvrt"), ("heuristic", "engine_heuri")):
         if k in body:
             if not isinstance(body[k], bool):
                 err("VALIDATION", "%s 必须是布尔值" % k, 422, **{k: body[k]})
@@ -971,9 +1000,10 @@ def put_settings(srv, uid, body):
         if type(v) is not int or not 0 <= v <= 1440:
             err("VALIDATION", "clamavIdleMinutes 范围 0–1440", 422, clamavIdleMinutes=body["clamavIdleMinutes"])
         patch["av_idle_stop_min"] = v
-    new = dict(cur, **{k: (body[k] if k in body else cur[k]) for k in ("clamav", "yaraX", "maxFileMiB", "clamavIdleMinutes")})
-    # 契约：两引擎全关需要 confirmDisableAll，否则 409
-    if not new["clamav"] and not new["yaraX"] and body.get("confirmDisableAll") is not True:
+    clamav_on, yara_on, kvrt_on = _resolve_engine_patch(cur, body, patch)
+    heuri_on = "heuristic" in body and body["heuristic"] or ("heuristic" not in body and cur.get("heuristic", True))
+    # 契约：全部引擎（含卡巴斯基、启发式）都关才需要 confirmDisableAll，否则 409
+    if not (clamav_on or yara_on or kvrt_on or heuri_on) and body.get("confirmDisableAll") is not True:
         err("ENGINES_ALL_DISABLED", "关闭全部引擎需要确认（confirmDisableAll=true）", 409, confirmDisableAll="required")
     # 改了第三方库勾选：下一次更新会按新勾选拉取；被取消勾选的库文件从库目录移除（否则 clamd 仍会加载）
     if "av_thirdparty" in patch:
@@ -981,13 +1011,22 @@ def put_settings(srv, uid, body):
         if removed:
             patch["_removed_thirdparty"] = removed
     srv.save_settings({k: v for k, v in patch.items() if not k.startswith("_")})
-    # 不在设置请求中停止 clamd：并发任务可能仍在使用旧快照。
+    # 不在设置请求中停止 clamd：并发任务可能仍在使用旧快照。例外：DetectPUA 是 clamd.conf 级配置，RELOAD 不生效，
+    # 不重启会一直沿用旧值（用户 m06438 ①：取消勾选 PUA 后扫描仍见 PUA 命中）。
+    if "av_pua" in patch:
+        try:
+            srv.clamd.reconfigure()
+        except Exception as e:  # 重启失败不阻塞保存：设置已落盘，下次冷启动生效
+            srv._append_history({"kind": "settings", "av_pua_error": str(e)[:200]})
     srv.sync_watcher(force=True)
     srv._append_history({"kind": "settings", **{k: v for k, v in patch.items()}})
     out = get_settings(srv, uid)
     # 开启卡巴斯基引擎 → 后台拉取部署（首次开启、尚未部署时才起线程）
     if patch.get("engine_kvrt") is True:
         out["kasperskyDeployStarted"] = _kvrt_start(srv, force=False)
+    # 告诉前端本次是否自动关掉了其他引擎（设置页据此提示，不让用户以为是自己误操作）
+    if kvrt_on and any(patch.get(k) is False for k in ("engine_av", "engine_yara")):
+        out["enginesAutoDisabled"] = [lbl for k, lbl in (("engine_av", "clamav"), ("engine_yara", "yaraX")) if patch.get(k) is False]
     return out
 
 

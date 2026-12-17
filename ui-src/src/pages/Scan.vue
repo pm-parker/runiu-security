@@ -64,6 +64,8 @@ onPoll(() => { void history.load() })
 onMounted(history.load)
 const pct = computed(() => progressOf(active.value))
 const scopeLabel = (s) => s.mode === 'custom' ? (s.resolvedDisplayPaths?.[0] || '指定目录') : MODE_LABEL[s.mode]
+/* 历史行的引擎列：用任务启动时的快照，不读当前设置（用户 m06438 ③：只显示 ClamAV，卡巴斯基无处可见） */
+const enginesOf = (s) => { const sp = s.snapshot || {}; const n = [sp.kaspersky && '卡巴斯基', sp.clamav && 'ClamAV', sp.yaraX && 'YARA-X'].filter(Boolean); return n.length ? n.join(' + ') : '—' }
 
 /* 真 modal 同步：state 开合 → showModal()/close()（open 属性会挤占文档流） */
 const scanPickerDlg = ref(null)
@@ -105,7 +107,7 @@ watch(() => picker.open, (v) => {
         <div class="ops-file mono">{{ active.currentFilePath || (active.state === 'queued' ? '正在排队…' : '正在枚举文件…') }}</div>
         <p v-if="coverageNotice(active)" class="ops-note adm-warn">{{ coverageNotice(active) }}</p>
         <div class="ops-counts">已处理 <b>{{ num(active.scannedFiles) }}</b> 跳过 <b>{{ num(active.skippedFiles) }}</b> 检出 <b>{{ active.detectedFiles }}</b></div>
-        <div class="ops-counts" v-if="active.snapshot">引擎 <b>{{ [active.snapshot.clamav && 'ClamAV', active.snapshot.yaraX && 'YARA-X'].filter(Boolean).join(' + ') || '无' }}</b> 单文件上限 <b>{{ active.snapshot.maxFileMiB }} MiB</b></div>
+        <div class="ops-counts" v-if="active.snapshot">引擎 <b>{{ [active.snapshot.kaspersky && '卡巴斯基', active.snapshot.clamav && 'ClamAV', active.snapshot.yaraX && 'YARA-X'].filter(Boolean).join(' + ') || '无' }}</b> 单文件上限 <b>{{ active.snapshot.maxFileMiB }} MiB</b></div>
       </div>
       <Empty v-else-if="!store.ready" title="加载中" />
       <Empty v-else title="当前没有扫描任务" body="从上方选择一种扫描方式开始。" />
@@ -117,10 +119,11 @@ watch(() => picker.open, (v) => {
       <Empty v-if="history.err" title="加载失败" :body="history.err" retry-label="重试" @retry="history.load" />
       <Empty v-else-if="history.loading" title="加载中" />
       <Empty v-else-if="!history.items.length" title="暂无扫描记录" body="启动扫描后，完成或停止的任务会显示在这里。" />
-      <div v-else class="table-wrap"><table class="ops-table"><thead><tr><th>完成时间</th><th>扫描范围</th><th>结果</th><th>已扫 / 跳过</th><th>检出</th></tr></thead>
+      <div v-else class="table-wrap"><table class="ops-table"><thead><tr><th>完成时间</th><th>扫描范围</th><th>引擎</th><th>结果</th><th>已扫 / 跳过</th><th>检出</th></tr></thead>
         <tbody><tr v-for="s in history.items" :key="s.id">
           <td class="mono">{{ fmt(s.finishedAt) }}</td>
           <td><strong>{{ MODE_LABEL[s.mode] }}</strong><small :title="s.mode === 'custom' ? (s.resolvedDisplayPaths || []).join('、') : (s.mode === 'full' ? '授权数据卷' : '授权目录 · 可执行文件')">{{ s.mode === 'custom' ? (s.resolvedDisplayPaths || []).join('、') : (s.mode === 'full' ? '授权数据卷' : '授权目录 · 可执行文件') }}</small></td>
+          <td>{{ enginesOf(s) }}</td>
           <td class="ops-result"><Badge :tone="coverageNotice(s) ? 'warn' : s.state === 'completed' ? 'ok' : 'neutral'">{{ SCAN_STATE_LABEL[s.state] || s.state }}</Badge><small v-if="coverageNotice(s)" class="adm-warn ops-cover" :title="coverageNotice(s)">{{ coverageShort(s) }}</small></td>
           <td class="mono">{{ num(s.scannedFiles) }} / {{ num(s.skippedFiles) }}</td>
           <td>{{ s.detectedFiles }} <button v-if="s.detectedFiles" type="button" class="btn quiet" @click="goto('threats', { scanId: s.id })">查看威胁</button></td>
