@@ -2,14 +2,16 @@
 /* 7 · 设置：草稿模式（输入只改草稿 → 保存才生效；与其它页「即改即生效」不同，此页按规格用保存按钮）
    4.1：《多引擎整合方案》P0 — 第三方签名库（SaneSecurity）+ PUA 开关
    4.1.5：第三方库不再逐库暴露给用户（太工程化），改为「增强防护」统一开关：
-   开 → 恢复默认推荐组合（THIRD_PARTY_DEFAULT），关 → 全部不勾选；后端 enhanced 布尔同步生效 */
-import { ref, reactive, computed, onMounted } from 'vue'
+   开 → 恢复默认推荐组合（THIRD_PARTY_DEFAULT），关 → 全部不勾选；后端 enhanced 布尔同步生效
+   4.2：方案 P1 — 卡巴斯基反病毒引擎（第三引擎）。默认关闭；开启保存后后端后台拉取部署
+   （165 MB，慢链路要 10~15 分钟），本页轮询 /engines/kaspersky 显示进度，绝不阻塞保存 */
+import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { toast, confirm } from '../core.js'
-import { get, put } from '../api.js'
+import { get, put, post } from '../api.js'
 import Ic from '../components/Ic.vue'
 
-const saved = ref({ clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 15, enhanced: true, detectPUA: true })
-const draft = reactive({ clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 15, enhanced: true, detectPUA: true })
+const saved = ref({ clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 15, enhanced: true, detectPUA: true, kaspersky: false })
+const draft = reactive({ clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 15, enhanced: true, detectPUA: true, kaspersky: false })
 const loading = ref(true), err = ref(''), saving = ref(false)
 const installed = ref([])        // [{id,installed,sigs,updated}] 已落盘状态，只用于副标题显示「已安装 N 条签名」
 const loadDraft = () => Object.assign(draft, saved.value)
@@ -20,7 +22,7 @@ function accept(data, before) {
     if (Object.is(draft[key], before[key])) draft[key] = data[key]
   }
 }
-const sig = (d) => JSON.stringify([d.clamav, d.yaraX, Number(d.maxFileMiB), Number(d.clamavIdleMinutes), d.enhanced, d.detectPUA])
+const sig = (d) => JSON.stringify([d.clamav, d.yaraX, Number(d.maxFileMiB), Number(d.clamavIdleMinutes), d.enhanced, d.detectPUA, d.kaspersky])
 const dirty = computed(() => sig(draft) !== sig(saved.value))
 async function load() {
   const before = JSON.parse(JSON.stringify({ ...draft }))
@@ -39,12 +41,46 @@ async function doSave(confirmDisableAll) {
   saving.value = true
   try {
     const r = await put('/settings', { clamav: draft.clamav, yaraX: draft.yaraX, maxFileMiB: Number(draft.maxFileMiB), clamavIdleMinutes: Number(draft.clamavIdleMinutes),
-      enhanced: draft.enhanced, detectPUA: draft.detectPUA, confirmDisableAll })
+      enhanced: draft.enhanced, detectPUA: draft.detectPUA, kaspersky: draft.kaspersky, confirmDisableAll })
     if (!r.ok) { toast(r.error.message, 'danger'); return false }  // U2：确认框内失败留框
     accept(r.data, before)
-    toast('设置已保存' + (draft.enhanced && !before.enhanced ? '。新增签名库将在下次病毒库更新时下载' : ''))
+    const notes = []
+    if (draft.enhanced && !before.enhanced) notes.push('新增签名库将在下次病毒库更新时下载')
+    if (r.data?.kasperskyDeployStarted) { notes.push('卡巴斯基引擎开始后台部署'); kvPoll(true) }
+    toast(notes.length ? '设置已保存。' + notes.join('；') : '设置已保存')
   } finally { saving.value = false }
 }
+
+/* 卡巴斯基引擎状态面板：部署中每 2s 轮询，空闲/完成后停 */
+const kv = ref({ phase: 'idle', running: false, available: false, received: 0, total: 0, log: [], error: '' })
+let kvTimer = null
+const kvPct = computed(() => kv.value.total ? Math.min(100, Math.floor(kv.value.received * 100 / kv.value.total)) : 0)
+const kvLabel = computed(() => {
+  const s = kv.value
+  if (!draft.kaspersky && !saved.value.kaspersky) return '未开启'
+  if (s.running) return s.phase === 'download' ? `正在部署 ${kvPct.value}%` : ({ check: '检查远端…', verify: '校验…', install: '安装…' }[s.phase] || '部署中…')
+  if (s.available) return s.age_days != null && s.age_days >= 7 ? '有可用更新' : '已就绪'
+  if (s.phase === 'failed') return '部署失败'
+  return '待部署'
+})
+async function kvPoll(start = false) {
+  if (start && !saved.value.kaspersky) return
+  if (!saved.value.kaspersky) { if (kvTimer) clearInterval(kvTimer); kvTimer = null; return }
+  const r = await get('/engines/kaspersky')
+  if (r.ok) kv.value = r.data
+  if (r.ok && r.data?.running) {
+    if (!kvTimer) kvTimer = setInterval(() => kvPoll(), 2000)
+  } else if (kvTimer) { clearInterval(kvTimer); kvTimer = null }
+}
+async function kvRetry() {
+  const r = await post('/engines/kaspersky/deploy', { force: true })
+  if (!r.ok) return toast(r.error.message, 'danger')
+  toast(r.data?.started ? '已重新开始部署' : '部署已在进行中')
+  kvPoll(true)
+}
+const fmtMB = (b) => (b ? (b / 1048576).toFixed(1) + ' MB' : '—')
+onMounted(() => { load().then(() => { if (saved.value.kaspersky) kvPoll(true) }) })
+onUnmounted(() => { if (kvTimer) clearInterval(kvTimer) })
 function save() {
   if (saving.value || loading.value) return
   if (!dirty.value) return toast('设置未改变')
@@ -70,7 +106,19 @@ function save() {
         <div class="panel-head"><div><h2>检测引擎</h2><p>引擎可独立启停；进行中的扫描沿用启动时配置，新任务使用保存后的设置。</p></div></div>
         <label class="adm-line"><span><strong>ClamAV</strong><small>基于病毒特征库检测已知威胁。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.clamav" :disabled="loading || saving"></label>
         <label class="adm-line"><span><strong>YARA-X</strong><small>使用规则匹配可疑文件。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.yaraX" :disabled="loading || saving"></label>
-        <div v-if="bothOff" class="ops-note adm-warn"><Ic k="alert" :n="16" /><span>两个引擎均已关闭。保存后将进入无引擎模式，新扫描无法启动，目录检测将停用。</span></div>
+        <label class="adm-line adm-line-last"><span><strong>卡巴斯基反病毒引擎</strong><small>第三引擎，与 ClamAV / YARA-X 并行检测。不随应用分发；开启后从卡巴斯基官方下载引擎（约 165 MB），下载完成后自动接入定时全盘扫描。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.kaspersky" :disabled="loading || saving"></label>
+        <div v-if="bothOff" class="ops-note adm-warn"><Ic k="alert" :n="16" /><span>三个引擎均已关闭。保存后将进入无引擎模式，新扫描无法启动，目录检测将停用。</span></div>
+      </section>
+
+      <section v-if="saved.kaspersky" class="panel adm-panel" id="adm-kaspersky" aria-live="polite">
+        <div class="panel-head"><div><h2>卡巴斯基反病毒引擎</h2><p>状态：{{ kvLabel }}<template v-if="kv.available"> · 包龄 {{ kv.age_days != null ? kv.age_days.toFixed(1) + ' 天' : '—' }} · {{ fmtMB(kv.size) }}</template><template v-else-if="kv.running && kv.total"> · {{ fmtMB(kv.received) }} / {{ fmtMB(kv.total) }}</template></p></div>
+          <button v-if="kv.phase === 'failed'" type="button" class="btn quiet" :disabled="kv.running" @click="kvRetry">重试</button>
+          <button v-else-if="kv.available && !kv.running" type="button" class="btn quiet" @click="kvRetry">检查更新</button>
+        </div>
+        <div v-if="kv.running" class="adm-progress" role="progressbar" :aria-valuenow="kvPct" aria-valuemin="0" aria-valuemax="100"><div class="adm-progress-bar" :style="{ width: kvPct + '%' }"></div></div>
+        <div v-if="kv.error" class="ops-note adm-warn"><Ic k="alert" :n="16" /><span>{{ kv.error }}</span></div>
+        <p v-if="kv.log?.length" class="adm-kv-log">{{ kv.log.slice(-3).join('\n') }}</p>
+        <p class="adm-kv-note">引擎文件位于应用数据目录，关闭开关后不再参与扫描；可随时在应用中心卸载以彻底删除。来源：devbuilds.s.kaspersky-labs.com（卡巴斯基官方）。</p>
       </section>
 
       <section v-if="draft.clamav" class="panel adm-panel">
