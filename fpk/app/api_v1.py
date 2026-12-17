@@ -876,6 +876,9 @@ def get_settings(srv, uid):
         "detectPUA": bool(s.get("av_pua", True)),
         "thirdPartyCatalog": srv.clamd.thirdparty_catalog(),
         "thirdPartyInstalled": srv.clamd.thirdparty_status(),
+        # 统一开关（UI 只露这一个）：= thirdPartySigs 非空。开 → 恢复 THIRD_PARTY_DEFAULT；关 → 清空。
+        # thirdPartySigs 数组接口保留（高级调用方 / 单测），两者同传时以 enhanced 为准。
+        "enhanced": bool(srv.clamd.thirdparty_selected()),
     }
 
 
@@ -887,7 +890,11 @@ def put_settings(srv, uid, body):
             if not isinstance(body[k], bool):
                 err("VALIDATION", "%s 必须是布尔值" % k, 422, **{k: body[k]})
             patch[mk] = body[k]
-    if "thirdPartySigs" in body:
+    if "enhanced" in body:
+        if not isinstance(body["enhanced"], bool):
+            err("VALIDATION", "enhanced 必须是布尔值", 422, enhanced=body["enhanced"])
+        patch["av_thirdparty"] = list(srv.clamd.THIRD_PARTY_DEFAULT) if body["enhanced"] else []
+    elif "thirdPartySigs" in body:
         v = body["thirdPartySigs"]
         if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
             err("VALIDATION", "thirdPartySigs 必须是字符串数组", 422, thirdPartySigs=v)
