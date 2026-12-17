@@ -1,7 +1,7 @@
 {
   ".url": {
     "runiu-security.main": {
-      "title": "儒牛安全中心",
+      "title": "Runiu Antivirus",
       "desc": "本地文件安全扫描：快速/全盘/指定目录/定时，ClamAV + YARA-X 双引擎，非 root 运行",
       "icon": "images/icon_{0}.png",
       "type": "iframe",

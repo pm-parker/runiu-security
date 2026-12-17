@@ -134,7 +134,7 @@ watch(() => picker.open, (v) => {
         <p class="picker-intro">选择飞牛已授权给本应用的一个目录。</p>
         <div v-if="picker.err" class="ops-note"><Ic k="alert" :n="16" /><span>{{ picker.err }}</span></div>
         <Empty v-else-if="picker.loading" title="加载中" />
-        <Empty v-else-if="!picker.items.length" title="没有可用目录" body="请先在飞牛「应用中心 → 儒牛安全中心 → 应用访问权限」授权目录。" />
+        <Empty v-else-if="!picker.items.length" title="没有可用目录" body="请先在飞牛「应用中心 → Runiu Antivirus → 应用访问权限」授权目录。" />
         <div v-else class="path-list">
           <label v-for="d in picker.items" :key="d.id" class="path-row" :class="{ selected: picker.value === d.id }">
             <input type="radio" name="scan-dir" :value="d.id" :checked="picker.value === d.id" @change="pick(d)">

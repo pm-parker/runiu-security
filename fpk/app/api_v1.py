@@ -1,4 +1,4 @@
-"""儒牛安全中心 V4 · /api/v1 契约层（银雾版 openapi.json v0.1.0）。
+"""Runiu Antivirus（儒牛安全） V4 · /api/v1 契约层（银雾版 openapi.json v0.1.0）。
 
 设计原则（HANDOFF §2）：
 - 资源化 REST：overview / directories / scans / schedules / watches / protection / detections / quarantine / settings / definitions / components / activities
@@ -164,7 +164,7 @@ def scan_target(srv, uid, mode, target_directory_id=None):
     else:
         err("VALIDATION", "mode 必须是 quick | full | custom", 422, mode=mode)
     if not roots:
-        err("NO_AUTHORIZED_ROOT", "没有可扫描的目录：请先在飞牛「应用中心 → 儒牛安全中心 → 设置 → 应用访问权限」授权目录", 409)
+        err("NO_AUTHORIZED_ROOT", "没有可扫描的目录：请先在飞牛「应用中心 → Runiu Antivirus → 设置 → 应用访问权限」授权目录", 409)
     return roots, extra
 
 

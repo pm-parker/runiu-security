@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""儒牛安全中心 V3 · YARA-X 引擎层（第二引擎，与 ClamAV 独立开关）。
+"""Runiu Antivirus（儒牛安全） V3 · YARA-X 引擎层（第二引擎，与 ClamAV 独立开关）。
 
 为什么是 YARA-X：VirusTotal 官方 Rust 重写，静态链接单二进制（飞牛上零依赖），规则沙箱防死循环，
 Aho-Corasick 预筛极快（11873 条规则扫 4634 文件 63MB 约 0.8s，瞬时内存 ~50MB，ClamAV 同集合 46s/~1GB）。

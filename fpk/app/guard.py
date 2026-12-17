@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""儒牛安全中心 V3 · 写入边界守卫。
+"""Runiu Antivirus（儒牛安全） V3 · 写入边界守卫。
 
 教训（12-12 事故）：旧版 server.py 默认把 socket 与数据目录放 /tmp（系统盘），
 1.5 GB 栈 + 运行数据落满 63 GB 系统盘，/vol1 被 BTRFS forced readonly。

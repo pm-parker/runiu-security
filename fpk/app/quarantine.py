@@ -2,7 +2,7 @@
 """隔离区模块（V3.6.0）—— 用户 m04103 规则：
   ① 隔离区强制放在飞牛「应用访问权限」授权目录下（不碰 /tmp、系统盘、应用私有目录）；
      授权目录不可写 → need_write_permission，前端引导用户去飞牛「应用设置」给读写权限。
-  ② 隔离 = 加 .runiu 后缀后 **移动** 到 <root>/儒牛安全中心-隔离区/<相对路径>.runiu（同盘 rename，秒完成）。
+  ② 隔离 = 加 .runiu 后缀后 **移动** 到 <root>/儒牛安全中心-隔离区/（目录名沿用历史名，改名会丢失已隔离数据）<相对路径>.runiu（同盘 rename，秒完成）。
   ③ 恢复 = 去后缀移回原路径；原路径已有同名 → 拒绝（不覆盖用户文件）。
   ④ 彻底删除 = confirmed=True 才 unlink；所有动作写 quarantine.log（JSONL）。
 
@@ -29,7 +29,7 @@ LEGACY_QUARANTINE_DIRNAMES = ("飞牛安全中心-隔离区",)
 QUARANTINE_DIRNAMES = (QUARANTINE_DIRNAME,) + LEGACY_QUARANTINE_DIRNAMES
 SUFFIX = ".runiu"
 LOG_NAME = "quarantine.log"
-PERM_HINT = "请在飞牛「应用中心 → 儒牛安全中心 → 设置 → 应用访问权限」中把该目录权限改为读写"
+PERM_HINT = "请在飞牛「应用中心 → Runiu Antivirus → 设置 → 应用访问权限」中把该目录权限改为读写"
 
 
 class QuarantineError(Exception):

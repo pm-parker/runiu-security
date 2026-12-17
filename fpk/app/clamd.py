@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""儒牛安全中心 V3 · ClamAV 集成层（Elastic Defend 同款引擎）。
+"""Runiu Antivirus（儒牛安全） V3 · ClamAV 集成层（Elastic Defend 同款引擎）。
 
 为什么是 ClamAV：Elastic Defend 的 Linux 恶意软件防护（malware protection）底层就是 ClamAV
 （Elastic 官方博客 2023 "Defend against malware with Elastic Defend" 明确 "built on ClamAV"）。

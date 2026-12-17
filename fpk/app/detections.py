@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""儒牛安全中心 V4 · 检出（detection）存储与隔离对象关联（契约 /api/v1/detections + /quarantine）。
+"""Runiu Antivirus（儒牛安全） V4 · 检出（detection）存储与隔离对象关联（契约 /api/v1/detections + /quarantine）。
 
 不变量（HANDOFF §2/§4）：
 - 威胁事件与隔离对象**不是同一资源**：检出不可变、保留历史；处置只改 status 与关联的 quarantineId
