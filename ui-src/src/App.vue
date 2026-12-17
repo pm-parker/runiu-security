@@ -119,7 +119,7 @@ onBeforeUnmount(() => { activityGeneration++; stopPoll(); if (visibleHandler) do
     <div class="window" id="app-window" :data-group="group">
       <header class="mast" id="mast">
         <div class="wordmark" aria-label="Runiu Antivirus">
-          <svg class="brand-mark" viewBox="2 6 57 51" width="57" height="51" aria-hidden="true" focusable="false"><path transform="translate(1 1)" fill="#FFFFFF" d="M11 53V21.6C7.6 19.9 5.3 16.2 5.1 10.9 8.2 14.4 11.2 15.3 16.1 15H27c4.5 0 9.1.8 13.3 2.2 5-.3 9.6-3.1 13-8.2.8 6.3-1.6 11.5-7 15 1.4 6.4-1.4 12.5-7.9 15.4L51.8 53H38.5L25.1 38.2v-5.6h4.8c5.1 0 7.9-1.6 7.9-5.1s-2.8-5.3-8.2-5.3H21V53Z"/></svg>
+          <svg class="brand-mark" viewBox="4 9.5 50 46" width="57" height="51" aria-hidden="true" focusable="false"><path transform="translate(1 1)" fill="#FFFFFF" d="M11 53V21.6C7.6 19.9 5.3 16.2 5.1 10.9 8.2 14.4 11.2 15.3 16.1 15H27c4.5 0 9.1.8 13.3 2.2 5-.3 9.6-3.1 13-8.2.8 6.3-1.6 11.5-7 15 1.4 6.4-1.4 12.5-7.9 15.4L51.8 53H38.5L25.1 38.2v-5.6h4.8c5.1 0 7.9-1.6 7.9-5.1s-2.8-5.3-8.2-5.3H21V53Z"/></svg>
           <strong><span class="sr-only">R</span>uniu Antivirus</strong>
         </div>
         <nav class="primary-nav" aria-label="主导航">
@@ -172,7 +172,7 @@ onBeforeUnmount(() => { activityGeneration++; stopPoll(); if (visibleHandler) do
       <div v-if="store.stale" class="stale-bar" role="status">数据可能已过时（{{ fmt(store.staleAt) }}）{{ store.pollError ? ' · ' + store.pollError : '' }} <button type="button" class="btn quiet" @click="bootstrap()">重试</button></div>
 
       <footer class="window-foot" id="window-foot">
-        <span class="foot-signature"><svg class="foot-brand-mark" viewBox="2 6 57 51" aria-hidden="true" focusable="false"><path fill="currentColor" d="M11 53V21.6C7.6 19.9 5.3 16.2 5.1 10.9 8.2 14.4 11.2 15.3 16.1 15H27c4.5 0 9.1.8 13.3 2.2 5-.3 9.6-3.1 13-8.2.8 6.3-1.6 11.5-7 15 1.4 6.4-1.4 12.5-7.9 15.4L51.8 53H38.5L25.1 38.2v-5.6h4.8c5.1 0 7.9-1.6 7.9-5.1s-2.8-5.3-8.2-5.3H21V53Z"/></svg>uniu Antivirus</span>
+        <span class="foot-signature"><svg class="foot-brand-mark" viewBox="4 9.5 50 46" aria-hidden="true" focusable="false"><path fill="currentColor" d="M11 53V21.6C7.6 19.9 5.3 16.2 5.1 10.9 8.2 14.4 11.2 15.3 16.1 15H27c4.5 0 9.1.8 13.3 2.2 5-.3 9.6-3.1 13-8.2.8 6.3-1.6 11.5-7 15 1.4 6.4-1.4 12.5-7.9 15.4L51.8 53H38.5L25.1 38.2v-5.6h4.8c5.1 0 7.9-1.6 7.9-5.1s-2.8-5.3-8.2-5.3H21V53Z"/></svg>uniu Antivirus</span>
         <div class="foot-actions">
           <span class="demo-label"><i></i>{{ store.overview?.productVersion ? 'v' + store.overview.productVersion : '' }}</span>
           <span class="foot-divider"></span>
