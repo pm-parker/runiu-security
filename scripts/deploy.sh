@@ -9,7 +9,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FPK="$ROOT/fpk"
 NAME=runiu-security
-VER="$(grep -oP '^version\s*=\s*\K[0-9.]+' "$FPK/manifest")"
+# 版本号：manifest 自 4.1.10 起值带双引号（"4.1.14"），旧写法 '=\K[0-9.]+' 匹配不到 → VER 为空
+# → set -e 静默退出，签名包从 4.1.9 之后再没构建成功过（4.1.10~4.1.13 发的都是无签名调试包）。
+VER="$(grep -oP '^version\s*=\s*"?\K[0-9.]+' "$FPK/manifest" || true)"
+[ -n "$VER" ] || { echo "无法从 fpk/manifest 解析版本号" >&2; exit 1; }
 OUT="$FPK/$NAME-$VER.fpk"
 
 build() {
