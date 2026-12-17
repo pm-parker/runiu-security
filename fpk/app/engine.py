@@ -20,6 +20,7 @@ from typing import Callable, Optional
 
 import clamd
 import engine_yara
+import engine_kvrt
 import allowlist
 import verdict as V
 
@@ -435,11 +436,16 @@ class Engine:
                 _, ctl.yara_unavailable = self.ensure_yara()
                 ctl.check()
             ctl.phase = "scanning"
-            self._scan(ctl)
+            files_all = self._scan(ctl)
             # 收尾：把剩余不足一批的文件也扫掉
             if ctl._yara_pending:
                 ctl.phase = "scanning"
                 self._flush_yara(ctl, None)
+            ctl.check()
+            # 卡巴斯基引擎（方案 P1）：独立阶段，在 ClamAV / YARA-X 之后对全量文件跑一遍
+            if ctl.opts.get("use_kvrt") and files_all:
+                ctl.phase = "kvrt"
+                self._scan_kvrt(ctl, files_all)
             ctl.check()
             ctl.current = ""
         except ScanAbort:
@@ -547,6 +553,54 @@ class Engine:
                     raise ScanAbort()
             if len(ctl._yara_pending) >= engine_yara.BATCH:
                 self._flush_yara(ctl, bucket)
+        self._report(ctl)
+        return files
+
+    def _scan_kvrt(self, ctl, files_all):
+        """卡巴斯基引擎阶段（方案 P1）：把枚举到的文件清单交给 KVRT 整体扫一遍，命中合并进 findings。
+        - 失败不阻塞：引擎不可用 / 超时 / 报告不可读 → 只记 kvrt_error，不影响已出的 ClamAV/YARA 结论
+        - 不重复报：ClamAV/YARA 已命中的文件跳过（同文件多引擎命中由它们自己合并 engine 标签）
+        - 裁决走 V.ev_kvrt（SCORES 90，official=True），与方案裁决表一致"""
+        if not engine_kvrt.available():
+            ctl.kvrt_error = "卡巴斯基引擎未部署"
+            return
+        already = {f["path"] for f in ctl.findings}
+        paths = [p for p, st in files_all if p not in already and same_version(p, st)]
+        ctl.kvrt_skipped = len(files_all) - len(paths)
+        if not paths:
+            return
+        ctl.current = "卡巴斯基引擎扫描 %d 个文件…" % len(paths)
+        self._report(ctl)
+        try:
+            hits, err = engine_kvrt.scan_paths(paths, on_process=ctl.set_kvrt_process, workroot=None)
+        except Exception as e:  # noqa: BLE001 - 引擎层任何异常都收敛
+            hits, err = {}, repr(e)[:200]
+        finally:
+            ctl.set_kvrt_process(None)
+        if err:
+            ctl.kvrt_error = err
+            ctl.kvrt_errors += 1
+        ctl.kvrt_checked = len(paths)
+        by_path = dict(files_all)
+        for p, h in (hits or {}).items():
+            ctl.check()
+            st = by_path.get(p)
+            if not st or not same_version(p, st):
+                ctl.kvrt_errors += 1
+                continue
+            digest = verified_digest(p, st, None)
+            if not digest:
+                ctl.kvrt_errors += 1
+                continue
+            hit = self._finding(p, st, digest, "kvrt", "卡巴斯基检出：" + h["name"], h.get("sev") or "high")
+            tev, allow = self._trust_of(p, digest, st)
+            self._adjudicate_finding(hit, [V.ev_kvrt(h["name"], h.get("detail", ""))] + ([tev] if tev else []), allow)
+            ctl.findings.append(hit)
+            if ctl.on_finding:
+                try:
+                    ctl.on_finding(hit)
+                except Exception:
+                    pass
         self._report(ctl)
 
     def _inspect(self, p, st, bucket, opts, ctl):
@@ -827,6 +881,10 @@ class Control:
         self.yara_errors = 0
         self.yara_batches = 0
         self.yara_error = ""
+        self.kvrt_checked = 0         # 经卡巴斯基引擎检查的文件数（方案 P1，只在全盘档）
+        self.kvrt_errors = 0
+        self.kvrt_error = ""
+        self._kvrt_process = None
 
     def identity_failed(self, path, av=False):
         self.identity_errors += 1
@@ -843,6 +901,16 @@ class Control:
             self._yara_process = process
             if process is not None and self.cancel_ev.is_set():
                 process.terminate()
+
+    def set_kvrt_process(self, process):
+        """与 set_yara_process 同语义：登记卡巴斯基子进程，取消时 terminate。"""
+        with self._process_lock:
+            self._kvrt_process = process
+            if process is not None and self.cancel_ev.is_set():
+                try:
+                    process.terminate()
+                except Exception:
+                    pass
 
     def check(self):
         """文件处理安全边界：有暂停意图 → 真正进入 paused（阻塞到 resume）；有取消 → 抛 ScanAbort。"""
@@ -934,6 +1002,7 @@ class Control:
             "identity_errors": self.identity_errors,
             "av_checked": self.av_checked, "av_errors": self.av_errors,
             "yara_checked": self.yara_checked, "yara_errors": self.yara_errors, "yara_error": self.yara_error,
+            "kvrt_checked": self.kvrt_checked, "kvrt_errors": self.kvrt_errors, "kvrt_error": self.kvrt_error,
             "elapsed": int((self.finished or time.time()) - self.started), "error": self.error,
             "roots": self.roots,
         }

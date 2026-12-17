@@ -56,7 +56,7 @@ class TaskControlTests(unittest.TestCase):
         scheduled = self.store.latest_finished()
         self.assertEqual(scheduled['schedule_id'], 'j')
         self.assertEqual(scheduled['snapshot'], manual['snapshot'])
-        self.assertEqual(manual['snapshot'], dict(clamav=False, yaraX=True, maxFileMiB=7, definitionsVersion='123'))
+        self.assertEqual(manual['snapshot'], dict(clamav=False, yaraX=True, kaspersky=False, maxFileMiB=7, definitionsVersion='123'))
         self.assertEqual(manual['state'], 'completed')
         before = self.store.get(manual['id'])
         self.assertEqual(self.store.update(manual['id'], state='running', scanned_files=99), before)

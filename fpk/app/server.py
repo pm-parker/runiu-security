@@ -29,6 +29,7 @@ import guard  # noqa: E402
 import scheduler  # noqa: E402
 import clamd  # noqa: E402
 import engine_yara  # noqa: E402
+import engine_kvrt  # noqa: E402
 import tasks  # noqa: E402
 import detections as detmod  # noqa: E402
 import api_v1  # noqa: E402
@@ -101,6 +102,8 @@ DEFAULTS = {
     # 双引擎独立开关（用户要求：能在设置里分别开关）。关掉的引擎不 fork、不下载、不占内存
     "engine_av": True,                  # ClamAV：签名库（3.6M+ 签名，压缩包内部，成熟稳定）
     "engine_yara": True,                # YARA-X：行为/家族规则（yara-forge，不依赖样本哈希）
+    # 卡巴斯基反病毒引擎（第三引擎，方案 P1）：默认关闭——不随包分发、开启时才从官方直链拉取部署
+    "engine_kvrt": False,
     "yara_auto_update": True,           # YARA 规则每日自动更新（仅访问 github.com/YARAHQ）
     "yara_update_time": "03:45",
     "realtime_protect": True,
@@ -154,7 +157,7 @@ def settings():
 def save_settings(patch):
     with _lock:
         cur = settings()
-        for k in ("realtime_protect", "watch_enabled", "engine_av", "engine_yara", "av_auto_update", "yara_auto_update", "av_pua"):
+        for k in ("realtime_protect", "watch_enabled", "engine_av", "engine_yara", "engine_kvrt", "av_auto_update", "yara_auto_update", "av_pua"):
             if k in patch:
                 cur[k] = bool(patch[k])
         if "av_thirdparty" in patch:
@@ -297,7 +300,9 @@ def path_allowed(path, uid, roots_cache):
 
 def _opts_for(mode, s, extra=None):
     o = {"max_read_bps": s.get("max_read_bps", 0), "max_file_size": s.get("max_file_size", 0),
-         "use_av": bool(s.get("engine_av", True)), "use_yara": bool(s.get("engine_yara", True))}
+         "use_av": bool(s.get("engine_av", True)), "use_yara": bool(s.get("engine_yara", True)),
+         # 卡巴斯基引擎（方案 P1）：只在定时全盘档跑；三引擎可独立开关
+         "use_kvrt": bool(s.get("engine_kvrt", False)) and mode == "full" and engine_kvrt.available()}
     if mode == "quick":
         o["max_depth"] = int(s.get("quick_depth", 6))
     if extra:
@@ -462,7 +467,7 @@ def start_scan(mode, paths=None, uid=None, source="manual", extra_opts=None, dir
         if not roots:
             return False, "没有可扫描的目录（未授权或存储卷未挂载）", None
         if not s.get("engine_av", True) and not s.get("engine_yara", True):
-            return False, "两个引擎都已关闭，请在「设置」里至少开启一个", None
+            return False, "ClamAV 与 YARA-X 都已关闭，请在「设置」里至少开启一个", None
         opts = _opts_for(mode, s, extra_opts)
         try:
             task = _tasks.create(mode, source=source, schedule_id=schedule_id, target_directory_id=directory_id,
@@ -1339,6 +1344,14 @@ class Handler(BaseHTTPRequestHandler):
         r2 = seg[2] if len(seg) > 2 else ""
         if r0 == "overview" and method == "GET":
             return A.overview(srv, uid)
+        if r0 == "engines" and r1 == "kaspersky":
+            # 第三引擎（卡巴斯基反病毒引擎）：状态轮询 / 触发部署 / 只查远端不下载
+            if not r2 and method == "GET":
+                return A.kaspersky_status(srv)
+            if r2 == "deploy" and method == "POST":
+                return A.kaspersky_deploy(srv, body), 202
+            if r2 == "check" and method == "POST":
+                return A.kaspersky_check(srv)
         if r0 == "directories" and method == "GET":
             return A.directories(srv, uid)
         if r0 == "scans":

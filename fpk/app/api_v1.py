@@ -181,6 +181,7 @@ def scan_snapshot(opts, av, ya):
     """仅使用本任务的执行参数和启动时读取的本地库元数据。"""
     size = opts.get("max_file_size")
     return {"clamav": opts.get("use_av"), "yaraX": opts.get("use_yara"),
+            "kaspersky": bool(opts.get("use_kvrt")),
             "maxFileMiB": size / _MIB if isinstance(size, int) else None,
             "definitionsVersion": str((av or {}).get("daily") or (ya or {}).get("version") or "")}
 
@@ -888,13 +889,60 @@ def get_settings(srv, uid):
         # 统一开关（UI 只露这一个）：= thirdPartySigs 非空。开 → 恢复 THIRD_PARTY_DEFAULT；关 → 清空。
         # thirdPartySigs 数组接口保留（高级调用方 / 单测），两者同传时以 enhanced 为准。
         "enhanced": bool(srv.clamd.thirdparty_selected()),
+        # 第三引擎（卡巴斯基反病毒引擎，方案 P1）：默认关闭；开启后后端后台拉取部署，设置接口不阻塞
+        "kaspersky": bool(s.get("engine_kvrt", False)),
     }
+
+
+def _kvrt_start(srv, force=False):
+    """后台触发卡巴斯基引擎部署/更新（165 MB 慢链路，绝不能同步阻塞请求）。返回是否真的起了线程。"""
+    k = srv.engine_kvrt
+    try:
+        st = k.status() or {}
+    except Exception:  # noqa: BLE001 - 状态读取失败不能影响设置保存
+        st = {}
+    if st.get("running"):
+        return False
+    if k.available() and not force:
+        return False
+    target = k.deploy if (force or not k.available()) else k.update
+    threading.Thread(target=target, name="kvrt-deploy", daemon=True).start()
+    return True
+
+
+def kaspersky_status(srv):
+    st = dict(srv.engine_kvrt.status() or {})
+    st["enabled"] = bool(srv.settings().get("engine_kvrt", False))
+    return st
+
+
+def kaspersky_deploy(srv, body):
+    """触发部署/更新。引擎未开启时拒绝：默认不开启 = 不允许任何下载。"""
+    if not srv.settings().get("engine_kvrt", False):
+        err("ENGINE_DISABLED", "卡巴斯基反病毒引擎未开启，请先在设置中开启", 409)
+    force = bool(body.get("force")) if isinstance(body, dict) else False
+    out = kaspersky_status(srv)
+    out["started"] = _kvrt_start(srv, force=force)
+    return out
+
+
+def kaspersky_check(srv):
+    """只 HEAD 远端，不下载整包。"""
+    if not srv.settings().get("engine_kvrt", False):
+        err("ENGINE_DISABLED", "卡巴斯基反病毒引擎未开启，请先在设置中开启", 409)
+    try:
+        upd = srv.engine_kvrt.needs_update(timeout=10)
+    except RuntimeError as e:
+        err("UPSTREAM", str(e), 502)
+    out = kaspersky_status(srv)
+    out["update"] = upd
+    return out
 
 
 def put_settings(srv, uid, body):
     cur = get_settings(srv, uid)
     patch = {}
-    for k, mk in (("clamav", "engine_av"), ("yaraX", "engine_yara"), ("detectPUA", "av_pua")):
+    for k, mk in (("clamav", "engine_av"), ("yaraX", "engine_yara"), ("detectPUA", "av_pua"), ("kaspersky", "engine_kvrt")):
         if k in body:
             if not isinstance(body[k], bool):
                 err("VALIDATION", "%s 必须是布尔值" % k, 422, **{k: body[k]})
@@ -935,7 +983,11 @@ def put_settings(srv, uid, body):
     # 不在设置请求中停止 clamd：并发任务可能仍在使用旧快照。
     srv.sync_watcher(force=True)
     srv._append_history({"kind": "settings", **{k: v for k, v in patch.items()}})
-    return get_settings(srv, uid)
+    out = get_settings(srv, uid)
+    # 开启卡巴斯基引擎 → 后台拉取部署（首次开启、尚未部署时才起线程）
+    if patch.get("engine_kvrt") is True:
+        out["kasperskyDeployStarted"] = _kvrt_start(srv, force=False)
+    return out
 
 
 # ------------------------------------------------------------------ 白名单（方案 P4）
@@ -1152,8 +1204,21 @@ def components(srv):
              "licenseName": "BSD-3-Clause", "licenseSummary": "BSD 3-Clause License (VirusTotal)", "licenseSource": "https://github.com/VirusTotal/yara-x/blob/main/LICENSE"},
             {"name": "yara-forge rules", "version": str((srv.engine_yara.db_version() or {}).get("version") or ""), "runtimeState": "running" if srv.engine_yara.db_ready() else "failed",
              "licenseName": "GPL-3.0", "licenseSummary": "GNU General Public License v3.0", "licenseSource": "https://github.com/YARAHQ/yara-forge"},
+            # 第三引擎：默认关闭；开启且已部署 = idle（无常驻进程，扫描时才拉起）；开启但未部署 = failed
+            {"name": "卡巴斯基反病毒引擎", "version": str(_kvrt_state(srv).get("version") or ""),
+             "runtimeState": "disabled" if not srv.settings().get("engine_kvrt", False) else ("idle" if _kvrt_state(srv).get("available") else "failed"),
+             "licenseName": "Kaspersky Freeware", "licenseSummary": "卡巴斯基官方免费便携扫描器；许可条款以官方下载页为准",
+             "licenseSource": "https://www.kaspersky.com/downloads/free-virus-removal-tool"},
         ],
     }
+
+
+def _kvrt_state(srv):
+    """components 用的窄接口：任何异常都收敛成空 dict（不能因为第三引擎没装好而让关于页崩）。"""
+    try:
+        return dict(srv.engine_kvrt.status() or {})
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 _KIND_MAP = {  # history.kind → Activity.kind（契约七类）

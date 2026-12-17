@@ -82,3 +82,9 @@ html.embedded .toasts{bottom:52px}
 .task-strip{padding-block:0}
 .task-commands button{min-width:44px;min-height:44px;justify-content:center}
 @media(max-width:580px){.task-strip{flex-wrap:nowrap;gap:4px}.task-strip>.task-caption:first-child,.task-strip .task-meter{display:none}.task-commands{gap:2px;flex-shrink:0}.task-strip .task-caption{min-width:0}}
+
+/* 4.2 卡巴斯基引擎部署进度（设置页 #adm-kaspersky）：直角细条，与飞牛原生风格一致 */
+.adm-progress{height:6px;background:var(--line,#e5e6eb);border-radius:0;margin:0 0 12px;overflow:hidden}
+.adm-progress-bar{height:100%;background:var(--accent,#165dff);transition:width .4s ease}
+.adm-kv-log{margin:0 0 8px;font:12px/1.6 var(--mono,ui-monospace,Menlo,monospace);color:var(--muted,#86909c);white-space:pre-line;max-height:5.2em;overflow:hidden}
+.adm-kv-note{margin:0;font-size:12px;color:var(--muted,#86909c);line-height:1.6}
