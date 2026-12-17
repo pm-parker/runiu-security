@@ -71,6 +71,19 @@ EXEC_EXTS = frozenset({
 })
 
 
+def _threat_name(rule, desc):
+    """finding.signature（威胁名，展示用）。
+    ClamAV：rule='clamav' → 从 desc “ClamAV 检出：<sig>”取 <sig>；
+    YARA：rule='yara:<RULE>' → 直接用 <RULE>（不能从 desc 切——desc 尾部带“（另命中 N 条：…）”，
+    split(“：”)[-1] 会把右括号带进威胁名，4.1.3 真机 UI 显示为“TRELLIX_ARC_Malw_Eicar）”）；
+    启发式/黑名单：rule 是规则 ID，原样返回（UI 另映射中文名）。"""
+    if rule and rule.startswith("yara:"):
+        return rule.split(":", 1)[1]
+    if rule and not rule.startswith("clamav"):
+        return rule
+    return desc.split("：")[-1].rstrip("）") if "：" in desc else rule
+
+
 def _is_executable_candidate(path, st=None):
     """快速扫描的文件过滤器：扩展名白名单 / 可执行位 / 文件头魔数 任一命中即算可执行类。"""
     if _ext(path) in EXEC_EXTS:
@@ -752,7 +765,10 @@ class Engine:
     def _finding(self, p, st, digest, rule, desc, sev):
         f = {
             # name=文件名（人类可读）；signature=检测签名（威胁名，如 Eicar-Test-Signature）
-            "path": p, "name": os.path.basename(p), "signature": rule if rule and not rule.startswith(("clamav", "yara:")) else (desc.split("：")[-1] if "：" in desc else rule),
+            "path": p, "name": os.path.basename(p),
+            # signature = 威胁名（展示用）：ClamAV 用签名名；YARA 用主规则名（不从 desc 切——desc 尾部带“（另命中 N 条：…）”，
+            # split(“：”)[-1] 会把右括号带进威胁名，4.1.3 真机 UI 显示为“TRELLIX_ARC_Malw_Eicar）”）；其它用规则中文名
+            "signature": _threat_name(rule, desc),
             "dev": st.st_dev, "ino": st.st_ino, "mtime_ns": st.st_mtime_ns, "ctime_ns": st.st_ctime_ns,
             "size": st.st_size, "mtime": int(st.st_mtime),
             "sha256": digest, "rule": rule, "desc": desc, "severity": sev, "ts": int(time.time()),

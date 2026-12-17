@@ -349,11 +349,21 @@ def _current_task_id():
     return t["id"] if t else None
 
 
+def _suppressed_by_trust(hit):
+    """裁决为 clean（信任证据压制成功）的 finding 不进威胁列表（4.1.3 真机验收发现）。
+    方案 P4 第 158 行：“白名单只压制启发式/YARA/ML 的 suspicious”——压制 = 不再打扰用户。
+    修复前：用户点了“信任此文件”，同文件再落地仍落一条 not_quarantined 待处置，信任形同虚设。
+    history 仍记 finding（审计）；只是不建检出、不计入扫描/监控计数。"""
+    return (hit.get("verdict") or {}).get("verdict") == "clean"
+
+
 def _on_finding(hit):
     _findings.append(hit)
     _append_history({"kind": "finding", "mode": (_last or {}).get("mode"), **hit})
     # 检出与隔离对象是两个资源：这里只建检出（不可变），隔离由 /quarantine 另建
     tid = _current_task_id()
+    if _suppressed_by_trust(hit):
+        return
     try:
         d = _dets.record(hit, source="scan", scan_id=tid)
         hit["det_id"] = d["id"]
@@ -845,7 +855,10 @@ def _scan_watch_batch(events):
 
 
 def _record_monitor_detection(hit):
-    """落地监控检出 → 不可变检出（source=monitor，与扫描检出同表，隔离/恢复走同一套处置）。"""
+    """落地监控检出 → 不可变检出（source=monitor，与扫描检出同表，隔离/恢复走同一套处置）。
+    信任压制为 clean 的不建检出（_suppressed_by_trust）。"""
+    if _suppressed_by_trust(hit):
+        return
     try:
         d = _dets.record(hit, source="monitor")
         hit["det_id"] = d["id"]
