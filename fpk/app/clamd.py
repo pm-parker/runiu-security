@@ -359,11 +359,12 @@ def _alive(pid):
 
 
 def orphan_pids():
-    """找同 uid、同二进制路径的 clamd 进程，但不是本进程拉起的（_proc）。
+    """找同二进制路径的 clamd 进程（不限 uid），但不是本进程拉起的（_proc）。返回 [(pid, uid), ...]。
     场景：升级/停应用时飞牛发 SIGTERM，老 server 没跑 finally 就退了，clamd 变成 ppid=1 的孤儿；
     它的 sock 文件后来又被新 clamd 删掉，pid_of() 依赖 sock 路径就找不到它了。
-    只能按 /proc/<pid>/cmdline 找；同 uid 才有读权限（非 root 设计下刚好只能看到自己的）。"""
-    me = os.getuid()
+    只能按 /proc/<pid>/cmdline 找。**不能限同 uid**（4.1.3 真机实测）：卸载重装后 app 用户会被删重建、uid 变化，
+    老 clamd 属主变成已不存在的旧 uid，按 uid 过滤永远找不到它 → clamd.log 锁死 → ClamAV 永久不可用。
+    /proc/<pid>/status 的 Uid 行对其他用户进程也可读，这里把 uid 一并返回，让调用方决定杀不杀得了。"""
     binpath = os.path.realpath(os.path.join(CAV_DIR, "clamd"))
     mine = _proc.pid if _proc is not None else None
     out = []
@@ -388,8 +389,7 @@ def orphan_pids():
                     if line.startswith("Uid:"):
                         uid = int(line.split()[1])
                         break
-            if uid == me:
-                out.append(pid)
+            out.append((pid, uid))
         except (OSError, ValueError):
             continue
     return out
@@ -418,18 +418,22 @@ def start(timeout=180):
         if ping():
             return True, "已在运行"
         # 先清孤儿：上一代 server 被 SIGTERM 没跑 finally，遗留的 clamd 占着 clamd.log 锁，
-        # 新 clamd 会启动即退（真机 3.2.1 实测：41s 后 Stopped）
+        # 新 clamd 会启动即退（真机 3.2.1 实测：41s 后 Stopped）。卸载重装后 uid 变了（4.1.3 真机）
+        # 孤儿属主是旧 uid，非 root 杀不了（EPERM）→ 不白跑 180s 等超时，直接报清原因让用户处理。
         orphans = orphan_pids()
-        for opid in orphans:
+        for opid, _ouid in orphans:
             try:
                 os.kill(opid, 15)
+            except PermissionError:
+                return False, ("ClamAV 被上一代进程（pid %d，属主 uid %d）占着日志锁，当前应用用户无权结束它；"
+                               "请在飞牛 SSH 终端执行：sudo kill %d" % (opid, _ouid, opid))
             except OSError:
                 pass
         if orphans:
             t0o = time.time()
-            while time.time() - t0o < 15 and any(_alive(p) for p in orphans):
+            while time.time() - t0o < 15 and any(_alive(p) for p, _ in orphans):
                 time.sleep(0.2)
-            for opid in orphans:
+            for opid, _ in orphans:
                 if _alive(opid):
                     try:
                         os.kill(opid, 9)
