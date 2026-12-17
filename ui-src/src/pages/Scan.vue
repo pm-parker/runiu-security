@@ -1,6 +1,6 @@
 <script setup>
 /* 2 · 扫描中心：三种方式入口 + 当前任务（实时进度）+ 扫描历史 */
-import { watch, ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { watch, ref, computed, reactive, onMounted, onBeforeUnmount } from 'vue'
 import { store, hasEngine, icon, fmt, num, MODE_LABEL, SCAN_STATE_LABEL, scanTerminal, refreshActive, onPoll, startedScan, scanCommandText, scanControl, scanControlHint, toast } from '../core.js'
 import { get, post } from '../api.js'
 import { coverageNotice, coverageShort, progressOf } from '../scanOutcome.js'
@@ -20,19 +20,21 @@ const MODES = [
 ]
 const starting = ref('')
 /* 指定目录：单选卷或目录；未选不能「使用此目录」 */
-const picker = ref({ open: false, items: [], value: '', loading: false, err: '', parents: [] })
+const picker = reactive({ open: false, items: [], value: '', loading: false, err: '', picked: null })
+/* 4.1.9 修复：此前是 ref()，但模板/watcher 按 reactive 写（picker.open）→ watcher 读到 undefined 永不触发，
+   目录选择器自 4.0.0 起从未打开过（真机 Playwright 点「选择目录」无 dialog[open]）。与 Plans/Monitor 统一 reactive。 */
 async function openPicker() {
-  picker.value = { open: true, items: [], value: '', loading: true, err: '', parents: [] }
+  Object.assign(picker, { open: true, items: [], value: '', loading: true, err: '', picked: null })
   const r = await get('/directories')
-  picker.value.loading = false
-  if (!r.ok) { picker.value.err = r.error.message; return }
-  picker.value.items = r.data.items || []
+  picker.loading = false
+  if (!r.ok) { picker.err = r.error.message; return }
+  picker.items = r.data.items || []
 }
-function pick(d) { picker.value.value = d.id; picker.value.picked = d }
+function pick(d) { picker.value = d.id; picker.picked = d }
 async function useDir() {
-  const d = picker.value.picked
+  const d = picker.picked
   if (!d) return
-  picker.value.open = false
+  picker.open = false
   await start('custom', d.id)
 }
 async function start(mode, dirId) {
