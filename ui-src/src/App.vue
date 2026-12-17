@@ -20,7 +20,7 @@ import PageAbout from './pages/About.vue'
 const route = useRoute()
 const view = computed(() => route.view)
 /* 页面切换过渡时长（与 glass.css .page-leave-active 一致）：out-in 模式下离场结束后再聚焦，避免过渡中抢焦点 */
-const PAGE_LEAVE_MS = 140
+const PAGE_LEAVE_MS = 100
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const GROUPS = [['home', '总览', 'home'], ['av', '防病毒', 'scan'], ['mg', '设置', 'settings']]
 const ROUTES = {
@@ -166,7 +166,7 @@ onBeforeUnmount(() => { activityGeneration++; stopPoll(); if (visibleHandler) do
           <p style="margin-top:8px"><button type="button" class="btn" @click="bootstrap()">重试</button></p>
         </div>
         <Transition v-else name="page" mode="out-in">
-          <component ref="pageComponent" :is="PAGES[view] || PageHome" :key="view" v-show="store.ready" />
+          <component ref="pageComponent" :is="PAGES[view] || PageHome" :key="view" />
         </Transition>
       </main>
 

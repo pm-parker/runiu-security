@@ -22,10 +22,10 @@
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 
 /* ===== 动效（4.1.11）：页面切换 out-in 淡入淡出 + 轻微上浮；导航/按钮/弹窗/toast 统一 120–200ms 缓动 ===== */
-.page-enter-active,.page-leave-active{transition:opacity .14s ease,transform .14s ease}
+.page-enter-active,.page-leave-active{transition:opacity .1s ease,transform .1s ease}
 .page-enter-from{opacity:0;transform:translateY(6px)}
 .page-leave-to{opacity:0;transform:translateY(-4px)}
-.page-enter-active{transition-duration:.2s;transition-timing-function:cubic-bezier(.2,.7,.3,1)}
+.page-enter-active{transition-duration:.16s;transition-timing-function:cubic-bezier(.2,.7,.3,1)}
 
 .mast-tab,.sub-tab,.btn,.icon-btn{transition:color .12s ease,background-color .12s ease,border-color .12s ease,box-shadow .15s ease}
 .mast-tab:active,.sub-tab:active{transform:scale(.985)}
