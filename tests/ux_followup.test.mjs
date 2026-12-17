@@ -151,13 +151,24 @@ test('关于页：运行环境块已移除（用户 m03874：不要展示）', a
   // 产品区 + 引擎与授权表，仅此两块。锁定不再出现「运行环境」面板及其三行 dt。
   const html = await renderPage('About', {
     comps: { items: [{ name: 'ClamAV', version: '1.4.2', runtimeState: 'running', licenseName: 'GPL-2.0' }], loading: false, err: '' },
-    store: { overview: { productVersion: '4.1.11' } },
+    store: { overview: { productVersion: '4.1.11', productUpdatedAt: '2026-12-17T06:30:00Z' } },
     stateLabel: { running: '运行中', idle: '空闲', disabled: '已停用', failed: '异常' }, license() {},
+    buildDate: () => ' · 构建于 2026-12-17',
   })
   assert.doesNotMatch(html, /运行环境/)
   assert.doesNotMatch(html, /运行身份|产品更新时间/)
   assert.match(html, /引擎与授权/)
-  assert.match(html, /产品版本 4\.1\.11/)
+  assert.match(html, /产品版本 4\.1\.11 · 构建于 2026-12-17/, '版本后跟构建日期')
+})
+
+test('关于页：旧包无构建时间时不显示「构建于」段（不显示占位符）', async () => {
+  const src2 = src('pages/About.vue').split('<script setup>')[1].split('</script>')[0]
+  const { buildDate } = setup(src2, { store: { overview: { productVersion: '4.0.7', productUpdatedAt: null } }, ref: v => ({ value: v }), onMounted() {}, get() {}, modal() {}, Ic: {}, Empty: {} }, 'buildDate')
+  assert.equal(buildDate(), '', 'productUpdatedAt 为 null 时返回空串')
+  assert.doesNotMatch(await renderPage('About', {
+    comps: { items: [], loading: false, err: '' }, store: { overview: { productVersion: '4.0.7' } },
+    stateLabel: {}, license() {}, buildDate,
+  }), /构建于|——/)
 })
 
 test('页面切换有过渡（Transition out-in + key + CSS 类）', () => {

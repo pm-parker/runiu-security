@@ -372,7 +372,7 @@ def overview(srv, uid):
         "definitionsVersion": defs["currentVersion"],
         "definitionsUpdatedAt": defs["installedAt"],
         "productVersion": st.get("version"),
-        "productUpdatedAt": None,
+        "productUpdatedAt": st.get("buildTime"),  # pack-fpk.py 注入 app/BUILD_TIME；旧包为 None
         "reportedAt": rfc3339(time.time()),
     }
 

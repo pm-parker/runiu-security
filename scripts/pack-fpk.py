@@ -6,7 +6,7 @@ app.tgz 内容 = fpk/app/ 下的全部文件与目录（server.py、ui/、cav/�
 manifest 的 checksum = app.tgz 的 md5。
 用法：python3 scripts/pack-fpk.py [版本号，默认读 fpk/app/VERSION]
 """
-import hashlib, io, os, re, shutil, sys, tarfile, tempfile
+import hashlib, io, os, re, shutil, sys, tarfile, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "fpk")
@@ -32,6 +32,10 @@ with tarfile.open(fileobj=buf, mode="w:gz") as t:
             arc = os.path.relpath(full, os.path.join(SRC, "app"))
             t.add(full, arcname=arc)
             n += 1
+    # 构建时间注入包内（不写源码目录，避免脏工作区）；server._pkg_build_time() 读它
+    bt = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()).encode()
+    ti = tarfile.TarInfo("BUILD_TIME"); ti.size = len(bt); ti.mode = 0o644
+    t.addfile(ti, io.BytesIO(bt))
 data = buf.getvalue()
 md5 = hashlib.md5(data).hexdigest()
 man = re.sub(r"^checksum\s*=.*$", "checksum              = " + md5, man, count=1, flags=re.M)
