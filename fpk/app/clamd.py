@@ -408,7 +408,10 @@ def ping(timeout=1.0):
 
 
 def start(timeout=180):
-    """启动 clamd（阻塞到 PONG 或超时）。返回 (ok, 消息)。幂等。"""
+    """启动 clamd（阻塞到 PONG 或超时）。返回 (ok, 消息)。幂等。
+    整个过程持 _proc_lock（含等 PONG）：两个线程（engine._run 与 server._ensure_av_async）同时
+    触发按需启动时，第二个在锁内二次 ping 即返回，不再多拉一个 clamd（4.2.0 真机：双实例抢
+    日志锁→先起的退出→engine 侧 poll() 看到退出→av_errors 全量）。"""
     global _proc
     if not available():
         return False, "ClamAV 二进制缺失"
@@ -459,13 +462,13 @@ def start(timeout=180):
             preexec_fn=lambda: _ionice_idle(),
         )
         log.close()
-    t0 = time.time()
-    while time.time() - t0 < timeout:
-        if _proc is not None and _proc.poll() is not None:
-            # 日志锁未释放的竞态（刚 stop 完立即 start）：等锁释放后重试一次
-            if time.time() - t0 < 15 and _log_locked():
-                time.sleep(2)
-                with _proc_lock:
+        # 等待 PONG 仍在锁内：期间其他 start() 调用者阻塞在 _proc_lock 上，进来后 ping 即返回
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            if _proc is not None and _proc.poll() is not None:
+                # 日志锁未释放的竞态（刚 stop 完立即 start）：等锁释放后重试一次
+                if time.time() - t0 < 15 and _log_locked():
+                    time.sleep(2)
                     if ping():
                         return True, "已在运行"
                     _proc = subprocess.Popen(
@@ -473,13 +476,13 @@ def start(timeout=180):
                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, cwd=RUN_DIR,
                         preexec_fn=lambda: _ionice_idle(),
                     )
-                t0 = time.time()
-                continue
-            return False, "clamd 启动即退出，请查看 %s" % os.path.join(RUN_DIR, "clamd.out")
-        if ping():
-            return True, "clamd 就绪（%.0f 秒）" % (time.time() - t0)
-        time.sleep(1)
-    return False, "clamd 启动超时"
+                    t0 = time.time()
+                    continue
+                return False, "clamd 启动即退出，请查看 %s" % os.path.join(RUN_DIR, "clamd.out")
+            if ping():
+                return True, "clamd 就绪（%.0f 秒）" % (time.time() - t0)
+            time.sleep(1)
+        return False, "clamd 启动超时"
 
 
 def _log_locked():

@@ -336,7 +336,8 @@ def _on_progress(snap):
     _last = dict(snap, mode=(_last or {}).get("mode") if _last else None)
     _last["state"] = snap["state"]
     stats = {k: snap[k] for k in ("identity_errors", "av_checked", "av_errors", "av_skipped", "av_error",
-                                  "yara_checked", "yara_errors", "yara_skipped", "yara_error") if k in snap}
+                                  "yara_checked", "yara_errors", "yara_skipped", "yara_error",
+                                  "kvrt_checked", "kvrt_errors", "kvrt_error") if k in snap}
     # 同步扫描任务（契约 /scans）：运行期计数每 0.5s 落一次；终态由 finish() 一次性写入
     tid = snap.get("scan_id") or _current_task_id()
     if tid:
