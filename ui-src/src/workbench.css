@@ -32,6 +32,8 @@
 .ops-counts {gap:5px;color:var(--sub);font-size:13px}.ops-counts b {margin-right:12px;color:var(--ink)}
 .ops-banner.panel,.adm-release.panel {display:flex;gap:14px;align-items:center;flex-wrap:wrap;padding:16px 0}
 .ops-banner .ops-toggle,.adm-release>.badge {margin-inline-start:auto}
+.ops-sub {margin-top:4px;font-size:12px;color:var(--sub)}
+.ops-sub.warn {color:var(--warn)}
 .ops-toggle i {width:12px;height:12px;display:inline-grid;place-content:center;border:1px solid currentColor;color:var(--sub)}
 .ops-toggle[aria-checked=true] i::after {content:'✓';font:13px/1 sans-serif;color:var(--good)}
 .ops-panel .table-wrap,.adm-scroll {display:block;width:100%;min-width:0;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain}

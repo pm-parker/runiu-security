@@ -859,7 +859,8 @@ def watcher_status():
     return {"running": running, "coverage": coverage, "pid": pid if alive else 0, "roots": len(q), "engine": "inotify" if running else "off",
             "last_exit_reason": st.get("last_exit_reason", ""), "last_exit_ts": st.get("last_exit_ts", 0),
             "restarts": st.get("restarts", 0), "consecutive_fails": st.get("consecutive_fails", 0),
-            "last_start_ts": st.get("last_start_ts", 0), "faulted": bool(st.get("faulted")), "retry_in": st.get("retry_in", 0), "text": text}
+            "last_start_ts": st.get("last_start_ts", 0), "faulted": bool(st.get("faulted")), "retry_in": st.get("retry_in", 0), "text": text,
+            "kvrt": dict(_kvrt_watch_state, max_dir=KVRT_WATCH_MAX_DIR)}
 
 
 def drain_watch_queue():
@@ -957,6 +958,8 @@ def _scan_watch_batch(events):
         _findings.insert(0, hit)
         _append_history({"kind": "finding", "mode": "realtime", **hit})
         _record_monitor_detection(hit)
+    if ctl.opts.get("use_kvrt"):
+        _kvrt_watch_enqueue(files, {h["path"] for h in ctl.findings})
     if ctl.av_errors > ctl.av_identity_errors:
         _append_history({"kind": "av_incomplete" if ctl.av_error else "av_unavailable", "mode": "realtime",
                          "files": len(files), "av_errors": ctl.av_errors - ctl.av_identity_errors,
@@ -1033,6 +1036,103 @@ def _record_monitor_detection(hit):
         hit["det_id"] = d["id"]
     except Exception as e:  # noqa: BLE001 - 检出落盘失败不影响监控
         _append_history({"kind": "detection_persist_failed", "error": repr(e)[:200]})
+
+
+# ---------------- 落地监控 · 卡巴斯基异步补扫 ----------------
+# KVRT 每次启动有 ~15s 固定开销（解包 + 加载病毒库），实测 501 个 4KB 文件扫描 1s、总耗时 17s，
+# 不能在 2s 周期的 drain 线程里同步跑。做法：drain 批次里 ClamAV/YARA 未命中的文件进队列，
+# 独立线程攒批异步跑 KVRT；命中走和同步批次相同的登记路径（_findings / history / 检出）。
+# 同目录文件数 > KVRT_WATCH_MAX_DIR 的大目录不扫（KVRT -custom 只能按目录扫，大目录一跑几分钟），记 kvrt_watch_skipped。
+KVRT_WATCH_MAX_DIR = 500
+_kvrt_watch_lock = threading.Lock()
+_kvrt_watch_pending = {}       # {path: st}，st 为 drain 时的 lstat（后面 same_version 用）
+_kvrt_watch_wake = threading.Event()
+_kvrt_watch_state = {"running": False, "started": None, "finished": None, "last_checked": 0, "last_hits": 0,
+                     "last_error": "", "last_dirs": 0, "last_skipped": 0, "queued": 0, "rounds": 0}
+
+
+def _kvrt_watch_enqueue(files, hits):
+    """drain 批次结束时调用：未命中文件进 KVRT 待补扫队列。files=[(p, st)]，hits=set(path)。"""
+    pending = {p: st for p, st in files if p not in hits}
+    if not pending:
+        return 0
+    with _kvrt_watch_lock:
+        _kvrt_watch_pending.update(pending)
+        _kvrt_watch_state["queued"] = len(_kvrt_watch_pending)
+    _kvrt_watch_wake.set()
+    return len(pending)
+
+
+def _kvrt_watch_take():
+    """取走当前队列并按父目录分组。返回 (by_dir, skipped_dirs)。"""
+    with _kvrt_watch_lock:
+        pending = dict(_kvrt_watch_pending)
+        _kvrt_watch_pending.clear()
+        _kvrt_watch_state["queued"] = 0
+    by_dir = {}
+    for p, st in pending.items():
+        by_dir.setdefault(os.path.dirname(p), {})[p] = st
+    return by_dir
+
+
+def _kvrt_watch_round():
+    """一轮补扫：按目录分组 → 过滤大目录 → 跑 KVRT → 命中走相同登记路径。"""
+    by_dir = _kvrt_watch_take()
+    if not by_dir:
+        return
+    s = settings()
+    if not _kvrt_usable(s):
+        return   # 开关中途关了 / 引擎被移除：丢掉这批，不记 skipped（用户自己关的）
+    keep = {d: fs for d, fs in by_dir.items() if len(fs) <= KVRT_WATCH_MAX_DIR}
+    big = [d for d in by_dir if d not in keep]
+    files = [(p, st) for fs in keep.values() for p, st in fs.items()]
+    st_ = _kvrt_watch_state
+    st_.update({"running": True, "started": int(time.time()), "last_error": "", "last_dirs": len(keep),
+                "last_skipped": len(big)})
+    _kvrt_watch_state["rounds"] += 1
+    try:
+        if not files:
+            return
+        ctl = _NullCtl(_watch_opts(s))
+        hits, err = engine_kvrt.scan_paths([p for p, _ in files], on_process=ctl.set_kvrt_process, workroot=None)
+        ctl.set_kvrt_process(None)
+        if err:
+            ctl.kvrt_error = err
+            ctl.kvrt_errors += 1
+        ctl.kvrt_checked = len(files)
+        found = _engine.kvrt_findings_for(ctl, hits or {}, dict(files))
+        _publish_watch_findings(found)
+        st_["last_hits"] = len(found)
+        st_["last_error"] = err or ""
+    except Exception as e:  # noqa: BLE001 - 引擎层任何异常都收敛，线程不死
+        st_["last_error"] = repr(e)[:200]
+        _append_history({"kind": "kvrt_watch_error", "mode": "realtime", "error": repr(e)[:200]})
+    finally:
+        st_.update({"running": False, "finished": int(time.time()), "last_checked": int(time.time())})
+    if big:
+        _append_history({"kind": "kvrt_watch_skipped", "mode": "realtime", "dirs": len(big), "paths": big[:20],
+                         "files": sum(len(by_dir[d]) for d in big), "limit": KVRT_WATCH_MAX_DIR,
+                         "message": "卡巴斯基补扫跳过 %d 个大目录（> %d 个文件落地），请对这些目录执行自定义扫描" % (len(big), KVRT_WATCH_MAX_DIR)})
+
+
+def _publish_watch_findings(found):
+    """KVRT 补扫命中 → 与 _scan_watch_batch 相同的登记路径。"""
+    for hit in found:
+        hit["source"] = "realtime"
+        _findings.insert(0, hit)
+        _append_history({"kind": "finding", "mode": "realtime", **hit})
+        _record_monitor_detection(hit)
+
+
+def _kvrt_watch_loop():
+    while True:
+        _kvrt_watch_wake.wait()
+        _kvrt_watch_wake.clear()
+        try:
+            time.sleep(0.5)   # 攒一下同一次拷贝产生的多个文件
+            _kvrt_watch_round()
+        except Exception:
+            traceback.print_exc()
 
 
 def _watch_opts(s):
@@ -2093,6 +2193,7 @@ def main():
     signal.signal(signal.SIGTERM, _graceful)
     signal.signal(signal.SIGINT, _graceful)
     NamedThread(target=_watch_loop, daemon=True, name="watch-drain").start()
+    NamedThread(target=_kvrt_watch_loop, daemon=True, name="kvrt-watch").start()
     NamedThread(target=_av_housekeeping, daemon=True, name="av-housekeeping").start()
     _sched.start()
     # 白名单/第三方库：注入设置读取回调（clamd 生成 freshclam.conf 时读 av_thirdparty/av_pua）

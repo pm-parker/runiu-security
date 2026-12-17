@@ -435,3 +435,12 @@ class KvrtRunArgs(unittest.TestCase):
             self.assertIn(needle, src, needle)
         self.assertNotIn('"-processlevel"', src, "绝不加 -processlevel（会动用户文件）")
         self.assertNotIn('"-delete"', src)
+
+    def test_multi_dir_uses_repeated_custom_not_semicolon(self):
+        """实机复现（2026-12-17 测试机 KVRT 26.0.7.0）：`-custom "/a;/b"` 静默 ProcessedObjects=0；
+        必须每目录一个 -custom。锁死这个形态，防止回退到分号拼接。"""
+        import inspect
+        src = inspect.getsource(engine_kvrt._run_kvrt)
+        self.assertNotIn('";".join', src, "分号拼接多目录 KVRT 不识别（全盘扫描多目录时静默失效）")
+        self.assertIn('for d in dirs:', src)
+        self.assertIn('cmd += ["-custom", d]', src)

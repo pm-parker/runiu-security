@@ -439,9 +439,9 @@ def _scan_locked(paths, on_process=None, on_log=None, workroot=None):
 
 
 def _run_kvrt(batch, target, rdir, on_process=None, on_log=None):
-    """跑一批。文件清单写进 target 下的 list 文件用 -custom "<listfile>"？（KVRT 不支持清单文件）
-    → 实际做法：按目录分组，-custom 传目录列表（KVRT 的 -custom 支持多路径，分号/空格分隔按实机验证结果定）。
-    实机验证前先用最保守的「逐目录 + 去重」策略：对 batch 的父目录去重，作为 -custom 参数。"""
+    """跑一批。按目录分组后 -custom 传目录：KVRT **只接受目录**（传文件报「未找到对象」），且
+    多目录必须**每个目录一个 -custom**——用分号拼接时 KVRT 静默 ProcessedObjects=0（4.2.0~4.2.4
+    全盘扫描多目录时 KVRT 阶段实际失效，2026-12-17 测试机实机复现）。"""
     import subprocess
 
     dirs = sorted({os.path.dirname(p) for p in batch})
@@ -452,7 +452,10 @@ def _run_kvrt(batch, target, rdir, on_process=None, on_log=None):
         "--target", target,
         "--",
         "-accepteula", "-silent", "-customonly",
-        "-custom", ";".join(dirs),
+    ]
+    for d in dirs:
+        cmd += ["-custom", d]
+    cmd += [
         "-d", rdir,
         "-dontencrypt", "-details",
     ]
