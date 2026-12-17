@@ -237,7 +237,8 @@ def serialize_scan(srv, t):
         "skippedFiles": skipped,
         "detectedFiles": detected,
         "engineStats": {k: v for k, v in (live or t.get("engine_stats") or {}).items()
-                        if k in ("identity_errors", "av_checked", "av_errors", "av_skipped", "yara_checked", "yara_errors", "yara_skipped")},
+                        if k in ("identity_errors", "av_checked", "av_errors", "av_skipped", "yara_checked", "yara_errors", "yara_skipped",
+                                 "kvrt_checked", "kvrt_errors")},
         "snapshot": snap,
         "pendingAction": "pause" if state == "running" and (live or {}).get("pausing") else None,
         "error": t.get("error"),
