@@ -102,7 +102,7 @@ watch(() => picker.open, (v) => {
       <div v-if="list.refreshFailed" class="ops-note adm-warn"><Ic k="alert" :n="16" /><span>刷新失败：{{ list.refreshFailed }}。已保留上次数据。</span><button type="button" class="btn quiet" @click="load">重试</button></div>
       <Empty v-if="list.loading" title="加载中" />
       <Empty v-else-if="list.err" title="加载失败" :body="list.err" retry-label="重试" @retry="load" />
-      <Empty v-else-if="!list.items.length" title="尚未添加目录" body="目录授权在飞牛「应用中心 → 儒牛安全中心 → 应用访问权限」中设置；授权后在这里启用防护。" />
+      <Empty v-else-if="!list.items.length" title="尚未添加目录" body="目录授权在飞牛「应用中心 → Runiu Antivirus → 应用访问权限」中设置；授权后在这里启用防护。" />
       <div v-else class="table-wrap"><table class="ops-table"><thead><tr><th>目录路径</th><th>生效状态</th><th>目录开关</th><th>操作</th></tr></thead>
         <tbody><tr v-for="w in list.items" :key="w.id">
           <td><div class="ops-dir"><Ic k="folder" :n="16" /><strong class="mono">{{ w.displayPath || w.directoryId }}</strong></div><small v-if="w.effectiveReason && w.effectiveReason !== 'active'">{{ w.effectiveReason }}</small></td>
@@ -119,7 +119,7 @@ watch(() => picker.open, (v) => {
         <p class="picker-intro">选择飞牛已授权给本应用的一个目录。</p>
         <div v-if="picker.err" class="ops-note"><Ic k="alert" :n="16" /><span>{{ picker.err }}</span></div>
         <Empty v-if="picker.loading" title="加载中" />
-        <Empty v-else-if="!picker.items.length" title="没有可用目录" body="请先在飞牛「应用中心 → 儒牛安全中心 → 应用访问权限」授权目录。" />
+        <Empty v-else-if="!picker.items.length" title="没有可用目录" body="请先在飞牛「应用中心 → Runiu Antivirus → 应用访问权限」授权目录。" />
         <div v-else class="path-list">
           <label v-for="d in picker.items" :key="d.id" class="path-row" :class="{ selected: picker.value === d.id }">
             <input v-model="picker.value" type="radio" :disabled="adding || alreadyWatched(d.id)" name="watch-dir" :value="d.id"><Ic k="folder" :n="14" /><span class="mono">{{ d.displayPath }}{{ alreadyWatched(d.id) ? '（已添加）' : '' }}</span>

@@ -1,4 +1,4 @@
-# 儒牛安全中心（runiu-security）
+# Runiu Antivirus（儒牛安全 · runiu-security）
 
 面向飞牛 NAS（fnOS）的原生 `.fpk` 本地文件安全软件，儒牛（runiu）产品线成员。**双引擎**（ClamAV 病毒库 + YARA-X 行为规则）、**隔离区处置闭环**、**非 root 运行**、不开放网络端口、不修改系统配置。
 

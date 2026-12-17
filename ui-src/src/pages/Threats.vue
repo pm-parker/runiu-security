@@ -177,7 +177,7 @@ async function quarantineOne(t) {
   if (!r.ok) {
     const e = r.error
     if (e.code === 'NEED_WRITE_PERMISSION' || e.code === 'FORBIDDEN' || e.status === 403) {
-      modal({ title: '无法隔离', eyebrow: '需要目录权限', body: `<p>${esc(e.message)}</p><p class="muted">请到飞牛「应用中心 → 儒牛安全中心 → 设置 → 应用访问权限」给对应目录开启<b>读写</b>权限，然后重试。</p>` })
+      modal({ title: '无法隔离', eyebrow: '需要目录权限', body: `<p>${esc(e.message)}</p><p class="muted">请到飞牛「应用中心 → Runiu Antivirus → 设置 → 应用访问权限」给对应目录开启<b>读写</b>权限，然后重试。</p>` })
     } else toast(`隔离失败：${e.message}`, 'danger')
     return
   }

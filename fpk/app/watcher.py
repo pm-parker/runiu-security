@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""儒牛安全中心 V3 · 文件落地监控（纯标准库）。
+"""Runiu Antivirus（儒牛安全） V3 · 文件落地监控（纯标准库）。
 
 只用 inotify（经 ctypes 调 libc）监控**已授权目录**：
 - 不用 eBPF、不装 nftables/iptables 规则、不加载内核模块、不改 sysctl

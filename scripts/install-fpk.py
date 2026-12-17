@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""儒牛安全中心全新安装：走 fnOS app-center 官方 API（在 NAS 本机运行）。
+"""Runiu Antivirus（儒牛安全）全新安装：走 fnOS app-center 官方 API（在 NAS 本机运行）。
 
 序列（与飞牛 UI 相同，实机验证过）：
     download/task(file) → download/status 到 status==2 → 取 version/packageType

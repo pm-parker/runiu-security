@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""儒牛安全中心 V3 · 服务端（纯标准库）。
+"""Runiu Antivirus（儒牛安全） V3 · 服务端（纯标准库）。
 
 架构约束（docs/V3-轻量化改造方案.md）：
 - 只监听 unix socket（$TRIM_APPDEST/app.sock），零 TCP 端口，经飞牛统一网关访问
@@ -1610,7 +1610,7 @@ class Handler(BaseHTTPRequestHandler):
                 # 隔离：把威胁文件改名 .runiu 后移入授权目录下的隔离区
                 roots = _quarantine_roots(self._uid())
                 if not roots:
-                    return self._json({"ok": False, "code": "no_authorized_root", "message": "还没有飞牛授权目录。请先在飞牛「应用中心 → 儒牛安全中心 → 设置 → 应用访问权限」中添加并设为读写"}, HTTPStatus.BAD_REQUEST)
+                    return self._json({"ok": False, "code": "no_authorized_root", "message": "还没有飞牛授权目录。请先在飞牛「应用中心 → Runiu Antivirus → 设置 → 应用访问权限」中添加并设为读写"}, HTTPStatus.BAD_REQUEST)
                 p = body.get("path") or ""
                 if not p:
                     return self._json({"ok": False, "code": "bad_request", "message": "缺少 path"}, HTTPStatus.BAD_REQUEST)
