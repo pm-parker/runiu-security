@@ -92,6 +92,7 @@ watch(view, async (v, old) => {
   if (v !== old) {
     window.scrollTo({ top: 0 }); await nextTick()
     if (view.value !== v) return
+    syncStickOffsets()
     if (task) pageComponent.value?.focusTask()
     else mainEl.value?.focus({ preventScroll: true })
   }
@@ -99,12 +100,37 @@ watch(view, async (v, old) => {
 })
 
 let visibleHandler = null
+/* 吸顶偏移：CSS 变量 --mast-h/--subnav-h 存基础值，这里用实际渲染高度修正（字号缩放/窄屏换行时不失准）。
+   ResizeObserver 覆盖视图切换（subnav 出现/消失）与窗口缩放；view 变化时也强制重算一次。 */
+let stickObserver = null
+function syncStickOffsets() {
+  if (!EMBEDDED) return
+  const root = document.documentElement
+  const mast = document.getElementById('mast')
+  if (!mast) return
+  const subnav = document.getElementById('subnav')
+  const task = document.querySelector('.task-slot')
+  const mastH = Math.round(mast.getBoundingClientRect().height)
+  const subH = subnav ? Math.round(subnav.getBoundingClientRect().height) : 0
+  const taskH = task ? Math.round(task.getBoundingClientRect().height) : 0
+  root.style.setProperty('--mast-h', mastH + 'px')
+  root.style.setProperty('--subnav-h', subH + 'px')
+  root.style.setProperty('--task-h', taskH + 'px')
+}
+function startStickSync() {
+  if (!EMBEDDED || stickObserver) return
+  syncStickOffsets()
+  stickObserver = new ResizeObserver(() => syncStickOffsets())
+  stickObserver.observe(document.getElementById('mast'))
+  stickObserver.observe(document.body)
+}
 onMounted(() => {
   void bootstrap()
   visibleHandler = () => { if (!document.hidden) refreshActive() }
   document.addEventListener('visibilitychange', visibleHandler)
+  startStickSync()
 })
-onBeforeUnmount(() => { activityGeneration++; stopPoll(); if (visibleHandler) document.removeEventListener('visibilitychange', visibleHandler) })
+onBeforeUnmount(() => { activityGeneration++; stopPoll(); if (visibleHandler) document.removeEventListener('visibilitychange', visibleHandler); stickObserver?.disconnect(); stickObserver = null })
 </script>
 
 <template>

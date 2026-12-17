@@ -25,6 +25,8 @@
 html.embedded body{background:var(--surface)}
 html.embedded .desk{min-height:100svh;padding:0;background:none}
 html.embedded .window{max-width:none;margin:0;border:0;border-radius:0;box-shadow:none;background:var(--surface);min-height:100svh;display:flex;flex-direction:column}
+/* embedded 无圆角可裁，改 visible，防个别内核把 overflow:clip 当 sticky 边界 */
+html.embedded .window{overflow:visible}
 html.embedded .mast{min-height:56px;height:56px;background:#565b5e;background-image:linear-gradient(180deg,#6f7376,#5d6164 52%,#565b5e)}
 html.embedded .primary-nav{height:56px}
 html.embedded .mast-tab{font-size:15px}
@@ -34,8 +36,19 @@ html.embedded main.page{flex:1;display:flex;flex-direction:column}
 html.embedded main.page>*{flex:none}
 html.embedded main.page>.wb-page{flex:1}
 html.embedded .window-foot{min-height:40px}
-/* 嵌入模式：顶栏固定不随页面滚动（粘性置顶，z 高于页面内容与任务条） */
+/* 嵌入模式：顶栏、二级导航、任务条全部粘性置顶（用户 m03450：二级导航不应随页面滚动）。
+   各层高度走变量，下层 top 引用上层高度之和，不写魔数；层间 z 递减保证覆盖顺序正确。 */
+html.embedded{--mast-h:56px;--subnav-h:38px;--task-h:45px}
+@media(max-width:580px){html.embedded{--mast-h:52px}}
 html.embedded .mast{position:sticky;top:0;z-index:30}
+html.embedded .subnav{position:sticky;top:var(--mast-h);z-index:29}
+html.embedded .task-slot{position:sticky;top:calc(var(--mast-h) + var(--subnav-h));z-index:28}
+html.embedded .window:not(:has(.subnav)) .task-slot{top:var(--mast-h)}
+/* 首页：两块内容撑满剩余高度，页脚紧贴，不再在内容与页脚之间露出窗口底色（白条） */
+html.embedded main.page[data-view="home"]{display:flex;flex-direction:column}
+html.embedded main.page[data-view="home"]>.status-glass{flex:none}
+html.embedded main.page[data-view="home"]>.overview-columns{flex:1}
+/* 其他页：内容不足一屏时页脚也贴底（main 已 flex:1），内容超出时自然滚动 */
 /* 弹窗：飞牛窗口内是真模态（showModal），遮罩铺满应用窗口 */
 html.embedded .dialog::backdrop{background:rgba(24,32,38,.42)}
 /* 嵌入窗口可视高度有限：弹窗限制高度、内部滚动区缩短，避免超出视口；默认垂直居中 */
