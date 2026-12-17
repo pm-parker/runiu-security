@@ -25,7 +25,7 @@ jobs:
       - name: manifest / VERSION 一致性
         run: |
           VER_FILE="$(cat fpk/app/VERSION | tr -d '[:space:]')"
-          VER_MAN="$(grep '^version' fpk/manifest | sed 's/.*=\s*//' | tr -d '[:space:]')"
+          VER_MAN="$(grep '^version' fpk/manifest | sed 's/.*=\s*//' | tr -d '[:space:]"')"  # 4.1.10 起值带双引号
           echo "VERSION=$VER_FILE manifest=$VER_MAN"
           test "$VER_FILE" = "$VER_MAN" || { echo "::error::VERSION 与 manifest 不一致"; exit 1; }
       - name: 冒烟——server 可启动且 /api/health 200（无 ClamAV/YARA 二进制的降级路径）
