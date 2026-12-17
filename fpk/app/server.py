@@ -56,6 +56,17 @@ def _pkg_version() -> str:
             return v or "unknown"
     except OSError:
         return "unknown"
+
+
+def _pkg_build_time() -> str | None:
+    """包构建时间（deploy.sh 写入 app/BUILD_TIME，RFC3339 UTC）；关于页「产品更新时间」数据源。
+    旧包没有此文件 → None，UI 显示「不可用」而不是占位符。"""
+    try:
+        with open(os.path.join(APP_DEST, "BUILD_TIME"), encoding="utf-8") as fh:
+            v = fh.read().strip()
+            return v or None
+    except OSError:
+        return None
 UI_DIR = os.path.join(APP_DEST, "ui")
 
 # 停止旧版默认值再被任何路径命中（server.py 曾默认 /tmp/runiu-security*）。开发模式（guard.dev_mode）例外。
@@ -1202,6 +1213,7 @@ def status(uid=None):
         engine_yara.ensure_db_seed()
     return {
         "version": _pkg_version(),
+        "buildTime": _pkg_build_time(),
         "arch": "local",
         "euid": os.geteuid(),
         "root_denied": os.geteuid() == 0,

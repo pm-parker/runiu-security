@@ -47,7 +47,7 @@ const stateLabel = { running: '运行中', idle: '空闲', disabled: '已停用'
       <dl class="adm-detail">
         <div><dt>运行身份</dt><dd>非 root（飞牛包用户）</dd></div>
         <div><dt>网络</dt><dd>仅本地 unix socket；病毒库/规则库更新时才出站</dd></div>
-        <div><dt>产品更新时间</dt><dd>{{ store.overview?.productUpdatedAt ? fmt(store.overview.productUpdatedAt) : '—' }}</dd></div>
+        <div><dt>产品更新时间</dt><dd>{{ store.overview?.productUpdatedAt ? fmt(store.overview.productUpdatedAt) : '不可用（旧包无构建时间）' }}</dd></div>
       </dl>
     </section>
   </div>

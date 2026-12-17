@@ -23,6 +23,7 @@ build() {
   [ -f app/ui/index.html ] && [ -d app/ui/assets ] || { echo "app/ui 缺 Vue 构建产物（先 cd ui-src && npm run build）" >&2; exit 1; }
   # 版本号随包：server /api/health 读 app/VERSION（飞牛不把 manifest 装进应用目录）
   printf '%s\n' "$VER" > app/VERSION
+  printf '%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > app/BUILD_TIME
   # 用 scripts/pack-fpk.py：fnpack build --directory . 不写 checksum；pack-fpk.py 按验证过的
   # 结构（app.tgz + manifest + cmd/config + ICON，checksum=app.tgz md5）打包到 dist/
   python3 "$ROOT/scripts/pack-fpk.py" "$VER"
@@ -46,6 +47,7 @@ case "${1:-}" in
       (cd "$ROOT/ui-src" && npm run build >/dev/null 2>&1) || { echo "ui-src build FAILED" >&2; exit 1; }
     fi
     printf '%s\n' "$VER" > app/VERSION
+    printf '%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > app/BUILD_TIME
     # 运行态垃圾绝不能进包：本地沙箱跑出来的库副本/历史/日志/缓存会让包体积翻倍且泄状态
     rm -rf app/var app/appdata app/__pycache__ "$FPK"/*.fpk
     mkdir -p wizard
