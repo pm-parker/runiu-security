@@ -128,7 +128,7 @@ watch(() => picker.open, (v) => {
     <!-- 目录选择器 -->
     <dialog class="dialog" ref="scanPickerDlg" @cancel.prevent="picker.open = false" @click.self="picker.open = false">
       <div class="dialog-head"><div><h2>选择扫描目录</h2></div><button class="icon-btn" type="button" aria-label="关闭弹窗" @click="picker.open = false"><Ic k="x" /></button></div>
-      <div class="dialog-body">
+      <div class="dialog-body" :class="{ 'has-picker': !picker.loading && picker.items.length > 0 }">
         <p class="picker-intro">选择飞牛已授权给本应用的一个目录。</p>
         <div v-if="picker.err" class="ops-note"><Ic k="alert" :n="16" /><span>{{ picker.err }}</span></div>
         <Empty v-else-if="picker.loading" title="加载中" />
