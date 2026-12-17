@@ -115,7 +115,7 @@ watch(() => picker.open, (v) => {
 
     <dialog class="dialog" ref="monitorPickerDlg" @cancel.prevent="!adding && (picker.open = false)">
       <div class="dialog-head"><div><h2>添加受保护目录</h2></div><button class="icon-btn" type="button" aria-label="关闭弹窗" @click="!adding && (picker.open = false)"><Ic k="x" /></button></div>
-      <div class="dialog-body">
+      <div class="dialog-body" :class="{ 'has-picker': !picker.loading && picker.items.length > 0 }">
         <p class="picker-intro">选择飞牛已授权给本应用的一个目录。</p>
         <div v-if="picker.err" class="ops-note"><Ic k="alert" :n="16" /><span>{{ picker.err }}</span></div>
         <Empty v-if="picker.loading" title="加载中" />

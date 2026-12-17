@@ -12,5 +12,7 @@
 .adm-switch{width:17px;height:17px;flex:none;accent-color:var(--good)}
 .adm-line{cursor:pointer}
 .empty .empty-icon{font-size:20px;line-height:1}
-dialog.dialog[open]{display:block}
+/* 4.1.9：弹窗开时用 flex 列（head / body 滚动 / footer），与 glass.css .dialog 一致；这条特异性更高，之前写死 block
+   导致 .dialog-body 的 flex:1 失效，被长内容撑到 11180px 再被 max-height 裁掉（活动记录底部不可达） */
+dialog.dialog[open]{display:flex;flex-direction:column}
 dialog.dialog:not([open]){display:none}

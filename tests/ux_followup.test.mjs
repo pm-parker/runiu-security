@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { createRequire } from 'node:module'
 import * as dialog from '../ui-src/src/dialog.js'
@@ -129,4 +129,20 @@ test('隔离区：/allowlist 的 dpkg/fpk 是对象，信任列表面板统计�
   assert.doesNotMatch(html, /NaN/)
   assert.match(html, /dpkg 1,270 个包 \/ 83,375 个文件/)
   assert.match(html, /飞牛应用 5 个 \/ 41 个文件/)
+})
+
+test('script 里 ref({...}) 对象不得裸读属性（Scan 目录选择器自 4.0.0 打不开的根因，4.1.9）', () => {
+  // 真机 Playwright：点「选择目录」→ /directories 200 → 列表填充，但 dialog 从不 open。
+  // 原因：const picker = ref({...}) 而 watch(() => picker.open) 在 script 里裸读 → 永远 undefined。
+  // 模板里 Vue 自动解包 ref，不算；只查 <script> 段。
+  const dir = new URL('../ui-src/src/pages/', import.meta.url)
+  for (const name of readdirSync(dir).filter((f) => f.endsWith('.vue'))) {
+    const sfc = parse(readFileSync(new URL(name, dir), 'utf8')).descriptor
+    const script = (sfc.scriptSetup || sfc.script || {}).content || ''
+    for (const m of script.matchAll(/const (\w+) = ref\(\s*\{/g)) {
+      const id = m[1]
+      const bare = [...script.matchAll(new RegExp('(?<![\\w.])' + id + '\\.(?!value\\b)\\w+', 'g'))].map((x) => x[0])
+      assert.deepEqual([...new Set(bare)], [], `${name}: ${id} 是 ref() 却在 script 里裸读 ${[...new Set(bare)].join(', ')}（用 .value 或改 reactive）`)
+    }
+  }
 })
