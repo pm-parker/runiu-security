@@ -19,6 +19,9 @@ import PageAbout from './pages/About.vue'
 
 const route = useRoute()
 const view = computed(() => route.view)
+/* 页面切换过渡时长（与 glass.css .page-leave-active 一致）：out-in 模式下离场结束后再聚焦，避免过渡中抢焦点 */
+const PAGE_LEAVE_MS = 140
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const GROUPS = [['home', '总览', 'home'], ['av', '防病毒', 'scan'], ['mg', '设置', 'settings']]
 const ROUTES = {
   home: ['总览', 'home'], scan: ['扫描中心', 'av'], plans: ['定时计划', 'av'], monitor: ['目录防护', 'av'],
@@ -90,14 +93,15 @@ watch(view, async (v, old) => {
   const task = detailFocus && v === 'scan'
   detailFocus = false
   if (v !== old) {
-    // 滚动容器是 main.page（body 不滚），切页时回到顶部
+    // 滚动容器是 main.page（body 不滚），切页时回到顶部；等离场动画结束（out-in）再聚焦
     if (mainEl.value) mainEl.value.scrollTop = 0
     await nextTick()
+    await sleep(view.value !== v ? 0 : PAGE_LEAVE_MS)
     if (view.value !== v) return
     if (task) pageComponent.value?.focusTask()
     else mainEl.value?.focus({ preventScroll: true })
   }
-  document.title = `${pageTitle.value} · 儒牛安全`
+  document.title = `${pageTitle.value} · Runiu Antivirus`
 })
 
 let visibleHandler = null
@@ -161,7 +165,9 @@ onBeforeUnmount(() => { activityGeneration++; stopPoll(); if (visibleHandler) do
           <p class="conn-hint">如果刚刚打开应用，服务可能还在启动，几秒后会自动恢复；也可以手动重试。若反复出现，请在飞牛「应用中心」里重启或重装本应用。</p>
           <p style="margin-top:8px"><button type="button" class="btn" @click="bootstrap()">重试</button></p>
         </div>
-        <component v-else ref="pageComponent" :is="PAGES[view] || PageHome" v-show="store.ready" />
+        <Transition v-else name="page" mode="out-in">
+          <component ref="pageComponent" :is="PAGES[view] || PageHome" :key="view" v-show="store.ready" />
+        </Transition>
       </main>
 
       <div v-if="store.stale" class="stale-bar" role="status">数据可能已过时（{{ fmt(store.staleAt) }}）{{ store.pollError ? ' · ' + store.pollError : '' }} <button type="button" class="btn quiet" @click="bootstrap()">重试</button></div>

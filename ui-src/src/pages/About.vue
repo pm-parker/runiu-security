@@ -1,7 +1,7 @@
 <script setup>
-/* 9 · 关于：产品区（柑橙 R 标）+ 引擎与授权（实机取真实分发组件） */
+/* 9 · 关于：产品区（柑橙 R 标）+ 引擎与授权（实机取真实分发组件）。运行环境块已按用户要求移除（m03874） */
 import { ref, onMounted } from 'vue'
-import { store, fmt, modal } from '../core.js'
+import { store, modal } from '../core.js'
 import { get } from '../api.js'
 import Ic from '../components/Ic.vue'
 import Empty from '../components/Empty.vue'
@@ -41,14 +41,6 @@ const stateLabel = { running: '运行中', idle: '空闲', disabled: '已停用'
       <Empty v-else-if="!comps.items.length" title="未读取到组件信息" />
       <div v-else class="table-wrap"><table class="adm-table"><thead><tr><th>组件</th><th>版本</th><th>状态</th><th>上游协议</th><th>授权</th></tr></thead>
         <tbody><tr v-for="(c, i) in comps.items" :key="i"><td><strong>{{ c.name }}</strong></td><td class="mono">{{ c.version }}</td><td>{{ stateLabel[c.runtimeState] || c.runtimeState }}</td><td>{{ c.licenseName }}</td><td><button type="button" class="btn quiet" @click="license(c)"><Ic k="eye" :n="14" />查看授权</button></td></tr></tbody></table></div>
-    </section>
-    <section class="panel adm-panel">
-      <div class="panel-head"><div><h2>运行环境</h2></div></div>
-      <dl class="adm-detail">
-        <div><dt>运行身份</dt><dd>非 root（飞牛包用户）</dd></div>
-        <div><dt>网络</dt><dd>仅本地 unix socket；病毒库/规则库更新时才出站</dd></div>
-        <div><dt>产品更新时间</dt><dd>{{ store.overview?.productUpdatedAt ? fmt(store.overview.productUpdatedAt) : '—' }}</dd></div>
-      </dl>
     </section>
   </div>
 </template>

@@ -39,3 +39,4 @@ scripts/testnas.py
 __pycache__/
 *.py[cod]
 tmp/
+BUILD_TIME
