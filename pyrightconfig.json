@@ -1,0 +1,12 @@
+{
+  "extraPaths": ["fpk/app", "scripts"],
+  "typeCheckingMode": "basic",
+  "reportMissingImports": "warning",
+  "reportMissingModuleSource": "warning",
+  "reportOptionalSubscript": "warning",
+  "reportOptionalMemberAccess": "warning",
+  "reportOptionalIterable": "warning",
+  "reportAttributeAccessIssue": "warning",
+  "reportArgumentType": "warning",
+  "exclude": ["**/node_modules", "**/__pycache__", "ui-src", "dist", "tmp"]
+}

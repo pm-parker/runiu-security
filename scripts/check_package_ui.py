@@ -57,10 +57,17 @@ def required(tar, name):
     return m
 
 
+def member_bytes(tar, name):
+    """required() 已保证成员存在且为非空普通文件，extractfile 一定非 None；assert 收紧 Optional。"""
+    f = tar.extractfile(required(tar, name))
+    assert f is not None, name
+    return f.read()
+
+
 def verify(fileobj, mode):
     with tarfile.open(fileobj=fileobj) as outer:
-        payload = outer.extractfile(required(outer, 'app.tgz')).read()
-        manifest = outer.extractfile(required(outer, 'manifest')).read().decode()
+        payload = member_bytes(outer, 'app.tgz')
+        manifest = member_bytes(outer, 'manifest').decode()
         # fnpack 把 os_min_version 列为必填，漏掉或写错会在用户安装时才暴露；这里提前拦
         m = re.search(r'^os_min_version[ \t]*=[ \t]*([^\s#]+)', manifest, re.M)
         if not m:
@@ -75,7 +82,7 @@ def verify(fileobj, mode):
             required(outer, name)
     with tarfile.open(fileobj=io.BytesIO(payload), mode='r:gz') as app:
         entry = Entry()
-        entry.feed(app.extractfile(required(app, 'ui/index.html')).read().decode())
+        entry.feed(member_bytes(app, 'ui/index.html').decode())
         entry.close()
         if not entry.local_script:
             raise ValueError('missing local script in ui/index.html')
@@ -84,12 +91,12 @@ def verify(fileobj, mode):
         if mode == 'release':
             for name in ('cav/clamd', 'cav/clamscan', 'cav/freshclam', 'yara/yr'):
                 m = required(app, name)
-                if not m.mode & 0o111 or app.extractfile(m).read(4) != b'\x7fELF':
+                if not m.mode & 0o111 or member_bytes(app, name)[:4] != b'\x7fELF':
                     raise ValueError(f'not an executable ELF: {name}')
             required(app, 'yara/seed.yarc')
             for db in ('main', 'daily'):
                 candidates = [f'cav/db-seed/{db}.{ext}' for ext in ('cvd', 'cld')]
-                if not any(n in app.getnames() and app.extractfile(required(app, n)).read(10) == b'ClamAV-VDB'
+                if not any(n in app.getnames() and member_bytes(app, n)[:10] == b'ClamAV-VDB'
                            for n in candidates):
                     raise ValueError(f'missing or invalid {db} seed database')
 
