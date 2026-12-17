@@ -40,6 +40,8 @@ class StartConcurrent(unittest.TestCase):
     def tearDown(self):
         clamd.ping = self._ping
         clamd.subprocess.Popen = self._pop
+        if getattr(self, "_avail", None) is not None:
+            clamd.available = self._avail
         clamd._proc = None
 
     def _install(self):
@@ -52,6 +54,9 @@ class StartConcurrent(unittest.TestCase):
             # 第一个 Popen 后 ready_after 秒才 PONG
             return bool(_FakeProc.instances) and time.time() - _FakeProc.instances[0].t0 >= _FakeProc.ready_after
         clamd.ping = fake_ping
+        # CI 没有 ClamAV 二进制：available() 只看文件存在，mock 成 True
+        self._avail = clamd.available
+        clamd.available = lambda: True
         return popen_calls
 
     def test_two_threads_one_popen(self):
