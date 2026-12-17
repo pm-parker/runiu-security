@@ -6,7 +6,7 @@
   - ui-src/index.html <title>
   - 关于页产品区 <h2>
   - 引导用户去飞牛应用中心的路径文案必须说「应用中心 → Runiu Antivirus →」
-副标题「儒牛安全」允许出现在 wordmark/签名/关于页副标题/desc 中。
+副标题「儒牛安全」只允许出现在 manifest desc（应用商店描述）；UI 顶栏/页脚/关于页一律不再显示（用户 m05202：图标已是 R，后面直接跟 uniu Antivirus）。
 隔离区目录名「儒牛安全中心-隔离区」是历史数据路径，故意不改（见 quarantine.py）。
 """
 import json
@@ -49,7 +49,20 @@ class BrandNaming(unittest.TestCase):
     def test_about_page_product_block(self):
         about = read("ui-src/src/pages/About.vue")
         self.assertIn(f"<h2>{MAIN}</h2>", about)
-        self.assertIn("儒牛安全 · NAS 版", about, "副标题应为 儒牛安全")
+        self.assertNotIn("儒牛安全", about, "关于页不再显示中文副标题")
+        self.assertNotIn("NAS 版", about, "关于页不再显示版本说明")
+
+    def test_wordmark_and_footer_no_chinese_no_edition(self):
+        """顶栏/页脚：图标 R + uniu Antivirus，无「儒牛安全」副标题、无「NAS 版」徽标。"""
+        app = read("ui-src/src/App.vue")
+        self.assertNotIn("儒牛安全", app.split("<script")[0], "App.vue 模板区不得出现中文副标题")
+        self.assertNotIn("NAS 版", app)
+        self.assertNotIn('class="edition"', app)
+        self.assertIn("uniu Antivirus</strong>", app, "顶栏文字应为 uniu Antivirus（R 由图标承担）")
+        self.assertIn('class="sr-only">R</span>', app, "读屏完整名：R + uniu Antivirus")
+        css = read("ui-src/src/glass.css")
+        self.assertNotIn(".edition", css, "NAS 版徽标样式应删除")
+        self.assertNotIn(".wordmark small", css, "副标题样式应删除")
 
     def test_appcenter_guidance_uses_main_name(self):
         """引导文案里的应用名必须和飞牛应用中心显示名一致，否则用户找不到入口。"""
