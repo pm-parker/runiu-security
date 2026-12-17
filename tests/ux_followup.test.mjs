@@ -181,3 +181,44 @@ test('页面切换有过渡（Transition out-in + key + CSS 类）', () => {
   }
   assert.match(css, /@media\(prefers-reduced-motion:reduce\)/, '必须保留 prefers-reduced-motion 兜底')
 })
+
+/* ===== #3 最后一条：删除计划/监控目录按回执只提示一次 =====
+   四个子项在 4.1.x 均已实现，这里做源码级锁定，防回退：
+   ① 成功关框、失败留框（onConfirm 返回 false）
+   ② 重复目录可就地改选（不关 picker、就地 err、按钮置灰）
+   ③ 换页后慢响应不抢焦点（picker.open 在请求前置位，回包不碰 dialog） */
+test('#3 删除回执：Plans/Monitor 的 remove 失败 return false 留框，成功才关框', () => {
+  for (const f of ['pages/Plans.vue', 'pages/Monitor.vue']) {
+    const s = src(f)
+    const body = s.slice(s.indexOf('function remove('), s.indexOf('\n}', s.indexOf('function remove(')))
+    assert.match(body, /if \(!r\.ok\) \{ toast\(r\.error\.message, 'danger'\); return false \}/, `${f} remove 失败必须 return false`)
+  }
+})
+
+test('#3 重复目录：Monitor picker 就地提示并可改选，不关框', () => {
+  const s = src('pages/Monitor.vue')
+  const add = s.slice(s.indexOf('async function addDir('), s.indexOf('\n}', s.indexOf('async function addDir(')))
+  assert.match(add, /if \(alreadyWatched\(d\.id\)\) \{ picker\.err = '该目录已在防护列表中'; return \}/, '重复目录就地报错不关框')
+  assert.match(add, /if \(!r\.ok\) \{ picker\.err = r\.error\.message; return \}/, '服务端拒绝也留框')
+  assert.match(add, /picker\.open = false[\s\S]*toast\('已添加防护目录'\)/, '成功才关框')
+  assert.match(s, /:disabled="adding \|\| !picker\.value \|\| alreadyWatched\(picker\.value\)"/, '重复项按钮置灰')
+})
+
+test('#3 慢响应不抢焦点：picker.open 在请求前重置，回包只写 items/err，不碰 dialog', () => {
+  for (const f of ['pages/Plans.vue', 'pages/Monitor.vue']) {
+    const s = src(f)
+    const op = s.slice(s.indexOf('async function openPicker('), s.indexOf('\n}', s.indexOf('async function openPicker(')))
+    assert.match(op, /Object\.assign\(picker, \{ open: true,[\s\S]*loading: true/, 'open 在 await 之前置位')
+    assert.ok(op.indexOf('await') > op.indexOf('open: true'), `${f}: await 必须在 open: true 之后`)
+    const after = op.slice(op.indexOf('await'))
+    assert.doesNotMatch(after, /showModal|\.focus\(|form\.open/, `${f}: 回包后不得抢焦点/开新框`)
+  }
+})
+
+test('#3 Plans 表单：保存成功先关框再 load，慢刷新不拖住表单', () => {
+  const s = src('pages/Plans.vue')
+  const save = s.slice(s.indexOf('async function save('), s.indexOf('\n}', s.indexOf('async function save(')))
+  const iLoad = save.indexOf('await load()'), iClose = save.indexOf('form.open = false')
+  assert.ok(iClose > 0 && iLoad > 0, 'save 必须同时有 load 和关框')
+  assert.ok(iClose < iLoad, '关框必须在 await load() 之前，否则慢回包时表单多挂几秒（用户会重复点保存）')
+})

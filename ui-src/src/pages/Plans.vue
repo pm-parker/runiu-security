@@ -58,8 +58,8 @@ async function save() {
     const r = form.id ? await patch('/schedules/' + encodeURIComponent(form.id), body) : await post('/schedules', Object.assign({ enabled: true }, body))
     if (!r.ok) { form.err = r.error.message; return }
     toast(form.id ? '计划已更新' : '计划已创建')
+    form.open = false   // 先关框再刷新列表：慢回包不拖住表单（避免用户重复点保存）
     await load()
-    form.open = false
   } finally { form.saving = false }
 }
 async function toggle(p, v) {
