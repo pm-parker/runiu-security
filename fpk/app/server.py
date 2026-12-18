@@ -763,6 +763,7 @@ def sync_watcher(force=False):
         _watch_state.update(last_start_ts=int(time.time()), manual_stop=False, last_exit_reason="", last_exit_code=None)
         _watch_state.pop("next_retry_mono", None)
         _watch_state["consecutive_fails"] = 0
+        _watch_state["faulted"] = False   # 真机实测：force 拉起成功后 faulted 仍为 True，UI 一直显「已熔断」
         _save_watch_state()
     return ("restarted" if was_running else "started"), {"pid": p.pid}
 
@@ -905,6 +906,10 @@ def _ensure_av_async():
             ok, why = _engine.ensure_av()
             if ok:
                 touch_av()
+                try:
+                    _av_rescan_drain()
+                except Exception as e:  # noqa: BLE001 - 补查失败不能影响 av-wake 线程
+                    _append_history({"kind": "av_rescan_failed", "mode": "realtime", "error": repr(e)[:200]})
             else:
                 _append_history({"kind": "av_start_failed", "mode": "realtime", "error": why[:200]})
         except Exception as e:  # noqa: BLE001 - 拉起失败不能影响监控线程
@@ -956,8 +961,66 @@ def _scan_watch_batch(events):
         _append_history({"kind": "av_incomplete" if ctl.av_error else "av_unavailable", "mode": "realtime",
                          "files": len(files), "av_errors": ctl.av_errors - ctl.av_identity_errors,
                          "error": "AV_INCOMPLETE", "message": "实时 ClamAV 未完成，请补查",
-                         "detail": ctl.av_error or "ClamAV 未取得有效结果，请补查"})
+                         "detail": ctl.av_error or "ClamAV 未取得有效结果，请补查",
+                         "rescan_queued": len(ctl.av_pending) if not ctl.av_error else 0})
+    if ctl.av_pending:
+        _av_rescan_enqueue(ctl.av_pending)
     return len(files)
+
+
+# ---- AV 冷启动窗口期落地文件的补查 ----
+# 真机验收 #46 实测：watcher 刚拉起时 clamd 还在冷启动（空闲停机后 180s），第一批落地的文件全部走
+# av_errors → 只留一条「请补查」，文件永远不会再被扫。这里把「引擎暂时不在」的路径存下来，av-wake 成功后重扫。
+_AV_RESCAN_MAX = 2000   # 超出丢弃最旧的（冷启动窗口最长 180s，正常不会到）
+_av_rescan_pending = []
+_av_rescan_lock = threading.Lock()
+
+
+def _av_rescan_enqueue(paths):
+    with _av_rescan_lock:
+        for p in paths:
+            if p not in _av_rescan_pending:
+                _av_rescan_pending.append(p)
+        del _av_rescan_pending[:-_AV_RESCAN_MAX]
+
+
+def _av_rescan_take():
+    with _av_rescan_lock:
+        batch, _av_rescan_pending[:] = _av_rescan_pending[:], []
+    return batch
+
+
+def _av_rescan_drain():
+    """AV 就绪后调用：对冷启动窗口期落地的文件重跑一遍完整 _inspect。文件已不在的跳过。"""
+    if not clamd.ping():
+        return 0
+    paths = _av_rescan_take()
+    if not paths:
+        return 0
+    s = settings()
+    ctl = _NullCtl(_watch_opts(s))
+    ctl.av_error = _engine.av_unavailable
+    ctl.yara_unavailable = _engine.yara_unavailable
+    n = 0
+    for p in paths:
+        try:
+            st = os.lstat(p)
+        except OSError:
+            continue   # 已被移走/删除
+        hit = _engine._inspect(p, st, None, ctl.opts, ctl)
+        if hit:
+            ctl.findings.append(hit)
+        n += 1
+    _engine._flush_yara(ctl, None)
+    for hit in ctl.findings:
+        hit["source"] = "realtime"
+        _findings.insert(0, hit)
+        _append_history({"kind": "finding", "mode": "realtime", "rescan": True, **hit})
+        _record_monitor_detection(hit)
+    _append_history({"kind": "av_rescan_done", "mode": "realtime", "files": n, "findings": len(ctl.findings)})
+    if ctl.av_pending:   # 补查期间又 ping 失败（极端：刚好被 idle stop）→ 放回队列
+        _av_rescan_enqueue(ctl.av_pending)
+    return n
 
 
 def _record_monitor_detection(hit):

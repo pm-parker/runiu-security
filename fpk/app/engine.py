@@ -627,6 +627,8 @@ class Engine:
             # 引擎开着但 clamd 不在：必须计数。否则实时扫描静默退化到启发式+YARA，
             # 调用方无从得知 AV 段实际没跑（#3 C1 真机锚点）。
             ctl.av_errors += 1
+            if not ctl.av_error:   # 引擎整体不可用（没装/标不可用）不补查，补了也没用；只有「暂时不在」的才补
+                ctl.av_pending.append(p)
         if av_live:
             try:
                 # 落地监控调用方传 bucket=None（不限速/不算哈希）；其他 bucket 使用点都已做 None 保护，这里之前漏了，
@@ -890,6 +892,7 @@ class Control:
         self.av_checked = 0           # 经 ClamAV 检查的文件数
         self.av_errors = 0
         self.av_error = ""
+        self.av_pending = []          # clamd 不在而没跑 AV 段的路径（文件可读，引擎冷启动窗口落地）→ AV 就绪后补查
         self.av_skipped = 0
         self.yara_skipped = 0
         self.yara_unavailable = ""
