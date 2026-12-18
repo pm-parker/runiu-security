@@ -1326,7 +1326,8 @@ def status(uid=None):
 # ---------------- HTTP ----------------
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "fnos-sec/3.0"
+    server_version = "fnos-sec/" + _pkg_version()
+    sys_version = ""  # Server 头只留产品名+版本，不暴露 Python 版本
     # #47：HTTP/1.0 每请求建连+建线程；改 1.1 让前端 2s 轮询复用连接。必须配 Content-Length（_json 已带）。
     protocol_version = "HTTP/1.1"
     timeout = 60  # 慢 handler 不永远占线程（飞牛 RPC 最坏 48s，留余量）
@@ -1987,7 +1988,7 @@ def main():
     clamd.set_settings_loader(settings)
     allowlist.init(DATA_DIR)
     sync_watcher()
-    print("fnos-sec 3.0 listening on %s (euid=%d, data=%s)" % (SOCKET_PATH, os.geteuid(), DATA_DIR), file=sys.stderr)
+    print("fnos-sec %s listening on %s (euid=%d, data=%s)" % (_pkg_version(), SOCKET_PATH, os.geteuid(), DATA_DIR), file=sys.stderr)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
