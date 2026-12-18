@@ -55,7 +55,8 @@ class Health(unittest.TestCase):
             good = dict(schema=1, pid=123, mono=now, roots={d: 'registered'})
             for report, valid in [(good, True), ({}, False), (dict(good, mono=now-21), False),
                                   (dict(good, pid=124), False), (dict(good, schema=0), False)]:
-                with patch.object(server, '_read_pid', return_value=123), patch.object(server, '_pid_alive', return_value=True), patch.object(server, '_load_json', side_effect=[[d], {}, report]):
+                # P3-2 后热路径走 _load_json_cached（mtime/ino 指纹缓存）；这里 mock 它而不是 _load_json，否则缓存命中后不再读文件
+                with patch.object(server, '_read_pid', return_value=123), patch.object(server, '_pid_alive', return_value=True), patch.object(server, '_load_json_cached', side_effect=[[d], {}, report]):
                     st = server.watcher_status()
                 self.assertTrue(st['running'])
                 self.assertEqual(st['coverage'].get(api.dir_id(d)), 'registered' if valid else None)

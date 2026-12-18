@@ -19,12 +19,16 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from perf import mtime_cached  # noqa: E402
 
 YARA_DIR = os.environ.get("DEFEND_YARA_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "yara")
 DATA_DIR = os.environ.get("DEFEND_YARA_DATA")  # 默认 cav 同级：$PKGVAR/appdata/yara
@@ -94,8 +98,10 @@ def ensure_db_seed():
         return False
 
 
+@mtime_cached(lambda: [os.path.join(data_dir(), "meta.json")])
 def db_version():
-    """读 rules.yarc 旁的 meta.json：{'version': '20261213', 'rules': 11873, 'created': ts, 'size_mb': n}"""
+    """读 rules.yarc 旁的 meta.json：{'version': '20261213', 'rules': 11873, 'created': ts, 'size_mb': n}
+    按 meta.json 指纹缓存：status()/components() 每次轮询都读。"""
     p = os.path.join(data_dir(), "meta.json")
     try:
         with open(p, "r", encoding="utf-8") as f:

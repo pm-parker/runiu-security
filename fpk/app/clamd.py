@@ -23,6 +23,9 @@ import sys
 import threading
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from perf import dir_fingerprint, mtime_cached  # noqa: E402
+
 CAV_DIR = os.environ.get("DEFEND_CAV_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "cav")
 # 可变数据（签名库 / sock / 日志 / 临时）一律归 $TRIM_PKGVAR/appdata/cav：APPDEST 在升级时会被整个替换，
 # 放那里 = 每次升级都重下 100MB+ 病毒库（测试机 3.2.1→3.2.2 实测）。dev 模式下退回 cav/ 同级。
@@ -234,10 +237,18 @@ def ensure_db_seed():
         return False
 
 
+def _db_deps():
+    # ① DB_DIR 里任何文件被替换/增删（freshclam 换 cvd、第三方库下载/删除）② 设置里勾选的第三方库列表（thirdparty_status 只报勾选的）
+    return [lambda: dir_fingerprint(DB_DIR), thirdparty_selected]
+
+
+@mtime_cached(_db_deps)
 def db_version():
     """从 CVD 文件头解析版本（ClamAV-VDB: date: version: sigs: ...），避免依赖 freshclam.dat 格式。
     返回 {'daily': 28211, 'main': 63, 'bytecode': 339, 'sigs': N, 'updated': ts, 'size_mb': N,
-          'thirdparty': [{id,file,sigs,size}], 'pua': bool} 或 None。"""
+          'thirdparty': [{id,file,sigs,size}], 'pua': bool} 或 None。
+
+    结果按 DB_DIR 指纹缓存：status() 每 10s 被前端轮询，thirdparty_status 逐行数签名要读完几 MB 的库文件。"""
     out = {}
     sigs_total = 0
     latest = 0
