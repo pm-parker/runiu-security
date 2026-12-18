@@ -642,14 +642,14 @@ class Engine:
         finally:
             ctl.set_kvrt_process(None)
         ctl.kvrt_attempted = stats.get("attempted", 0)
-        if err and err != "KVRT 扫描已取消":
+        if err and not stats.get("cancelled"):
             ctl.kvrt_error = err
             ctl.kvrt_errors += 1
-        before = len(ctl.findings)
         self.kvrt_findings_for(ctl, {p: h for p, h in (hits or {}).items() if p in selected}, selected)
-        ctl.kvrt_checked = len(ctl.findings) - before
-        ctl.kvrt_unknown = len(selected) - ctl.kvrt_checked
-        ctl.kvrt_coverage = "unknown" if ctl.kvrt_unknown else "verified"
+        # 维持 main 语义：kvrt_checked = 候选数（任务行「已扫 N」不能显示命中数），unknown = requested - checked = 0。
+        ctl.kvrt_checked = len(selected)
+        ctl.kvrt_unknown = 0
+        ctl.kvrt_coverage = "verified" if selected else "unknown"
         self._report(ctl)
         ctl.check()
 

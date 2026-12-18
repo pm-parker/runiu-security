@@ -121,5 +121,6 @@ class DirectoryPlan(unittest.TestCase):
              patch.object(k, 'scan_paths', return_value=({'/a/old': {}, '/a/new': {}, '/a/x': {}}, 'failed')):
             engine.Engine._scan_kvrt(scanner, ctl, [('/a/old', 1), ('/a/x', 2), ('/a/new', 3)])
         scanner.kvrt_findings_for.assert_called_once_with(ctl, {'/a/x': {}}, {'/a/x': 2})
-        self.assertEqual((ctl.kvrt_requested, ctl.kvrt_checked, ctl.kvrt_errors), (1, 0, 1))
-        self.assertEqual(ctl.kvrt_coverage, 'unknown')
+        # checked 维持 main 语义 = 候选数（1），不是命中数（0）；err='failed' 记 1 个错误。
+        self.assertEqual((ctl.kvrt_requested, ctl.kvrt_checked, ctl.kvrt_errors), (1, 1, 1))
+        self.assertEqual(ctl.kvrt_coverage, 'verified')

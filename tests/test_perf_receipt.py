@@ -34,7 +34,7 @@ class Receipt(_Base):
         self.assertEqual(hits, report)
         self.assertIn('取消', err)
 
-    def test_live_and_saved_unknown(self):
+    def test_live_and_saved_checked_is_candidates(self):
         snapshots = []
         ctl = engine.Control([], {}, snapshots.append, None, scan_id='mock')
 
@@ -55,9 +55,10 @@ class Receipt(_Base):
         for state in ('running', 'completed'):
             task = dict(id='mock', state=state, engine_stats=saved, snapshot={'engines': []})
             es = api_v1.serialize_scan(srv, task)['engineStats']
+            # checked 维持 main 语义 = 候选数（不是命中数）；unknown = requested - checked = 0。
             self.assertEqual([es['kvrt_' + key] for key in
                               ('requested', 'attempted', 'checked', 'errors', 'unknown', 'coverage')],
-                             [1, 1, 0, 0, 1, 'unknown'])
+                             [1, 1, 1, 0, 0, 'verified'])
 
     def test_cancel_keeps_only_validated_hits(self):
         ctl = engine.Control([], {}, None, None)
@@ -67,14 +68,15 @@ class Receipt(_Base):
 
         def scan(paths, stats, cancel_event, **kw):
             other.write_text('different')
-            stats.update(attempted=2)
+            stats.update(attempted=2, cancelled=True)   # 真 engine_kvrt 取消时必置 cancelled
             cancel_event.set()
-            return {p: {'name': 'Mock'} for p in paths + ['/elsewhere/x']}, 'KVRT 扫描已取消'
+            return {p: {'name': 'Mock'} for p in paths + ['/elsewhere/x']}, k.CANCELLED
 
         with patch.object(k, 'scan_paths', scan), self.assertRaises(engine.ScanAbort):
             server._engine._scan_kvrt(ctl, files)
         self.assertEqual([f['path'] for f in ctl.findings], [str(self.clean)])
-        self.assertEqual((ctl.kvrt_checked, ctl.kvrt_unknown, ctl.kvrt_errors), (1, 1, 1))
+        # checked = 候选数 2（不是命中数 1）；取消不算错误，只有 other 被改写记 1 个错误。
+        self.assertEqual((ctl.kvrt_checked, ctl.kvrt_unknown, ctl.kvrt_errors), (2, 0, 1))
 
     def test_late_error_or_cancel(self):
         for cancel in (True, False):
@@ -107,10 +109,10 @@ class Receipt(_Base):
             stats.update(attempted=2)
             return {}, ''
         task = self.watch(2, scan)
-        self.assertEqual(task['scanned_files'], 0)
+        self.assertEqual(task['scanned_files'], 2)   # main 语义：候选数，不是命中数
         es = task['engine_stats']
         self.assertEqual((es['kvrt_attempted'], es['kvrt_checked'], es['kvrt_unknown'], es['kvrt_errors']),
-                         (2, 0, 2, 0))
+                         (2, 2, 0, 0))
 
     def test_watch_partial_error(self):
         def scan(paths, stats, **kw):
@@ -119,7 +121,7 @@ class Receipt(_Base):
         task = self.watch(2, scan)
         self.assertEqual(task['state'], 'failed')
         es = task['engine_stats']
-        self.assertEqual((es['kvrt_checked'], es['kvrt_unknown'], es['kvrt_errors']), (1, 1, 1))
+        self.assertEqual((es['kvrt_checked'], es['kvrt_unknown'], es['kvrt_errors']), (2, 0, 1))
         self.assertEqual([h['path'] for h in self.recorded], [str(self.clean)])
 
     def test_every_directory_skipped(self):

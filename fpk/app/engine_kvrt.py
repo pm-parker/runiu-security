@@ -396,6 +396,13 @@ def _custom_budget(workroot):
     return min(CUSTOM_BYTES, limit - env - fixed)
 
 
+CANCELLED = "KVRT 扫描已取消"   # 调用方用 stats["cancelled"] 判定，不做字符串比对（文案可改）
+
+
+class _DirBudgetError(ValueError):
+    """单目录参数超预算：调用方直接透出这条文案，不套「KVRT 扫描失败：」前缀。"""
+
+
 def _batches(paths, workroot, cancel_event):
     if os.environ.get('RUNIU_KVRT_DIR_PLAN') != '1':
         for i in range(0, len(paths), BATCH):
@@ -413,7 +420,7 @@ def _batches(paths, workroot, cancel_event):
     for directory, files in groups.items():
         cost = len(b'-custom') + len(os.fsencode(directory)) + 2 * 9
         if cost > budget:
-            raise ValueError('KVRT 单目录参数超过安全预算')
+            raise _DirBudgetError('KVRT 单目录参数超过安全预算')
         if count >= DIR_BATCH or used + cost > budget:
             yield batch
             batch, count, used = [], 0, 0
@@ -449,6 +456,8 @@ def scan_paths(paths, on_process=None, on_log=None, workroot=None, *, stats=None
     with _scan_lock:
         try:
             return _scan_locked(paths, stats, cancel_event, on_process, on_log, workroot, hits)
+        except _DirBudgetError as e:
+            return hits, str(e)
         except Exception as e:  # 后续批准备、解析失败不能抹掉先前批次的证据
             return hits, "KVRT 扫描失败：%s" % e
 
@@ -487,7 +496,8 @@ def _scan_locked(paths, stats, cancel_event, on_process, on_log, workroot, hits_
             for d in (target, rdir):
                 shutil.rmtree(d, ignore_errors=True)
     if cancel_event is not None and cancel_event.is_set():
-        return hits_all, err_all or "KVRT 扫描已取消"
+        stats["cancelled"] = True
+        return hits_all, err_all or CANCELLED
     return hits_all, err_all
 
 
@@ -514,7 +524,9 @@ def _run_kvrt(batch, target, rdir, on_process=None, on_log=None, *, stats=None, 
     ]
     _log("KVRT 候选 %d 个文件（%d 个目录），超时 %d 分钟" % (len(batch), len(dirs), timeout // 60), on_log)
     if cancel_event is not None and cancel_event.is_set():
-        return {}, "KVRT 扫描已取消"
+        if stats is not None:
+            stats["cancelled"] = True
+        return {}, CANCELLED
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, start_new_session=True)
@@ -537,7 +549,9 @@ def _run_kvrt(batch, target, rdir, on_process=None, on_log=None, *, stats=None, 
                     proc.communicate(timeout=10)
                 except (OSError, subprocess.TimeoutExpired):
                     pass
-                return parse_report(rdir), "KVRT 扫描已取消"
+                if stats is not None:
+                    stats["cancelled"] = True
+                return parse_report(rdir), CANCELLED
             try:
                 wait = timeout if cancel_event is None else min(1, deadline - time.monotonic())
                 out, _ = proc.communicate(timeout=wait)
@@ -563,7 +577,9 @@ def _run_kvrt(batch, target, rdir, on_process=None, on_log=None, *, stats=None, 
     hits = parse_report(rdir)
     # Control.cancel 可能在 communicate 返回前已 terminate，负退出码不是引擎失败。
     if cancel_event is not None and cancel_event.is_set() and rc < 0:
-        return hits, "KVRT 扫描已取消"
+        if stats is not None:
+            stats["cancelled"] = True
+        return hits, CANCELLED
     # 实机：KVRT 26.0.7.0 有检出也返回 0（不是 clamscan 的 1 约定）；非 0 才是引擎级错误
     if rc != 0:
         _log("KVRT 退出码 %d：%s" % (rc, out[-400:].decode("utf-8", "replace")), on_log)

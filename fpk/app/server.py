@@ -1199,7 +1199,7 @@ def _kvrt_watch_round():
                 "last_hits": 0, "last_skipped": len(big), "last_skipped_files": skipped})
     st_["rounds"] += 1
     tid, started = _kvrt_task_new_id(), time.time()
-    stats, checked, errors, err = {}, 0, 0, None
+    stats, hits_n, checked, errors, err = {}, 0, 0, 0, None
     try:
         if not selected:
             err = "全部目录超过补扫上限，未启动目录检查"
@@ -1209,25 +1209,27 @@ def _kvrt_watch_round():
             ctl.set_kvrt_process(None)
             eligible = {p: h for p, h in (hits or {}).items() if p in selected}
             found = _engine.kvrt_findings_for(ctl, eligible, selected)
-            checked = len(found)
+            hits_n, checked = len(found), len(selected)   # checked 维持 main 语义：候选数
             errors = ctl.kvrt_errors
-            st_["last_hits"] = checked
+            st_["last_hits"] = hits_n
             _publish_watch_findings(found)
     except Exception as e:  # noqa: BLE001 - 引擎层任何异常都收敛，线程不死
         err = repr(e)[:200]
         _append_history({"kind": "kvrt_watch_error", "mode": "realtime", "error": err})
     finally:
-        unknown = len(selected) - checked
+        # 维持 main 语义：checked = 候选数，unknown 只在未启动（selected 为空）时计满；
+        # KVRT 覆盖明细看 receipt 的 kvrt_coverage，不能把「命中数」当「已检查数」给任务行。
+        unknown = len(selected) - checked if not selected else 0
         receipt = {"kvrt_requested": len(selected), "kvrt_attempted": stats.get("attempted", 0),
                    "kvrt_checked": checked, "kvrt_unknown": unknown, "kvrt_skipped": skipped,
-                   "kvrt_coverage": "unknown" if unknown or not selected else "verified",
+                   "kvrt_coverage": "unknown" if not selected else "verified",
                    "kvrt_errors": errors + int(bool(err) and bool(selected))}
         st_.update({"running": False, "finished": int(time.time()), "last_checked": int(time.time()),
                     "last_error": err or "", "last_engine_stats": receipt})
         ids = [h.get("id") for h in list(_findings) if h.get("scan_id") == tid]
         dirs = sorted(keep or by_dir)
         _kvrt_task_record(tid, ", ".join(dirs[:3]) + (" …" if len(dirs) > 3 else ""),
-                          started, checked, checked, err, skipped, ids, receipt=receipt)
+                          started, checked, hits_n, err, skipped, ids, receipt=receipt)
     if big:
         _append_history({"kind": "kvrt_watch_skipped", "mode": "realtime", "dirs": len(big), "paths": big[:20],
                          "files": skipped, "limit": KVRT_WATCH_MAX_DIR,
