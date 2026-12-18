@@ -20,6 +20,7 @@ import detections as detmod
 import quarantine
 import fnos_api
 from tasks import TaskError, rfc3339
+from threadname import NamedThread
 
 V1 = "/api/v1"
 TZ = "Asia/Shanghai"            # 契约：显示用 NAS 的 IANA 时区；飞牛系统 TZ 固定 CST（UTC+8）
@@ -918,7 +919,7 @@ def _kvrt_start(srv, force=False):
     if k.available() and not force:
         return False
     target = k.deploy if (force or not k.available()) else k.update
-    threading.Thread(target=target, name="kvrt-deploy", daemon=True).start()
+    NamedThread(target=target, name="kvrt-deploy", daemon=True).start()
     return True
 
 
@@ -1190,7 +1191,7 @@ def install_definitions(srv, body):
                              finishedAt=rfc3339(time.time()), error=error)
                 return
             time.sleep(0.5)
-    threading.Thread(target=_poll, daemon=True, name="defs-install-poll").start()
+    NamedThread(target=_poll, daemon=True, name="defs-install-poll").start()
     return dict(job), 202
 
 

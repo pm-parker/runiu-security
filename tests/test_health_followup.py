@@ -83,7 +83,7 @@ class Health(unittest.TestCase):
         s.update_all.return_value = (True, None)
         for state, version, expected in [('skipped', None, 'failed'), ('updated', 'v3', 'completed')]:
             s.update_all_status.return_value = dict(finished=True, engines={'yara': dict(status=state, version=version)})
-            with patch.object(api, '_install_jobs', {}), patch.object(api.threading, 'Thread', side_effect=lambda target, **kw: Mock(start=target)):
+            with patch.object(api, '_install_jobs', {}), patch.object(api, 'NamedThread', side_effect=lambda target, **kw: Mock(start=target)):
                 job, _ = api.install_definitions(s, dict(version='requested'))
             self.assertEqual(job['state'], expected)
             if version:

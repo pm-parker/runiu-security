@@ -92,7 +92,7 @@ class InstallJobOutcomeTests(unittest.TestCase):
         s.update_all_status.return_value = {"running": False, "finished": True,
                                             "engines": {k: {"status": v, "message": "m-" + k} for k, v in statuses.items()}}
         s._append_history = Mock()
-        with patch.object(api_v1.threading, "Thread") as thr, patch.object(api_v1, "_install_jobs", {}):
+        with patch.object(api_v1, "NamedThread") as thr, patch.object(api_v1, "_install_jobs", {}):
             # 同步跑 poll 线程体（只跑一次就到终态，不会死循环）
             thr.side_effect = lambda target, **kw: Mock(start=target)
             job, code = api_v1.install_definitions(s, {"version": "latest"})

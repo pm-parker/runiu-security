@@ -262,7 +262,7 @@ class KasperskySettingsTest(unittest.TestCase):
         srv = self._srv()
         started = {}
         state = srv.settings()  # 与 save_settings 共享的 dict（_srv 里 side_effect 返回拷贝，这里拿原 dict）
-        real_thread = api_v1.threading.Thread
+        real_thread = api_v1.NamedThread
 
         def fake_thread(target=None, name=None, daemon=None):
             started["target"] = target
@@ -270,11 +270,11 @@ class KasperskySettingsTest(unittest.TestCase):
             t.start = lambda: None
             return t
 
-        api_v1.threading.Thread = fake_thread
+        api_v1.NamedThread = fake_thread
         try:
             out = api_v1.put_settings(srv, None, {"kaspersky": True})
         finally:
-            api_v1.threading.Thread = real_thread
+            api_v1.NamedThread = real_thread
         self.assertIs(out["kaspersky"], True)
         self.assertTrue(out["kasperskyDeployStarted"], "开启后必须触发自动加载流程")
         self.assertIs(started["target"], srv.engine_kvrt.deploy, "首次开启应走 deploy（拉取+部署）")
@@ -283,14 +283,14 @@ class KasperskySettingsTest(unittest.TestCase):
     def test_enable_when_already_deployed_does_not_download(self):
         srv = self._srv()
         srv.engine_kvrt.available.return_value = True
-        with patch.object(api_v1.threading, "Thread") as th:
+        with patch.object(api_v1, "NamedThread") as th:
             out = api_v1.put_settings(srv, None, {"kaspersky": True})
         self.assertFalse(out["kasperskyDeployStarted"])
         th.assert_not_called()
 
     def test_disable_does_not_touch_engine(self):
         srv = self._srv(kvrt_enabled=True)
-        with patch.object(api_v1.threading, "Thread") as th:
+        with patch.object(api_v1, "NamedThread") as th:
             out = api_v1.put_settings(srv, None, {"kaspersky": False})
         self.assertIs(out["kaspersky"], False)
         th.assert_not_called()
