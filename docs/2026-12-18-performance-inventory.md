@@ -196,6 +196,8 @@ S2（`touch_av`）做了 bench 否定：clamd 空闲 30 分钟才会被 `SelfChe
 
 以上全部进 **4.2.9**。
 
+**4.2.9 真机验收（fnos-testbox，12-18）**：server comm=`fnos-sec`，5 线程全部命名（`watch-drain`/`kvrt-watch`/`av-housekeeping`/`scheduler`），RSS 75MB；单 LISTEN、无 defunct；overview 30-40ms（修前 51-164ms）；全盘 3035 文件 137s，av 3035 / yara 3035 / kvrt 3029，0 错误。
+
 **未做（按需）**：S3 clamd 冷启动 `av_retry`（已被 #61 的 av_pending 覆盖）、S4 YARA 容错、S5 inotify `IN_MOVE_SELF` 补 watch、P1 枚举生成器化、P6 KVRT 解包缓存、P7 HTTP/1.1 keep-alive、P9 前端 timeout/sameItems。
 
 ## 六、真机验收发现（需用户动作）
