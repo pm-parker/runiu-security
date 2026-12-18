@@ -22,8 +22,12 @@ import clamd
 import engine_yara
 import engine_kvrt
 import allowlist
+import quarantine
 from threadname import NamedThread
 import verdict as V
+
+# 全盘遍历不进入的目录（快照/回收站/临时区）；隔离区目录名单独从 quarantine 取，保持单一来源
+_SKIP_DIRNAMES = {"#recycle", ".snapshot", "@tmp", ".runiu-quarantine"} | set(quarantine.QUARANTINE_DIRNAMES)
 
 try:
     import ctypes
@@ -511,7 +515,7 @@ class Engine:
             for dirpath, dirnames, filenames in os.walk(root, followlinks=follow):
                 ctl.check()
                 # 不进入特殊目录：@appcenter/@docker 等系统目录、快照、回收站、隔离区（防隔离文件被重复扫出）
-                dirnames[:] = [d for d in dirnames if not d.startswith("@") and d not in ("#recycle", ".snapshot", "@tmp", "儒牛安全中心-隔离区", ".runiu-quarantine")]
+                dirnames[:] = [d for d in dirnames if not d.startswith("@") and d not in _SKIP_DIRNAMES]
                 # 同步目录树过滤规则（防止 os.walk 在 check 之前下钻太深）
                 if opts.get("max_depth") is not None:
                     depth = dirpath[len(root):].count(os.sep)
@@ -532,6 +536,11 @@ class Engine:
                         ctl.skipped += 1
                         continue
                     if not stat.S_ISREG(st.st_mode):
+                        continue
+                    if fn.endswith(quarantine.SUFFIX):
+                        # 隔离文件（.runiu）：目录名过滤是第一道，这里是第二道——旧名隔离区 / 用户手动挪过的 .runiu 都不能被当成新检出
+                        # （真机 4.2.9 全盘：12 条 finding 全是隔离区里的 EICAR 残留被 KVRT 二次检出）
+                        ctl.skipped += 1
                         continue
                     if stat.S_ISLNK(st.st_mode) and not follow:
                         continue
