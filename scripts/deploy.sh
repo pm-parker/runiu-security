@@ -99,7 +99,7 @@ build() {
 case "${1:-}" in
   --release)
     # 上架级打包 = build（默认已签名）+ release 级 UI 门禁。保留此入口兼容既有调用
-    RELEASE=1 build; exit 0 ;;
+    RELEASE=release build; exit 0 ;;
   --build) build; exit 0 ;;
   --nosign) NOSIGN=1 build; exit 0 ;;
   --mime)
