@@ -25,7 +25,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const GROUPS = [['home', '总览', 'home'], ['av', '防病毒', 'scan'], ['mg', '设置', 'settings']]
 const ROUTES = {
   home: ['总览', 'home'], scan: ['扫描中心', 'av'], plans: ['定时计划', 'av'], monitor: ['目录防护', 'av'],
-  threats: ['威胁记录', 'av'], vault: ['隔离区', 'av'], settings: ['引擎设置', 'mg'], updates: ['病毒库', 'mg'], about: ['关于', 'mg'],
+  threats: ['威胁记录', 'av'], vault: ['隔离区', 'av'], settings: ['引擎设置', 'mg'], updates: ['更新', 'mg'], about: ['关于', 'mg'],
 }
 const PAGES = { home: PageHome, scan: PageScan, plans: PagePlans, monitor: PageMonitor, threats: PageThreats, vault: PageVault, settings: PageSettings, updates: PageUpdates, about: PageAbout }
 const group = computed(() => (ROUTES[view.value] || ROUTES.home)[1])

@@ -1067,15 +1067,29 @@ _install_seq = [0]
 
 
 def definitions(srv):
-    """契约 Definitions：单对象。currentVersion 取 ClamAV daily 版本（主库），installedAt 取最近一次成功更新时间。"""
+    """契约 Definitions：单对象。currentVersion 取 ClamAV daily 版本（主库），installedAt 取最近一次成功更新时间。
+    engines：各引擎当前版本 + 是否启用（不发上游，轮询友好）；updateAvailable 由 /definitions/check 填。"""
     av = srv.clamd.db_version() or {}
     ya = srv.engine_yara.db_version() or {}
     daily = str(av.get("daily") or "")
     cur = daily or str(ya.get("version") or "")
+    s = srv.settings() or {}
+    kvrt_on = bool(s.get("engine_kvrt")) and bool(srv.engine_kvrt.available())
+    try:
+        kv_cur = str(srv.engine_kvrt.version() or "") if kvrt_on else ""
+    except Exception:  # noqa: BLE001 - 版本读不到不拖垮页面
+        kv_cur = ""
+    engines = {
+        # 「引擎」块：扫描程序本体版本
+        "clamav": {"current": str(av.get("clamav") or av.get("engine") or "") or "—", "enabled": bool(s.get("engine_av", True))},
+        "yara": {"current": str(ya.get("version") or ya.get("yr") or "") or "—", "enabled": bool(s.get("engine_yara", True))},
+        # 「病毒库」块：Kaspersky 的库就是它本体（KVRT 每次更新 = 换包），归到病毒库块
+        "kaspersky": {"current": kv_cur or ("—" if kvrt_on else ""), "enabled": kvrt_on},
+    }
     hist = srv._history(limit=200)
     installed_at = None
     for h in reversed(hist):
-        if h.get("kind") in ("av_update", "yara_update") and h.get("changed", 1) and not h.get("error"):
+        if h.get("kind") in ("av_update", "yara_update", "kvrt_update") and h.get("changed", 1) and not h.get("error"):
             installed_at = h.get("ts")
             break
     if not installed_at and av.get("updated"):
@@ -1088,6 +1102,8 @@ def definitions(srv):
         "installedAt": rfc3339(installed_at),
         "lastCheckedAt": rfc3339(_defs_last_check.get("ts")) if _defs_last_check.get("ts") else None,
         "activeInstallJobId": job_id or (None if not running.get("running") else (running.get("job_id") or None)),
+        "engines": engines,
+        "dbVersion": {"daily": daily, "main": str(av.get("main") or "")},
     }
 
 
