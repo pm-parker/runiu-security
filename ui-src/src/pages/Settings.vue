@@ -47,7 +47,7 @@ async function doSave(confirmDisableAll) {
     if (!r.ok) { toast(r.error.message, 'danger'); return false }  // U2：确认框内失败留框
     accept(r.data, before)
     const notes = []
-    if (draft.enhanced && !before.enhanced) notes.push('新增签名库将在下次病毒库更新时下载')
+    if (draft.enhanced && !before.enhanced) notes.push('新增签名库将在下次「检查并更新」时下载')
     // 后端自动关掉了其他引擎（卡巴斯基从关变开）：明说，别让用户以为是自己误操作
     const autoOff = r.data?.enginesAutoDisabled
     if (autoOff?.length) notes.push(`已自动关闭 ${autoOff.join(' / ')}（Kaspersky开启时默认不使用其他引擎；如需双引擎可手动再开）`)
@@ -141,7 +141,7 @@ function save() {
 
       <section v-if="draft.clamav" class="panel adm-panel">
         <div class="panel-head">
-          <div><h2>增强防护</h2><p>在 ClamAV 官方病毒库之外，叠加第三方签名库：恶意脚本、钓鱼链接、恶意宏等。更新随病毒库一起进行；命中记为「可疑」，不单独定恶意。{{ sigInstalled ? `已安装 ${sigInstalled.toLocaleString('zh-CN')} 条签名。` : '开启后将在下次病毒库更新时下载。' }}</p></div>
+          <div><h2>增强防护</h2><p>在 ClamAV 官方病毒库之外，叠加第三方签名库：恶意脚本、钓鱼链接、恶意宏等。更新随「检查并更新」一起进行；命中记为「可疑」，不单独定恶意。{{ sigInstalled ? `已安装 ${sigInstalled.toLocaleString('zh-CN')} 条签名。` : '开启后将在下次「检查并更新」时下载。' }}</p></div>
         </div>
         <label class="adm-line adm-line-last"><span><strong>增强防护</strong><small>使用推荐的签名库组合，覆盖恶意脚本、钓鱼链接、恶意宏等 ClamAV 官方库未收录的威胁；关闭后不再加载。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.enhanced" :disabled="loading || saving"></label>
         <label class="adm-line adm-line-last"><span><strong>检测潜在有害程序（PUA）</strong><small>打包器/远程工具等「不是病毒但常被滥用」的程序记为「可疑」；已排除安装包、Java 等误报多的类别。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.detectPUA" :disabled="loading || saving || !draft.clamav"></label>

@@ -154,7 +154,7 @@ class EnglishLabels(unittest.TestCase):
 
     def test_no_chinese_kaspersky_in_frontend(self):
         bad = []
-        for p in glob.glob(os.path.join(ROOT, "ui-src", "src", "**", "*.vue"), recursive=True) + [os.path.join(ROOT, "ui-src", "src", "core.js")]:
+        for p in glob.glob(os.path.join(ROOT, "ui-src", "src", "**", "*.vue"), recursive=True) + glob.glob(os.path.join(ROOT, "ui-src", "src", "**", "*.js"), recursive=True):
             with open(p, encoding="utf-8") as f:
                 for i, line in enumerate(f, 1):
                     if "卡巴斯基" in line and not line.lstrip().startswith(("//", "*", "/*", "<!--")):
