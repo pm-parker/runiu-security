@@ -176,21 +176,27 @@
 | #53 | S3-僵尸/日志 | `_stop_watcher` SIGKILL 后真 wait；`_send`/`handle` catch 断连 | ✅ 无 defunct，新日志无 BrokenPipe 栈 |
 | #55 | — | Server 头/启动日志用真实版本 | ✅ `Server: fnos-sec/4.2.8` |
 
-S2（`touch_av`）做了 bench 否定：clamd 空闲 30 分钟才会被 `SelfChecker` 停，2s drain 不会触发，不改。S3（clamd 冷启动漏检）和 S4（YARA 容错）进第二批。
+S2（`touch_av`）做了 bench 否定：clamd 空闲 30 分钟才会被 `SelfChecker` 停，2s drain 不会触发，不改。
 
-**第二批（漏检）— 待开始**
-5. S3 clamd 冷启动窗口 `av_retry` 补扫队列。
-6. S4 YARA 容错（一个坏文件不废整批 512）。
-7. S5 inotify：去 `IN_MODIFY` + 批量 fsync + overflow 补扫 + `IN_MOVE_SELF` 补 watch。
+**第二批（性能）— ✅ 已完成，PR #57–#64**
 
-**第三批（性能，按需）**
-7. P1 枚举生成器化。
-8. P2 digest 缓存 + version_key 去 ctime。
-9. P4 detections 节流写。
-10. P5 clamd ping/stat 合并。
-11. P6 KVRT 解包缓存。
-12. P7 HTTP/1.1 keep-alive。
-13. P9 前端 1–3（timeout / sameItems / hidden 守卫）。
+| PR | 条目 | 要点 | 基准 |
+|---|---|---|---|
+| #57 | P4 | detections 落盘节流 1s（`_last_save=None` 表示首写立即落盘，不能假定 monotonic()>interval） | 100 条检出 100 次 fsync → 1 次 |
+| #58 | P2 | `verified_digest` 按 `version_key(st)` 缓存到 `Control._digests`；黑名单哈希加 `HASH_MAX_SIZE=64MB` 上限 | 双引擎命中文件哈希 4 次 → 1 次 |
+| #59 | P3-2 | `_load_json_cached`（ino+mtime_ns+size 指纹，`_save_json` 主动失效）+ `perf.mtime_cached`（clamd.db_version / engine_yara.db_version 按依赖文件指纹） | 首页 10s 轮询不再读盘 |
+| #60 | P3-1 | `threadname.NamedThread` + `prctl(PR_SET_NAME)`；`Server.process_request_thread` 命名 `http-req`；源码级约束禁止裸 `threading.Thread(` | `/proc/<pid>/task/*/comm` 可见每个线程名 |
+| #62 | P5 | YARA BATCH 512→2048 + `launch_batch`/`collect_batch` 单 worker 流水线（`collect_batch` 不能用 `communicate()`，stdin 已关） | 3000 文件 yr 阶段 2.12s → 0.58s（-73%） |
+| #63 | P6 | freshclam 改 reader 线程 + `p.wait(timeout)`，对「不输出」也生效 | 网络挂起不再卡 40 分钟 |
+| #64 | P7 | inotify `IN_Q_OVERFLOW` 写队列事件 → `_overflow_rescan` 近 15 分钟 mtime 增量补扫（上限 2 万，防自激跳隔离区/@目录） | 丢的事件可找回 |
+
+**#46 真机验收暴露的 3 个落地监控 bug（PR #61）**：`.txt` 被 `_interesting` 当噪声排除（EICAR/勒索信都是 .txt，漏报）；clamd 冷启动窗口期落地文件只留「请补查」永不重扫（现进 `av_pending`，AV 就绪后 `_av_rescan_drain`）；force 拉起成功后 `faulted` 未清。dotfile `.bashrc` 之前 `rfind('.')==0` 被当扩展名跳过，一并修。
+
+**卡巴斯基落地监控（PR #65）**：`_kvrt_watch_enqueue` 按父目录分组，`kvrt-watch` 线程异步补扫（每次启动 ~15s 固定开销，不能同步跑）。同时修了 4.2.0~4.2.4 全盘扫描多目录时 `-custom` 分号拼接导致 KVRT 静默 `ProcessedObjects=0`。
+
+以上全部进 **4.2.9**。
+
+**未做（按需）**：S3 clamd 冷启动 `av_retry`（已被 #61 的 av_pending 覆盖）、S4 YARA 容错、S5 inotify `IN_MOVE_SELF` 补 watch、P1 枚举生成器化、P6 KVRT 解包缓存、P7 HTTP/1.1 keep-alive、P9 前端 timeout/sameItems。
 
 ## 六、真机验收发现（需用户动作）
 
