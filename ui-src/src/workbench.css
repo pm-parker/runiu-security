@@ -92,7 +92,6 @@ html:not(.embedded) .wb-page.is-fixscroll > :is(.ops-panel, .adm-panel):last-chi
 .auth-copy { flex: 1; min-width: 0 }
 .auth-copy strong { font-weight: 600 }
 .auth-copy p { margin: 2px 0 0; color: inherit; opacity: .9 }
-.auth-guide { font-family: var(--mono, ui-monospace, monospace); font-size: 12px; user-select: all }
 .auth-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end }
 .auth-actions .btn { white-space: nowrap }
 @media (max-width: 760px) { .auth-banner { flex-wrap: wrap } .auth-actions { width: 100%; justify-content: flex-start } }

@@ -36,7 +36,8 @@ class H(http.server.SimpleHTTPRequestHandler):
                 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 s.settimeout(8)
                 s.connect(sock)
-                s.sendall(("GET /api/v1/%s HTTP/1.0\r\nHost: x\r\n\r\n" % self.path.split("/api/")[1]).encode())
+                fwd = self.path[len("/app"):] if self.path.startswith("/app") else self.path  # 剥网关前缀，/api/v1/... 原样转发（不能拼 /api/v1/ + v1/... 双前缀，真踩过）
+                s.sendall(("GET %s HTTP/1.0\r\nHost: x\r\n\r\n" % fwd).encode())
                 buf = b""
                 while True:
                     c = s.recv(65536)
@@ -71,8 +72,15 @@ with sync_playwright() as p:
         pg.on("pageerror", lambda e: errs.append(str(e)))
         pg.goto(base, wait_until="networkidle")
         pg.wait_for_selector(".status-glass", timeout=10000)
+        # 等概述轮询把 authorization 带回（横幅依赖它）；有横幅或已授权都算到位，超时按现状截
+        try:
+            pg.wait_for_function("document.querySelector('#auth-banner') || document.querySelector('.status-glass')?.textContent.includes('防护正常')", timeout=5000)
+        except Exception:  # noqa: BLE001
+            pass
+        pg.wait_for_timeout(400)
         pg.screenshot(path="%s/overview-%s.png" % (out, name), full_page=True)
-        print(name, "ok" if not errs else "JS ERRORS: %s" % errs[:2])
+        banner = pg.evaluate("(() => { const b = document.querySelector('#auth-banner'); return b ? { cls: b.className, text: b.textContent.replace(/\\s+/g, ' ').trim().slice(0, 80), btns: b.querySelectorAll('button').length } : null })()")
+        print(name, "banner:", banner, "ok" if not errs else "JS ERRORS: %s" % errs[:2])
         pg.close()
     b.close()
 srv.shutdown()
