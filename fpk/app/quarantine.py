@@ -131,18 +131,34 @@ def writable(root):
         return False
 
 
+def _selfheal_dir(path):
+    """trimacl 自愈：飞牛重授权会把目录属主权限位清零（真机 4.2.10 实测隔离区根 d------r-x，
+    app 自己建的目录自己写不进，隔离全部失败且此前无任何告警）。目录属主是当前 euid 时 chmod u+rwx 一次。
+    失败不抛：自愈是 best-effort，退回原来的不可写路径，由 pick_root 抛明确的 not_authorized。"""
+    try:
+        st = os.stat(path)
+        if st.st_uid != os.geteuid():
+            return False   # 不是自己的目录：不能动权限
+        os.chmod(path, 0o700 | (st.st_mode & 0o077))
+        return True
+    except OSError as e:
+        if os.path.exists(path):
+            print("quarantine: 自愈 %s 失败: %s" % (path, e), file=sys.stderr)
+        return False
+
+
 def pick_root(orig_path, roots):
-    """优先与威胁文件同一授权目录（同盘 move = rename，不跨盘拷贝大文件）。"""
+    """优先与威胁文件同一授权目录（同盘 move = rename，不跨盘拷贝大文件）。
+    probe 失败且目录属主是自己 → 先自愈一次再试（trimacl 清属主位，修复后不用等用户手 chmod）。"""
     real = os.path.realpath(orig_path)
     for r in roots:
         if _is_within(real, r):
             return r
     for r in roots:
-        try:
-            if writable(r):
-                return r
-        except OSError:
-            continue
+        if writable(r):
+            return r
+        if _selfheal_dir(r) and writable(r):
+            return r
     raise QuarantineError("not_authorized", "威胁文件不在飞牛授权目录内，且没有可写的授权目录可用作隔离区")
 
 
@@ -243,6 +259,9 @@ def quarantine(data_dir, orig_path, roots, finding=None, expect=None):
     qbase = _qdir(root)
     if os.path.realpath(qbase) != os.path.join(os.path.realpath(root), QUARANTINE_DIRNAME):
         raise QuarantineError("not_authorized", "隔离目录不能是链接")
+    # 已存在的隔离区根目录属主位被 trimacl 清零 → 先自愈（新建的 makedirs 0o700 没这个问题）
+    if os.path.isdir(qbase) and not writable(qbase):
+        _selfheal_dir(qbase)
     try:
         os.makedirs(qbase, exist_ok=True)
         qdir = os.path.join(qbase, uuid.uuid4().hex)
