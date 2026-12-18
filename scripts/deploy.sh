@@ -14,51 +14,21 @@ NAME=runiu-security
 VER="$(grep -oP '^version\s*=\s*"?\K[0-9.]+' "$FPK/manifest" || true)"
 [ -n "$VER" ] || { echo "无法从 fpk/manifest 解析版本号" >&2; exit 1; }
 OUT="$FPK/$NAME-$VER.fpk"
+# 开发者证书（fnpack build 不带 --key/--cert 时会静默出无签名包："Defaults to the imported certificate" 实际不生效）
+# 4.1.10~4.1.13、4.2.6~4.2.9 两次复发都是这个原因，这里显式传路径 + 打包后机器自检 META-INF
+CERT_DIR="${FNPACK_CERT_DIR:-$HOME/.config/fnpack/certificates}"
+CERT_KEY="$CERT_DIR/developer.key"
+CERT_CRT="$CERT_DIR/developer.crt"
 
-build() {
-  cd "$FPK"
-  bash -n cmd/main cmd/*_init cmd/*_callback
-  python3 -m py_compile app/server.py app/engine.py app/engine_yara.py app/clamd.py app/watcher.py app/scheduler.py app/fnos_api.py app/guard.py
-  # UI 是 Vue 构建产物：源码在 ui-src/，先构建再检查产物存在
-  if [ -d "$ROOT/ui-src/src" ]; then
-    (cd "$ROOT/ui-src" && npm run build >/dev/null 2>&1) || { echo "ui-src build FAILED" >&2; exit 1; }
-  fi
-  [ -f app/ui/index.html ] && [ -d app/ui/assets ] || { echo "app/ui 缺 Vue 构建产物（先 cd ui-src && npm run build）" >&2; exit 1; }
-  # 版本号随包：server /api/health 读 app/VERSION（飞牛不把 manifest 装进应用目录）
-  printf '%s\n' "$VER" > app/VERSION
-  # 用 scripts/pack-fpk.py：fnpack build --directory . 不写 checksum；pack-fpk.py 按验证过的
-  # 结构（app.tgz + manifest + cmd/config + ICON，checksum=app.tgz md5）打包到 dist/
-  python3 "$ROOT/scripts/pack-fpk.py" "$VER"
-  local built
-  built="$ROOT/dist/$NAME-$VER.fpk"
-  [ -f "$built" ] || { echo "pack-fpk 没有产出 $built" >&2; exit 1; }
-  python3 "$ROOT/scripts/check_package_ui.py" --mode smoke "$built"
-  rm -f "$OUT"; cp -f "$built" "$OUT"
-  ls -la "$OUT"
+require_cert() {
+  [ -r "$CERT_KEY" ] && [ -r "$CERT_CRT" ] || {
+    echo "开发者证书缺失：$CERT_KEY / $CERT_CRT（fnpack cert status 查看；上架级包必须签名）" >&2
+    echo "调试可用：scripts/deploy.sh --nosign" >&2; exit 1; }
 }
 
-case "${1:-}" in
-  --release)
-    # 上架级打包：清理运行态垃圾 → fnpack build（开发者证书签名）→ 结构与签名自检
-    # 与 --build 的区别：--build 走 pack-fpk.py 出无签名调试包；上架必须用 fnpack 签名包
-    # （开发者中心不接受 --nosign 包，缺少 META-INF/signature.json 直接解析失败）。
-    cd "$FPK"
-    bash -n cmd/main cmd/*_init cmd/*_callback
-    python3 -m py_compile app/server.py app/engine.py app/engine_yara.py app/clamd.py app/watcher.py app/scheduler.py app/fnos_api.py app/guard.py
-    if [ -d "$ROOT/ui-src/src" ]; then
-      (cd "$ROOT/ui-src" && npm run build >/dev/null 2>&1) || { echo "ui-src build FAILED" >&2; exit 1; }
-    fi
-    printf '%s\n' "$VER" > app/VERSION
-    # 运行态垃圾绝不能进包：本地沙箱跑出来的库副本/历史/日志/缓存会让包体积翻倍且泄状态
-    rm -rf app/var app/appdata app/__pycache__ "$FPK"/*.fpk
-    mkdir -p wizard
-    [ -f wizard/README ] || printf '# 本应用无安装向导（无需用户填写端口/路径）\n# fnpack 打包检查要求 wizard/ 目录存在，保留本文件占位。\n' > wizard/README
-    chmod +x cmd/*
-    fnpack cert status | head -3
-    fnpack build
-    mkdir -p "$ROOT/dist"
-    python3 "$ROOT/scripts/check_package_ui.py" --mode release runiu-security.fpk
-    python3 - runiu-security.fpk <<'PY'
+# 打包后自检（--release 与 --build 共用）：结构完整 + 签名 META-INF + app.tgz sha256 与 checksums 一致 + 无运行态垃圾
+verify_signature() {
+  python3 - "$1" <<'PY'
 import hashlib, io, json, sys, tarfile
 p = sys.argv[1]
 ok = True
@@ -69,6 +39,8 @@ with tarfile.open(p) as t:
                  "META-INF/checksums.json", "META-INF/developer.crt"):
         if need not in names:
             print("缺文件:", need); ok = False
+    if not ok:
+        print("RELEASE PACKAGE: FAIL"); sys.exit(1)
     sig = json.loads(t.extractfile("META-INF/signature.json").read())
     sums = json.loads(t.extractfile("META-INF/checksums.json").read())
     app = t.extractfile("app.tgz").read()
@@ -88,10 +60,48 @@ with tarfile.open(p) as t:
 print("RELEASE PACKAGE:", "PASS" if ok else "FAIL")
 sys.exit(0 if ok else 1)
 PY
-    mv -f runiu-security.fpk "$ROOT/dist/$NAME-$VER.fpk"
-    ls -la "$ROOT/dist/$NAME-$VER.fpk"
-    exit 0 ;;
+}
+
+build() {
+  cd "$FPK"
+  bash -n cmd/main cmd/*_init cmd/*_callback
+  python3 -m py_compile app/server.py app/engine.py app/engine_yara.py app/clamd.py app/watcher.py app/scheduler.py app/fnos_api.py app/guard.py
+  # UI 是 Vue 构建产物：源码在 ui-src/，先构建再检查产物存在
+  if [ -d "$ROOT/ui-src/src" ]; then
+    (cd "$ROOT/ui-src" && npm run build >/dev/null 2>&1) || { echo "ui-src build FAILED" >&2; exit 1; }
+  fi
+  [ -f app/ui/index.html ] && [ -d app/ui/assets ] || { echo "app/ui 缺 Vue 构建产物（先 cd ui-src && npm run build）" >&2; exit 1; }
+  # 版本号随包：server /api/health 读 app/VERSION（飞牛不把 manifest 装进应用目录）
+  printf '%s\n' "$VER" > app/VERSION
+  # 运行态垃圾绝不能进包：本地沙箱跑出来的库副本/历史/日志/缓存会让包体积翻倍且泄状态
+  rm -rf app/var app/appdata app/__pycache__ "$FPK"/*.fpk
+  mkdir -p wizard
+  [ -f wizard/README ] || printf '# 本应用无安装向导（无需用户填写端口/路径）\n# fnpack 打包检查要求 wizard/ 目录存在，保留本文件占位。\n' > wizard/README
+  chmod +x cmd/*
+  # 默认签名（4.2.6~4.2.9 因走 pack-fpk.py 无签名路径部署为 unsigned，用户 m07804 ② 要求修）；
+  # --nosign 只给本地调试。fnpack 不传 --key/--cert 会静默跳过签名，必须显式传。
+  if [ "${NOSIGN:-0}" = 1 ]; then
+    fnpack build --nosign
+  else
+    require_cert
+    fnpack build --key "$CERT_KEY" --cert "$CERT_CRT"
+  fi
+  mkdir -p "$ROOT/dist"
+  python3 "$ROOT/scripts/check_package_ui.py" --mode "${RELEASE:-smoke}" runiu-security.fpk
+  if [ "${NOSIGN:-0}" != 1 ]; then
+    verify_signature runiu-security.fpk
+  fi
+  rm -f "$OUT"; mv -f runiu-security.fpk "$OUT"
+  cp -f "$OUT" "$ROOT/dist/$NAME-$VER.fpk"
+  ls -la "$OUT"
+}
+
+case "${1:-}" in
+  --release)
+    # 上架级打包 = build（默认已签名）+ release 级 UI 门禁。保留此入口兼容既有调用
+    RELEASE=1 build; exit 0 ;;
   --build) build; exit 0 ;;
+  --nosign) NOSIGN=1 build; exit 0 ;;
   --mime)
     # 实机静态资源 MIME 自检：CSS/JS 回 octet-stream 浏览器会丢弃（3.5.1 页面错乱根因）
     css="$(fnos-ssh "curl -s --noproxy '*' --unix-socket /vol1/@appcenter/$NAME/app.sock http://x/app/$NAME/" | grep -o 'assets/[^"]*\.css' | head -1)"
