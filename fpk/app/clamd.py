@@ -243,6 +243,37 @@ def _db_deps():
     return [lambda: dir_fingerprint(DB_DIR), thirdparty_selected]
 
 
+def _engine_deps():
+    # clamd 二进制被替换（应用升级）才变。运行时优先问 clamd VERSION（零开销），不在这里缓存。
+    return [lambda: dir_fingerprint(CAV_DIR)]
+
+
+def engine_version(timeout=1.0):
+    """ClamAV 引擎版本（如 '1.4.2'）。优先 clamd VERSION 命令（已运行时零开销，不走缓存），
+    否则 `clamd --version` 一次 fork（按二进制指纹缓存）。拿不到返回 ""。"""
+    try:
+        out = _cmd(b"zVERSION\0", timeout)
+        # 形如 "ClamAV 1.4.2/28215/Thu Dec 18 08:00:00 2025"
+        for tok in out.split():
+            if tok and tok[0].isdigit() and "." in tok:
+                return tok.split("/")[0]
+    except OSError:
+        pass
+    return _engine_version_from_bin()
+
+
+@mtime_cached(_engine_deps)
+def _engine_version_from_bin():
+    try:
+        r = subprocess.run([os.path.join(CAV_DIR, "clamd"), "--version"], capture_output=True, text=True, timeout=10)
+        for tok in (r.stdout or "").split():
+            if tok and tok[0].isdigit() and "." in tok:
+                return tok.split("/")[0]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return ""
+
+
 @mtime_cached(_db_deps)
 def db_version():
     """从 CVD 文件头解析版本（ClamAV-VDB: date: version: sigs: ...），避免依赖 freshclam.dat 格式。

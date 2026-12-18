@@ -641,6 +641,8 @@ class Engine:
                 ctl.kvrt_errors += 1
                 continue
             hit = self._finding(p, st, digest, "kvrt", "卡巴斯基检出：" + h["name"], h.get("sev") or "high")
+            if getattr(ctl, "scan_id", None):
+                hit["scan_id"] = ctl.scan_id   # 威胁页按 scanId 过滤（落地补扫任务同理）
             tev, allow = self._trust_of(p, digest, st)
             self._adjudicate_finding(hit, [V.ev_kvrt(h["name"], h.get("detail", ""))] + ([tev] if tev else []), allow)
             ctl.findings.append(hit)

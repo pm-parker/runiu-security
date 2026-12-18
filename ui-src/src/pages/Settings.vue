@@ -51,40 +51,28 @@ async function doSave(confirmDisableAll) {
     // 后端自动关掉了其他引擎（卡巴斯基从关变开）：明说，别让用户以为是自己误操作
     const autoOff = r.data?.enginesAutoDisabled
     if (autoOff?.length) notes.push(`已自动关闭 ${autoOff.join(' / ')}（Kaspersky开启时默认不使用其他引擎；如需双引擎可手动再开）`)
-    if (r.data?.kasperskyDeployStarted) { notes.push('Kaspersky开始后台部署'); kvPoll(true) }
+    if (r.data?.kasperskyDeployStarted) { notes.push('Kaspersky 后台部署中，完成后再通知'); kvTrack() }
     toast(notes.length ? '设置已保存。' + notes.join('；') : '设置已保存')
   } finally { saving.value = false }
 }
 
-/* 卡巴斯基引擎状态面板：部署中每 2s 轮询，空闲/完成后停 */
-const kv = ref({ phase: 'idle', running: false, available: false, received: 0, total: 0, log: [], error: '' })
+/* Kaspersky 首次开启后的后台部署：设置页不再放卡片（m08788），完成/失败各 toast 一次。
+   进度与重试入口在「更新」页引擎块；用户离开设置页就停跟踪。 */
 let kvTimer = null
-const kvPct = computed(() => kv.value.total ? Math.min(100, Math.floor(kv.value.received * 100 / kv.value.total)) : 0)
-const kvLabel = computed(() => {
-  const s = kv.value
-  if (!draft.kaspersky && !saved.value.kaspersky) return '未开启'
-  if (s.running) return s.phase === 'download' ? `正在部署 ${kvPct.value}%` : ({ check: '检查远端…', verify: '校验…', install: '安装…' }[s.phase] || '部署中…')
-  if (s.available) return s.age_days != null && s.age_days >= 7 ? '有可用更新' : '已就绪'
-  if (s.phase === 'failed') return '部署失败'
-  return '待部署'
-})
-async function kvPoll(start = false) {
-  if (start && !saved.value.kaspersky) return
-  if (!saved.value.kaspersky) { if (kvTimer) clearInterval(kvTimer); kvTimer = null; return }
-  const r = await get('/engines/kaspersky')
-  if (r.ok) kv.value = r.data
-  if (r.ok && r.data?.running) {
-    if (!kvTimer) kvTimer = setInterval(() => kvPoll(), 2000)
-  } else if (kvTimer) { clearInterval(kvTimer); kvTimer = null }
+async function kvTrack() {
+  if (kvTimer) return
+  const tick = async () => {
+    const r = await get('/engines/kaspersky')
+    if (!r.ok) return
+    if (r.data?.running) return
+    clearInterval(kvTimer); kvTimer = null
+    if (r.data?.available) toast('Kaspersky Anti-Virus 部署完成，已可使用')
+    else if (r.data?.phase === 'failed') toast(`Kaspersky 部署失败：${r.data.error || '未知错误'}。可到「更新」页重试`, 'danger')
+  }
+  kvTimer = setInterval(tick, 3000)
+  tick()
 }
-async function kvRetry() {
-  const r = await post('/engines/kaspersky/deploy', { force: true })
-  if (!r.ok) return toast(r.error.message, 'danger')
-  toast(r.data?.started ? '已重新开始部署' : '部署已在进行中')
-  kvPoll(true)
-}
-const fmtMB = (b) => (b ? (b / 1048576).toFixed(1) + ' MB' : '—')
-onMounted(() => { load().then(() => { if (saved.value.kaspersky) kvPoll(true) }) })
+onMounted(load)
 onUnmounted(() => { if (kvTimer) clearInterval(kvTimer) })
 function save() {
   if (saving.value || loading.value) return
@@ -127,16 +115,6 @@ function save() {
       <section class="panel adm-panel">
         <div class="panel-head"><div><h2>启发式规则</h2><p>针对 NAS 场景的轻量规则，不依赖病毒库。</p></div></div>
         <label class="adm-line adm-line-last"><span><strong>启用启发式规则</strong><small>对「共享目录里出现 Windows 可执行文件」「勒索说明文档」「双扩展名伪装」等情况提醒。关闭后威胁记录不再出现「内置规则」命中。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.heuristic" :disabled="loading || saving"></label>
-      </section>
-
-      <section v-if="saved.kaspersky" class="panel adm-panel" id="adm-kaspersky" aria-live="polite">
-        <div class="panel-head"><div><h2>Kaspersky</h2><p>状态：{{ kvLabel }}<template v-if="kv.available"> · {{ fmtMB(kv.size) }}</template><template v-else-if="kv.running && kv.total"> · {{ fmtMB(kv.received) }} / {{ fmtMB(kv.total) }}</template></p></div>
-          <button v-if="kv.phase === 'failed'" type="button" class="btn quiet" :disabled="kv.running" @click="kvRetry">重试</button>
-          <button v-else-if="kv.available && !kv.running" type="button" class="btn quiet" @click="kvRetry">检查更新</button>
-        </div>
-        <div v-if="kv.running" class="adm-progress" role="progressbar" :aria-valuenow="kvPct" aria-valuemin="0" aria-valuemax="100"><div class="adm-progress-bar" :style="{ width: kvPct + '%' }"></div></div>
-        <div v-if="kv.error" class="ops-note adm-warn"><Ic k="alert" :n="16" /><span>{{ kv.error }}</span></div>
-        <p v-if="kv.log?.length" class="adm-kv-log">{{ kv.log.slice(-3).join('\n') }}</p>
       </section>
 
       <section v-if="draft.clamav" class="panel adm-panel">

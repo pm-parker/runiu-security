@@ -200,6 +200,20 @@ S2（`touch_av`）做了 bench 否定：clamd 空闲 30 分钟才会被 `SelfChe
 
 **未做（按需）**：S3 clamd 冷启动 `av_retry`（已被 #61 的 av_pending 覆盖）、S4 YARA 容错、S5 inotify `IN_MOVE_SELF` 补 watch、P1 枚举生成器化、P6 KVRT 解包缓存、P7 HTTP/1.1 keep-alive、P9 前端 timeout/sameItems。
 
+**后续 UI/更新链路（4.2.10–4.2.13，PR #67–#76）**
+
+| PR | 要点 | 真机验收 |
+|---|---|---|
+| #67 | 全盘/落地/补扫排除隔离区（`_SKIP_DIRNAMES` 含旧名「飞牛安全中心-隔离区」+ `.runiu` 文件级过滤计 skipped） | ✅ 两轮 custom 扫含隔离区的目录：第二轮 0 新检出 |
+| #68 | fpk 签名静默缺失修复：`fnpack build` 不带 `--key/--cert` 会出无签名包；deploy.sh 默认显式签名 + 产物三件套自检 | ✅ 4.2.10 起 RSA-SHA256 全绿 |
+| #69/#76 | 列表页固定头 + 内滚。#69 用 `:has()` 推导高度链，飞牛 WebView 不支持（真机复现列表只剥 2 行）→ #76 改显式 `.wb-page.is-fixscroll` 链 + selbar 空态收起 | ✅ 1446px 窗口列表 ≥10 行内滚，页头/筛选/翻页/表头全固定 |
+| #70 | trimacl 坑：飞牛重授权会清隔离区根属主位（`d------r-x`）→ 隔离静默失败；`_selfheal_dir` chmod u+rwx 自愈 | ✅ 真机 mode 005 → 隔离成功 → 705 |
+| #71/#73 | 更新页重构：单按钮「检查并更新」，引擎（ClamAV/YARA/**Kaspersky Anti-Virus**）与病毒库两块，日志只留最新 2 条；Kaspersky 更新并入统一入口（未开启标 disabled 不打上游） | ✅ 三库一次更新成功 |
+| #72 | 威胁记录翻页（页大小 50）+ 跳页 + 翻页器固定在 panel-head | ✅ 57 条=2 页、500 条=10 页 |
+| #75 | Kaspersky 英文文案补齐（更新日志/历史表/隔离原因） | ✅ 产物 grep「卡巴斯基」=0（docstring/注释除外） |
+
+**运维事实**：飞牛「卸载重装」每次都会回收 trimacl 目录授权（`TRIM_DATA_ACCESSIBLE_PATHS` 清空），需管理员 Web 重授权——4.2.11/4.2.12/4.2.13 连续三次。后续升级改用停止→覆盖→启动，避免清授权。
+
 ## 六、真机验收发现（需用户动作）
 
 - **落地监控自 Dec 15 起实际已停**（`watcher-state.json`：`consecutive_fails=5`，退出原因「授权目录没有可监控的子目录」）。根因是飞牛 trimacl：`/vol1/1000` 为 `d---r-xr-x`，uid 992 不可进；`watch-roots.json` 里的 3 个目录在升级后授权被回收。**需管理员在飞牛 Web 重新授权本应用访问 `/vol1/1000/safe-test`、`/vol1/1000/正式安装包`**，然后 UI 点「立即启动」。这是 #46 真机验收的前置条件。

@@ -26,6 +26,8 @@ const engineRows = computed(() => {
   return [
     { key: 'clamav', label: 'ClamAV', ...eng.clamav, ...(c.clamav || {}) },
     { key: 'yara', label: 'YARA-X', ...eng.yara, ...(c.yara || {}) },
+    // m08788 ②：引擎块也含 Kaspersky（用户视角它就是引擎）；check 回执里的 kaspersky 结果同时喂引擎块和病毒库块
+    { key: 'kaspersky-engine', label: 'Kaspersky Anti-Virus', ...eng.kaspersky_engine, ...(c.kaspersky || {}) },
   ].filter((e) => e.enabled !== false)
 })
 const dbRows = computed(() => [
