@@ -691,6 +691,11 @@ def scan_file(path, timeout=None):
     文件内容由本进程读取后流给 clamd（clamd 不需要访问权限，也不用 fdpass）。"""
     if not ping():
         return "unavailable", ""
+    return _scan_file_after_ping(path, timeout)
+
+
+def _scan_file_after_ping(path, timeout=None):
+    """仅供本次文件检查已通过 ping 的调用方使用，仍须实际连接并取得判定。"""
     try:
         size = os.path.getsize(path)
     except OSError:
