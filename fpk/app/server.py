@@ -35,6 +35,7 @@ import tasks  # noqa: E402
 import detections as detmod  # noqa: E402
 import api_v1  # noqa: E402
 import allowlist  # noqa: E402
+import perf  # noqa: E402
 
 APP_DEST = os.environ.get("TRIM_APPDEST", os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.environ.get("TRIM_PKGVAR") or os.path.join(APP_DEST, "var")
@@ -146,14 +147,42 @@ def _save_json(path, obj):
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(obj, f, ensure_ascii=False, indent=1)
         os.replace(tmp, path)
+        _json_cache.pop(path, None)   # 写入后下一次读必须看到新内容
         return True
     except OSError:
         return False
 
 
+# 按「文件指纹」缓存的 JSON 读：settings.json / watches.json 这类每个 API 请求、每 2s 守护循环都要读的小文件，
+# 之前每次都 open+json.load（真机 _watch_loop 2s 一次 + 前端 10s 轮询 5 个接口）。mtime_ns+size 任一变化才重读，
+# 所以 save_settings 之后下一次读立即生效（不需要 TTL 过期）；文件消失则缓存失效。
+_json_cache = {}   # path -> ((mtime_ns, size), value)
+_json_cache_lock = threading.Lock()
+
+
+def _load_json_cached(path, default):
+    try:
+        st = os.stat(path)
+    except OSError:
+        with _json_cache_lock:
+            _json_cache.pop(path, None)
+        return default
+    fp = (st.st_ino, st.st_mtime_ns, st.st_size)   # ino：_save_json 是 os.replace 换 inode，同一纳秒内写两次也能区分
+    with _json_cache_lock:
+        hit = _json_cache.get(path)
+        if hit and hit[0] == fp:
+            return hit[1]
+    val = _load_json(path, default)
+    # 解析失败（半写入/损坏）不入缓存：下一次读重试。空文件 {} 是合法值，要入缓存
+    if not (val is default and os.path.getsize(path) != 0):
+        with _json_cache_lock:
+            _json_cache[path] = (fp, val)
+    return val
+
+
 def settings():
     d = dict(DEFAULTS)
-    d.update(_load_json(SETTINGS_FILE, {}) or {})
+    d.update(_load_json_cached(SETTINGS_FILE, {}) or {})
     return d
 
 
@@ -610,7 +639,7 @@ def _watch_roots(uid=None):
     r = authorized_roots(uid)
     if not r:
         return []
-    off = set(_load_json(WATCH_DISABLED, []) or [])
+    off = set(_load_json_cached(WATCH_DISABLED, []) or [])
     return [p for p in r if p not in off]
 
 
@@ -663,7 +692,7 @@ def _save_watch_state():
 
 
 def _load_watch_state():
-    d = _load_json(WATCH_STATE, {})
+    d = _load_json_cached(WATCH_STATE, {})
     with _watch_lock:
         if isinstance(d, dict):
             _watch_state.update({k: d[k] for k in _watch_state if k in d})
@@ -691,7 +720,7 @@ def sync_watcher(force=False):
         pid = _read_pid(WATCH_PID)
         alive = _pid_alive(pid)
         if alive:
-            if _load_json(WATCH_ROOTS, []) == roots and not force:
+            if _load_json_cached(WATCH_ROOTS, []) == roots and not force:
                 return "running", {"pid": pid}
             _stop_watcher()
         elif not force:
@@ -715,7 +744,7 @@ def sync_watcher(force=False):
     rc = p.poll()
     if rc is not None:
         _watch_proc = None
-        st = _load_json(WATCH_STATE, {})
+        st = _load_json_cached(WATCH_STATE, {})
         reason = (st.get("last_exit_reason") or "").strip() or "监控进程启动后立即退出（code=%s）" % rc
         # 启动即退也计入退避/熔断，否则守护循环每 15s 无限重拉（沙箱实测 restarts 3 次矕升）
         try:
@@ -766,7 +795,7 @@ def _stop_watcher():
 def _note_watcher_exit(pid, reason=None, code=None):
     """监控进程退出（守护循环发现 pid 不在 / 启动即退）：记录退出原因（watcher 自己写到 WATCH_STATE 的 last_exit_reason，
     没写就是信号/崩溃），更新退避与熔断计数。"""
-    st = _load_json(WATCH_STATE, {})
+    st = _load_json_cached(WATCH_STATE, {})
     reason = (reason or st.get("last_exit_reason") or "").strip()
     code = code if code is not None else st.get("last_exit_code")
     if not reason:
@@ -792,7 +821,7 @@ def _note_watcher_exit(pid, reason=None, code=None):
 def watcher_status():
     pid = _read_pid(WATCH_PID)
     alive = _pid_alive(pid)
-    q = _load_json(WATCH_ROOTS, []) or []
+    q = _load_json_cached(WATCH_ROOTS, []) or []
     with _watch_lock:
         st = dict(_watch_state)
     if st.get("next_retry_mono"):
@@ -800,7 +829,7 @@ def watcher_status():
     st.pop("next_retry_mono", None)
     running = alive and bool(q)
     s = settings()
-    report = _load_json(WATCH_STATE + ".coverage", {}) if running else {}
+    report = _load_json_cached(WATCH_STATE + ".coverage", {}) if running else {}
     coverage = {}
     if (isinstance(report, dict) and report.get("schema") == 1 and report.get("pid") == pid
             and type(report.get("mono")) in (int, float) and 0 <= time.monotonic() - report["mono"] <= 20
