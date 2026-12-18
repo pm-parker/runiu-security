@@ -26,7 +26,7 @@ V1 = "/api/v1"
 TZ = "Asia/Shanghai"            # 契约：显示用 NAS 的 IANA 时区；飞牛系统 TZ 固定 CST（UTC+8）
 WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0]   # 周一…周日
 
-ENGINE_LABEL = {"clamav": "ClamAV", "yaraX": "YARA-X", "yara": "YARA-X", "kaspersky": "卡巴斯基", "kvrt": "卡巴斯基", "heuri": "启发式规则", "heuristic": "启发式规则", "hash": "哈希黑名单"}
+ENGINE_LABEL = {"clamav": "ClamAV", "yaraX": "YARA-X", "yara": "YARA-X", "kaspersky": "Kaspersky", "kvrt": "Kaspersky", "heuri": "启发式规则", "heuristic": "启发式规则", "hash": "哈希黑名单"}
 
 
 class V1Error(Exception):
@@ -932,7 +932,7 @@ def kaspersky_status(srv):
 def kaspersky_deploy(srv, body):
     """触发部署/更新。引擎未开启时拒绝：默认不开启 = 不允许任何下载。"""
     if not srv.settings().get("engine_kvrt", False):
-        err("ENGINE_DISABLED", "卡巴斯基反病毒引擎未开启，请先在设置中开启", 409)
+        err("ENGINE_DISABLED", "Kaspersky Anti-Virus 未开启，请先在设置中开启", 409)
     force = bool(body.get("force")) if isinstance(body, dict) else False
     out = kaspersky_status(srv)
     out["started"] = _kvrt_start(srv, force=force)
@@ -942,7 +942,7 @@ def kaspersky_deploy(srv, body):
 def kaspersky_check(srv):
     """只 HEAD 远端，不下载整包。"""
     if not srv.settings().get("engine_kvrt", False):
-        err("ENGINE_DISABLED", "卡巴斯基反病毒引擎未开启，请先在设置中开启", 409)
+        err("ENGINE_DISABLED", "Kaspersky Anti-Virus 未开启，请先在设置中开启", 409)
     try:
         upd = srv.engine_kvrt.needs_update(timeout=10)
     except RuntimeError as e:
@@ -956,8 +956,8 @@ def _resolve_engine_patch(cur, body, patch):
     """引擎开关组合决策（纯函数，便于单测）。就地修改 patch，返回组合后的 (clamav, yaraX, kaspersky)。
 
     规则（用户 m05894 ① + m05936 确认）：
-    - 卡巴斯基与 ClamAV / YARA-X 同等地位，可以独立承担扫描与监控
-    - 卡巴斯基「本次从关变开」→ 其他引擎自动关闭（前端按 enginesAutoDisabled 提示）；
+    - Kaspersky 与 ClamAV / YARA-X 同等地位，可以独立承担扫描与监控
+    - Kaspersky「本次从关变开」→ 其他引擎自动关闭（前端按 enginesAutoDisabled 提示）；
       用户随后可手动再开做双引擎
     - 启发式规则不受引擎开关影响、始终在
     """
@@ -1118,17 +1118,34 @@ def check_definitions(srv):
     avail_daily, err_av = _probe_latest("clamav", srv.clamd.latest_daily)
     avail_yara, err_yara = _probe_latest("yara", lambda: (srv.engine_yara.check_latest(timeout=15) or {}).get("latest"))
     errors = {k: e for k, e in (("clamav", err_av), ("yara", err_yara)) if e}
+    # PR-C：Kaspersky 并入统一检查。只在已开启时参与；未开启 = 不查（下载 165MB 前必须用户明确开启）
+    engines = {"clamav": {"current": cur_daily, "available": avail_daily, "updateAvailable": bool(avail_daily and str(avail_daily) != cur_daily)},
+               "yara": {"current": cur_yara, "available": avail_yara, "updateAvailable": bool(avail_yara and str(avail_yara) != cur_yara)}}
+    kvrt_enabled = bool(srv.settings().get("engine_kvrt", False))
+    if kvrt_enabled:
+        cur_kv = str(srv.engine_kvrt.version() or "")
+        # needs_update 返回 bool（不是版本号），不能用 _probe_latest（它把 False 当「未返回」记错）
+        kv_new, err_kv = False, None
+        try:
+            kv_new = bool(srv.engine_kvrt.needs_update(timeout=15).get("has_update"))
+        except Exception as e:  # noqa: BLE001 - 与 clamav/yara 同语义：查不到 = error，不能静默报 upToDate
+            err_kv = str(e) or type(e).__name__
+        if err_kv:
+            errors["kaspersky"] = err_kv
+        engines["kaspersky"] = {"current": cur_kv, "available": None, "updateAvailable": kv_new}
+    else:
+        engines["kaspersky"] = {"current": str(srv.engine_kvrt.version() or ""), "available": None, "updateAvailable": False, "disabled": True}
 
-    av_new = bool(avail_daily and str(avail_daily) != cur_daily)
-    ya_new = bool(avail_yara and str(avail_yara) != cur_yara)
-    status = "error" if errors else ("available" if (av_new or ya_new) else "upToDate")
+    av_new = engines["clamav"]["updateAvailable"]
+    ya_new = engines["yara"]["updateAvailable"]
+    kv_new = engines["kaspersky"]["updateAvailable"]
+    status = "error" if errors else ("available" if (av_new or ya_new or kv_new) else "upToDate")
     _defs_last_check.update(ts=time.time(), status=status, version=cur_daily)
     return {
         "currentVersion": (cur_yara if ya_new and not av_new else cur_daily or cur_yara),
         "availableVersion": str((avail_daily if av_new else avail_yara if ya_new else avail_daily) or avail_yara or ""),
         "status": status,
-        "engines": {"clamav": {"current": cur_daily, "available": avail_daily, "updateAvailable": av_new},
-                    "yara": {"current": cur_yara, "available": avail_yara, "updateAvailable": ya_new}},
+        "engines": engines,
         "error": ({"code": "CHECK_FAILED", "message": "；".join("%s: %s" % (ENGINE_LABEL.get(k, k), v) for k, v in errors.items()),
                    "engines": errors} if errors else None),
         "checkedAt": rfc3339(time.time()),
@@ -1247,9 +1264,9 @@ def components(srv):
             {"name": "yara-forge rules", "version": str((srv.engine_yara.db_version() or {}).get("version") or ""), "runtimeState": "running" if srv.engine_yara.db_ready() else "failed",
              "licenseName": "GPL-3.0", "licenseSummary": "GNU General Public License v3.0", "licenseSource": "https://github.com/YARAHQ/yara-forge"},
             # 第三引擎：默认关闭；开启且已部署 = idle（无常驻进程，扫描时才拉起）；开启但未部署 = failed
-            {"name": "卡巴斯基反病毒引擎", "version": str(_kvrt_state(srv).get("version") or ""),
+            {"name": "Kaspersky Anti-Virus", "version": str(_kvrt_state(srv).get("version") or ""),
              "runtimeState": "disabled" if not srv.settings().get("engine_kvrt", False) else ("idle" if _kvrt_state(srv).get("available") else "failed"),
-             "licenseName": "Kaspersky Freeware", "licenseSummary": "卡巴斯基官方免费便携扫描器；许可条款以官方下载页为准",
+             "licenseName": "Kaspersky Freeware", "licenseSummary": "Kaspersky 官方免费便携扫描器 KVRT；许可条款以官方下载页为准",
              "licenseSource": "https://www.kaspersky.com/downloads/free-virus-removal-tool"},
         ],
     }

@@ -3,7 +3,7 @@
    4.1：《多引擎整合方案》P0 — 第三方签名库（SaneSecurity）+ PUA 开关
    4.1.5：第三方库不再逐库暴露给用户（太工程化），改为「增强防护」统一开关：
    开 → 恢复默认推荐组合（THIRD_PARTY_DEFAULT），关 → 全部不勾选；后端 enhanced 布尔同步生效
-   4.2：方案 P1 — 卡巴斯基反病毒引擎（第三引擎）。默认关闭；开启保存后后端后台拉取部署
+   4.2：方案 P1 — Kaspersky Anti-Virus（第三引擎）。默认关闭；开启保存后后端后台拉取部署
    （165 MB，慢链路要 10~15 分钟），本页轮询 /engines/kaspersky 显示进度，绝不阻塞保存 */
 import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { toast, confirm } from '../core.js'
@@ -50,8 +50,8 @@ async function doSave(confirmDisableAll) {
     if (draft.enhanced && !before.enhanced) notes.push('新增签名库将在下次病毒库更新时下载')
     // 后端自动关掉了其他引擎（卡巴斯基从关变开）：明说，别让用户以为是自己误操作
     const autoOff = r.data?.enginesAutoDisabled
-    if (autoOff?.length) notes.push(`已自动关闭 ${autoOff.join(' / ')}（卡巴斯基开启时默认不使用其他引擎；如需双引擎可手动再开）`)
-    if (r.data?.kasperskyDeployStarted) { notes.push('卡巴斯基引擎开始后台部署'); kvPoll(true) }
+    if (autoOff?.length) notes.push(`已自动关闭 ${autoOff.join(' / ')}（Kaspersky开启时默认不使用其他引擎；如需双引擎可手动再开）`)
+    if (r.data?.kasperskyDeployStarted) { notes.push('Kaspersky开始后台部署'); kvPoll(true) }
     toast(notes.length ? '设置已保存。' + notes.join('；') : '设置已保存')
   } finally { saving.value = false }
 }
@@ -95,10 +95,10 @@ function save() {
   if (kvrtTurningOn.value) {
     // 开启卡巴斯基 = 其他引擎自动关闭（m05936 用户确认）：保存前说清楚，包含部署中的回退行为
     confirm({
-      title: '开启卡巴斯基反病毒引擎？', confirmLabel: '开启并关闭其他引擎',
-      body: '<div class="ops-note"><span>卡巴斯基是最强引擎，开启后默认不再使用 ClamAV / YARA-X，以节省系统资源。'
+      title: '开启Kaspersky Anti-Virus？', confirmLabel: '开启并关闭其他引擎',
+      body: '<div class="ops-note"><span>Kaspersky是最强引擎，开启后默认不再使用 ClamAV / YARA-X，以节省系统资源。'
         + '内置的 NAS 启发式规则（Windows 可执行落地、勒索说明文档等）仍然生效。</span></div>'
-        + '<p class="muted" style="margin:8px 0 0">首次开启需要从卡巴斯基官方下载约 165 MB 引擎，期间扫描暂时沿用当前引擎，部署完成后自动切换。如需双引擎，保存后可再手动打开 ClamAV / YARA-X。</p>',
+        + '<p class="muted" style="margin:8px 0 0">首次开启需要从Kaspersky官方下载约 165 MB 引擎，期间扫描暂时沿用当前引擎，部署完成后自动切换。如需双引擎，保存后可再手动打开 ClamAV / YARA-X。</p>',
       onConfirm: () => doSave(false),
     })
   } else if (allOff.value) {
@@ -118,7 +118,7 @@ function save() {
     <form id="adm-settings" class="adm-stack" @submit.prevent="save">
       <section class="panel adm-panel">
         <div class="panel-head"><div><h2>检测引擎</h2><p>进行中的扫描沿用启动时的配置，新任务使用保存后的设置。</p></div></div>
-        <label class="adm-line"><span><strong>卡巴斯基反病毒引擎</strong><small>检测能力最强，适合作为主引擎。首次开启需下载约 165 MB。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.kaspersky" :disabled="loading || saving"></label>
+        <label class="adm-line"><span><strong>Kaspersky Anti-Virus</strong><small>检测能力最强，适合作为主引擎。首次开启需下载约 165 MB。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.kaspersky" :disabled="loading || saving"></label>
         <label class="adm-line"><span><strong>ClamAV</strong><small>基于病毒特征库检测已知威胁。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.clamav" :disabled="loading || saving"></label>
         <label class="adm-line adm-line-last"><span><strong>YARA-X</strong><small>使用规则匹配可疑文件。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.yaraX" :disabled="loading || saving"></label>
         <div v-if="allOff" class="ops-note adm-warn"><Ic k="alert" :n="16" /><span>所有检测引擎均已关闭。保存后将进入无引擎模式，新扫描无法启动，目录检测将停用。</span></div>
@@ -130,7 +130,7 @@ function save() {
       </section>
 
       <section v-if="saved.kaspersky" class="panel adm-panel" id="adm-kaspersky" aria-live="polite">
-        <div class="panel-head"><div><h2>卡巴斯基引擎</h2><p>状态：{{ kvLabel }}<template v-if="kv.available"> · {{ fmtMB(kv.size) }}</template><template v-else-if="kv.running && kv.total"> · {{ fmtMB(kv.received) }} / {{ fmtMB(kv.total) }}</template></p></div>
+        <div class="panel-head"><div><h2>Kaspersky</h2><p>状态：{{ kvLabel }}<template v-if="kv.available"> · {{ fmtMB(kv.size) }}</template><template v-else-if="kv.running && kv.total"> · {{ fmtMB(kv.received) }} / {{ fmtMB(kv.total) }}</template></p></div>
           <button v-if="kv.phase === 'failed'" type="button" class="btn quiet" :disabled="kv.running" @click="kvRetry">重试</button>
           <button v-else-if="kv.available && !kv.running" type="button" class="btn quiet" @click="kvRetry">检查更新</button>
         </div>

@@ -27,7 +27,7 @@ const health = computed(() => {
   if (!v) return { tone: 'off', title: '状态未知', lead: '尚未取得防护状态。', copy: '', to: '', link: '' }
   const n = v.effectiveDirectoryCount
   // 引擎名单（卡巴斯基排首位，用户 m06438 ②）；启发式不是病毒引擎，不计入
-  const names = [v.kaspersky && '卡巴斯基', v.clamav && 'ClamAV', v.yaraX && 'YARA-X'].filter(Boolean)
+  const names = [v.kaspersky && 'Kaspersky', v.clamav && 'ClamAV', v.yaraX && 'YARA-X'].filter(Boolean)
   const allOff = v.clamav === false && v.yaraX === false && !v.kaspersky
   switch (v.health) {
     case 'ok': return { tone: 'ok', title: `正在保护 ${n} 个共享目录`, lead: '目录中的新文件会在写入后自动检查。', copy: names.length > 1 ? `${names.join(' 与 ')} 已启用。` : `${names[0] || '启发式规则'} 已启用。`, to: '', link: '' }
@@ -113,7 +113,7 @@ async function quick() {
     <section class="overview-col">
       <h2 class="overview-col-title">防护状态</h2>
       <button class="prop-row" type="button" @click="goto('monitor')"><span>目录自动防护</span><span class="status-value" :class="o?.effectiveDirectoryCount > 0 ? 'on' : 'off'"><svg v-if="o?.effectiveDirectoryCount > 0" class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 12 5 5L20 6"/></svg><i v-else></i>{{ o?.effectiveDirectoryCount > 0 ? '已启用' : '未启用' }}</span></button>
-      <button class="prop-row" type="button" @click="goto('settings')"><span>卡巴斯基引擎</span><span class="status-value" :class="o?.kaspersky ? 'on' : 'off'"><svg v-if="o?.kaspersky" class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 12 5 5L20 6"/></svg><i v-else></i>{{ o?.kaspersky ? (o?.kasperskyReady ? '已启用' : '部署中') : '未启用' }}</span></button>
+      <button class="prop-row" type="button" @click="goto('settings')"><span>Kaspersky</span><span class="status-value" :class="o?.kaspersky ? 'on' : 'off'"><svg v-if="o?.kaspersky" class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 12 5 5L20 6"/></svg><i v-else></i>{{ o?.kaspersky ? (o?.kasperskyReady ? '已启用' : '部署中') : '未启用' }}</span></button>
       <button class="prop-row" type="button" @click="goto('settings')"><span>ClamAV 引擎</span><span class="status-value" :class="o?.clamav ? 'on' : 'off'"><svg v-if="o?.clamav" class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 12 5 5L20 6"/></svg><i v-else></i>{{ o?.clamav ? '已启用' : '未启用' }}</span></button>
       <button class="prop-row" type="button" @click="goto('settings')"><span>YARA-X 引擎</span><span class="status-value" :class="o?.yaraX ? 'on' : 'off'"><svg v-if="o?.yaraX" class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 12 5 5L20 6"/></svg><i v-else></i>{{ o?.yaraX ? '已启用' : '未启用' }}</span></button>
     </section>

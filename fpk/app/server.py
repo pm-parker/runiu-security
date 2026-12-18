@@ -367,12 +367,12 @@ def _kvrt_usable(s):
 def _engine_gate(s):
     """扫描 / 监控启动前的引擎门槛。返回错误文案，None 表示放行。
     - 三引擎全关 → 拒绝
-    - 只开卡巴斯基但尚未部署完成 → 拒绝并说明（部署中 / 失败都要走这里，不能静默无引擎跑）
+    - 只开 Kaspersky 但尚未部署完成 → 拒绝并说明（部署中 / 失败都要走这里，不能静默无引擎跑）
     - 其余组合放行：卡巴斯基可用则参与；不可用且有其他引擎则自动回退"""
     if not _any_engine_on(s):
         return "所有检测引擎均已关闭，请在「设置」里至少开启一个"
     if s.get("engine_kvrt", False) and not engine_kvrt.available() and not s.get("engine_av", True) and not s.get("engine_yara", True):
-        return "卡巴斯基引擎尚未部署完成，暂不能单独承担扫描；请等待部署完成或先开启 ClamAV / YARA-X"
+        return "Kaspersky 尚未部署完成，暂不能单独承担扫描；请等待部署完成或先开启 ClamAV / YARA-X"
     return None
 
 
@@ -1188,7 +1188,7 @@ def _kvrt_watch_round():
     if big:
         _append_history({"kind": "kvrt_watch_skipped", "mode": "realtime", "dirs": len(big), "paths": big[:20],
                          "files": sum(len(by_dir[d]) for d in big), "limit": KVRT_WATCH_MAX_DIR,
-                         "message": "卡巴斯基补扫跳过 %d 个大目录（> %d 个文件落地），请对这些目录执行自定义扫描" % (len(big), KVRT_WATCH_MAX_DIR)})
+                         "message": "Kaspersky 补扫跳过 %d 个大目录（> %d 个文件落地），请对这些目录执行自定义扫描" % (len(big), KVRT_WATCH_MAX_DIR)})
 
 
 def _publish_watch_findings(found):
@@ -1384,8 +1384,34 @@ def _describe_av(out):
     return "已更新：" + "，".join(parts)
 
 
+def _update_kaspersky(source):
+    """PR-C：Kaspersky 纳入统一更新（作为 ClamAV/YARA 之后的独立阶段，不进 for 的 if/else 链）。
+    只在引擎已开启时调用；未部署不在这里下载（首次部署由设置页开启时后台拉取）。返回 results 值：updated | latest | failed。"""
+    name = "kaspersky"
+    _upd_set(stage=name)
+    _upd_engine(name, status="running", message="正在检查 Kaspersky 更新…")
+    try:
+        if not engine_kvrt.available():
+            raise RuntimeError("Kaspersky 尚未部署完成，请到设置页完成部署")
+        upd = engine_kvrt.needs_update(timeout=30) or {}
+        if not upd.get("has_update"):
+            cur = engine_kvrt.version() or ""
+            _upd_engine(name, status="latest", message="已是最新版本（%s）" % cur, version=cur)
+            return "latest"
+        ok, info = engine_kvrt.update(on_log=lambda l: _upd_engine(name, message=l[:80]))
+        if not ok:
+            raise RuntimeError((info or {}).get("error") or "更新失败")
+        _append_history({"kind": "kvrt_update", "source": source, **{k: v for k, v in (info or {}).items() if k != "log"}})
+        _upd_engine(name, status="updated", message="已更新到 %s" % info.get("version", ""), version=info.get("version"))
+        return "updated"
+    except Exception as e:  # noqa: BLE001 - 单引擎失败不阻断另一个
+        _append_history({"kind": "kvrt_update_failed", "source": source, "error": str(e)[:300]})
+        _upd_engine(name, status="failed", message=str(e)[:160])
+        return "failed"
+
+
 def update_all(source="manual"):
-    """统一检查并更新 ClamAV + YARA-X 两套库。异步：返回 (started, state_snapshot)；前端轮询 /api/update/status。
+    """统一检查并更新 ClamAV + YARA-X + Kaspersky（已开启时）。异步：返回 (started, state_snapshot)；前端轮询 /api/update/status。
     已有更新在跑则拒绝（避免双拉）。"""
     with _upd_lock:
         if _upd_state["running"]:
@@ -1446,10 +1472,16 @@ def update_all(source="manual"):
                 _append_history({"kind": ("av_update_failed" if name == "clamav" else "yara_update_failed"), "source": source, "error": str(e)[:300]})
                 _upd_engine(name, status="failed", message=str(e)[:160])
                 results[name] = "failed"
+        # PR-C：Kaspersky 作为独立阶段（已开启才参与；未开启 = skipped，与 ClamAV/YARA 同语义）
+        if s.get("engine_kvrt", False):
+            results["kaspersky"] = _update_kaspersky(source)
+        else:
+            _upd_engine("kaspersky", status="skipped", message="引擎已关闭，跳过")
+            results["kaspersky"] = "skipped"
         upd = [k for k, v in results.items() if v == "updated"]
         lat = [k for k, v in results.items() if v == "latest"]
         fail = [k for k, v in results.items() if v == "failed"]
-        names = {"clamav": "ClamAV", "yara": "YARA-X"}
+        names = {"clamav": "ClamAV", "yara": "YARA-X", "kaspersky": "Kaspersky"}
         if upd:
             summary = "已更新 " + "、".join(names[k] for k in upd) + ("；" + "、".join(names[k] for k in lat) + " 已是最新" if lat else "")
         elif lat:

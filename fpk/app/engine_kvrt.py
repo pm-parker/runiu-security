@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Runiu Antivirus（儒牛安全）· 卡巴斯基反病毒引擎层（第三引擎，默认关闭）。
 
-对外名称「卡巴斯基反病毒引擎」；底层是卡巴斯基官方免费便携扫描器 KVRT for Linux
+对外名称「Kaspersky Anti-Virus」；底层是 Kaspersky 官方免费便携扫描器 KVRT for Linux
 （单文件自解压，引擎 + 病毒库打在一个包里，无安装、无激活、无账号）。
 
 为什么默认关 + 不打进 fpk：
-- 许可与分发：KVRT 不随我们的应用包分发，用户开启时才从卡巴斯基官方直链拉取到应用数据目录，
+- 许可与分发：KVRT 不随我们的应用包分发，用户开启时才从 Kaspersky 官方直链拉取到应用数据目录，
   落盘 /vol1/@appdata/runiu-security/engines/kvrt/kvrt.run（可随时删除）。
 - 体积与网络：整包约 165 MB，NAS 出口实测 190~300 KB/s（整包 GET 40s 超时），所以部署必须是
   后台 + 断点续传（服务端支持 Range/206）+ 进度可见，绝不能同步阻塞请求。
@@ -13,7 +13,7 @@
 更新模型（KVRT 无独立病毒库更新通道）：
 - 引擎和病毒库都在 kvrt.run 里 → 「更新」= 重新下载整包替换。
 - 先 HEAD 拿 ETag / Last-Modified，与本地 meta.json 相同则跳过（不浪费 165 MB 带宽）；
-  默认包龄 > 7 天才更新（卡巴斯基每天更新多次，但 NAS 场景一周的库差距可接受）。
+  默认包龄 > 7 天才更新（Kaspersky 每天更新多次，但 NAS 场景一周的库差距可接受）。
 - 替换必须原子（os.replace），且扫描进行中不替换（避免扫到半个文件）。
 
 设计约束（与 ClamAV / YARA-X 层一致）：
@@ -86,7 +86,7 @@ def _ensure_dir():
     try:
         os.makedirs(d, exist_ok=True)
     except OSError as e:
-        raise RuntimeError("无法创建卡巴斯基引擎目录 %s：%s" % (d, e)) from e
+        raise RuntimeError("无法创建 Kaspersky 目录 %s：%s" % (d, e)) from e
     return d
 
 
@@ -131,11 +131,11 @@ def remote_meta(timeout=30, retries=3):
                     "size": int(r.headers.get("Content-Length") or 0),
                 }
         except urllib.error.HTTPError as e:
-            raise RuntimeError("卡巴斯基引擎下载源返回 HTTP %s" % e.code) from e
+            raise RuntimeError("Kaspersky 下载源返回 HTTP %s" % e.code) from e
         except (OSError, ValueError, http.client.HTTPException) as e:
             last = e
             time.sleep(2 ** (i + 1))
-    raise RuntimeError("无法连接卡巴斯基引擎下载源：%s" % last)
+    raise RuntimeError("无法连接 Kaspersky 下载源：%s" % last)
 
 
 def age_days():
@@ -302,7 +302,7 @@ def deploy(on_log=None, timeout=READ_TIMEOUT):
         if not remote["size"]:
             raise RuntimeError("远端未返回 Content-Length，无法校验完整性")
         _set(phase="download", total=remote["size"], received=0)
-        _log("开始下载卡巴斯基反病毒引擎（%.0f MB，支持断点续传）…" % (remote["size"] / 1048576), on_log)
+        _log("开始下载 Kaspersky Anti-Virus（%.0f MB，支持断点续传）…" % (remote["size"] / 1048576), on_log)
         part = part_path()
         got = _download_resumable(KVRT_URL, part, remote["size"], on_log=on_log, timeout=timeout)
         _set(phase="verify")
@@ -399,7 +399,7 @@ def scan_paths(paths, on_process=None, on_log=None, workroot=None):
     if not paths:
         return {}, ""
     if not available():
-        return {}, "卡巴斯基引擎未部署"
+        return {}, "Kaspersky 未部署"
     with _scan_lock:
         return _scan_locked(paths, on_process=on_process, on_log=on_log, workroot=workroot)
 
@@ -418,7 +418,7 @@ def _scan_locked(paths, on_process=None, on_log=None, workroot=None):
     for i in range(0, len(paths), BATCH):
         batch = paths[i:i + BATCH]
         if not available():  # 批间可能被 update 替换/删除
-            err_all = err_all or "卡巴斯基引擎在扫描中被移除"
+            err_all = err_all or "Kaspersky 在扫描中被移除"
             break
         # KVRT 要求 --target 目录事先不存在
         target = tempfile.mkdtemp(prefix="kvt-", dir=workroot)
@@ -464,7 +464,7 @@ def _run_kvrt(batch, target, rdir, on_process=None, on_log=None):
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, start_new_session=True)
     except OSError as e:
-        return {}, "卡巴斯基引擎无法启动（%s）" % e
+        return {}, "Kaspersky 无法启动（%s）" % e
     if on_process:
         try:
             on_process(proc)
@@ -480,7 +480,7 @@ def _run_kvrt(batch, target, rdir, on_process=None, on_log=None):
         except Exception:
             pass
         hits = parse_report(rdir)
-        return hits, "卡巴斯基引擎扫描超时（%d 分钟），已终止" % (timeout // 60)
+        return hits, "Kaspersky 扫描超时（%d 分钟），已终止" % (timeout // 60)
     finally:
         if on_process:
             try:
@@ -492,7 +492,7 @@ def _run_kvrt(batch, target, rdir, on_process=None, on_log=None):
     # 实机：KVRT 26.0.7.0 有检出也返回 0（不是 clamscan 的 1 约定）；非 0 才是引擎级错误
     if rc != 0:
         _log("KVRT 退出码 %d：%s" % (rc, out[-400:].decode("utf-8", "replace")), on_log)
-        return hits, "卡巴斯基引擎异常退出（码 %d）" % rc
+        return hits, "Kaspersky 异常退出（码 %d）" % rc
     return hits, ""
 
 
