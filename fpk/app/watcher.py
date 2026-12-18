@@ -240,6 +240,9 @@ def main():
                             coverage[root] = "partial"
                     report(True)
                     print("watcher: inotify queue overflow, some events dropped", file=sys.stderr)
+                    # P7：丢弃的事件不会回来。写一条 overflow 给 server，由它对授权目录做近期 mtime 增量补扫。
+                    # 只标 partial 的话，这批文件永远不会被扫（真机大批量拷贝可复现）。队列满时 append 会 raise → 进程退出重拉，可接受。
+                    watch_queue.append(queue_file, {"event": "overflow", "ts": int(time.time())})
                     continue
                 base = ino.wd_paths.get(wd)
                 if mask & (IN_IGNORED | IN_MOVE_SELF):

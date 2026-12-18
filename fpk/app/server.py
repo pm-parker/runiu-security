@@ -920,8 +920,82 @@ def _ensure_av_async():
     NamedThread(target=_run, name="av-wake", daemon=True).start()
 
 
+# ---- inotify 队列溢出后的增量补扫 ----
+# watcher 的内核队列（默认 max_queued_events=16384）在大批量拷贝时会溢出：内核丢事件，watcher 只能把覆盖标 partial。
+# 丢掉的文件不会再有事件 → 永远不扫。这里按 mtime 把溢出前 OVERFLOW_RESCAN_WINDOW 秒内改动的常规文件找回来。
+# 不全盘：os.walk + lstat 1 万文件 ~1s（真机实测），只读内容的是命中的那几个。
+OVERFLOW_RESCAN_WINDOW = 900   # 15 分钟：溢出通常发生在持续大批量写入期间，窗口留足
+OVERFLOW_RESCAN_MAX = 20000   # 补扫文件数上限：超过说明窗口太大，只扫前 2 万个并记 skipped（防一次补扫跑半小时）
+
+
+def _recent_files(roots, since_ts, limit=OVERFLOW_RESCAN_MAX):
+    """返回 ([(path, st)], skipped)：roots 下 mtime >= since_ts 的常规文件（跳过隔离区/系统目录/不可读），按 mtime 降序（最新的先扫）。"""
+    import watcher as _w
+    out = []
+    for root in roots:
+        for dp, dns, fns in os.walk(root, followlinks=False):
+            dns[:] = [d for d in dns if d not in _w.SKIP_DIRS and d not in _w.QUARANTINE_DIRNAMES and not d.startswith("@")]
+            for fn in fns:
+                if not _w._interesting(fn) or fn.endswith(".runiu"):
+                    continue
+                p = os.path.join(dp, fn)
+                try:
+                    st = os.lstat(p)
+                except OSError:
+                    continue
+                if not engine.stat.S_ISREG(st.st_mode) or st.st_mtime < since_ts:
+                    continue
+                out.append((st.st_mtime, p, st))
+    out.sort(key=lambda t: -t[0])
+    skipped = max(0, len(out) - limit)
+    return [(p, st) for _, p, st in out[:limit]], skipped
+
+
+def _overflow_rescan(s, since_sec=OVERFLOW_RESCAN_WINDOW):
+    roots = _watch_roots()
+    if not roots:
+        return 0
+    since_ts = time.time() - since_sec
+    files, skipped = _recent_files(roots, since_ts)
+    ctl = _NullCtl(_watch_opts(s))
+    ctl.av_error = _engine.av_unavailable
+    ctl.yara_unavailable = _engine.yara_unavailable
+    n = 0
+    for p, st in files:
+        try:
+            hit = _engine._inspect(p, st, None, ctl.opts, ctl)
+        except OSError:
+            continue
+        if hit:
+            ctl.findings.append(hit)
+            if ctl._yara_pending and len(ctl._yara_pending[-1]) == 3:
+                ctl._yara_pending.pop()
+                ctl.yara_skipped += 1
+        if len(ctl._yara_pending) >= engine.engine_yara.BATCH:
+            _engine._flush_yara(ctl, None)
+        n += 1
+    _engine._flush_yara(ctl, None)
+    for hit in ctl.findings:
+        hit["source"] = "realtime"
+        _findings.insert(0, hit)
+        _append_history({"kind": "finding", "mode": "realtime", "rescan": "overflow", **hit})
+        _record_monitor_detection(hit)
+    _append_history({"kind": "overflow_rescan_done", "mode": "realtime", "files": n, "findings": len(ctl.findings),
+                     "skipped": skipped, "window_sec": since_sec, "av_errors": ctl.av_errors})
+    if ctl.av_pending:
+        _av_rescan_enqueue(ctl.av_pending)
+    return n
+
+
 def _scan_watch_batch(events):
     s = settings()
+    # P7：watcher 队列溢出 → 事件丢了。对授权目录做近期 mtime 增量补扫（不全盘：溢出只影响最近几分钟的落地）
+    if any(ev.get("event") == "overflow" for ev in events):
+        events = [ev for ev in events if ev.get("event") != "overflow"]
+        try:
+            _overflow_rescan(s, since_sec=OVERFLOW_RESCAN_WINDOW)
+        except Exception as e:  # noqa: BLE001 - 补扫失败不能影响同批正常事件
+            _append_history({"kind": "overflow_rescan_failed", "mode": "realtime", "error": repr(e)[:200]})
     ctl = _NullCtl(_watch_opts(s))
     if s.get("engine_yara", True):
         _engine.ensure_yara()   # 刷新 yara_unavailable（规则刚更新完时要重新变成就绪）
