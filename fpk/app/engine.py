@@ -354,6 +354,11 @@ class ScanAbort(Exception):
     pass
 
 
+# 哈希黑名单只对不超过这个尺寸的文件算 SHA-256：导入清单后，一个几 GB 的 .doc/.iso 会被全量哈希几分钟，
+# 而黑名单本来就是「已知恶意样本的精确哈希」，大文件几乎不可能在里面。
+HASH_MAX_SIZE = 64 * 1024 * 1024
+
+
 def version_key(st):
     return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
 
@@ -366,13 +371,20 @@ def same_version(path, expected):
         return False
 
 
-def verified_digest(path, st, bucket):
+def verified_digest(path, st, bucket, cache=None):
+    """文件身份校验前后的 SHA-256。cache（dict，键为 version_key(st)）非空时，同一文件版本在一次扫描内只哈希一次：
+    双引擎命中的文件之前会在 ClamAV / 启发式 / 黑名单 / YARA 四处各算一次（每次 2 lstat + 全文件 SHA-256）。"""
+    key = version_key(st)
+    if cache is not None and key in cache:
+        return cache[key]
     if same_version(path, st):
         try:
             digest, _ = sha256_file(path, bucket)
         except OSError:
             return None
         if same_version(path, st):
+            if cache is not None:
+                cache[key] = digest
             return digest
     return None
 
@@ -626,7 +638,7 @@ class Engine:
                 ctl.identity_failed(p, av=True)
                 return None
             verdict, sig = clamd.scan_file(p)
-            digest = verified_digest(p, st, bucket) if verdict == "infected" else None
+            digest = verified_digest(p, st, bucket, ctl._digests) if verdict == "infected" else None
             if (verdict == "infected" and not digest) or not same_version(p, st):
                 ctl.identity_failed(p, av=True)
                 return None
@@ -660,7 +672,7 @@ class Engine:
             except OSError:
                 continue
             if res and res[0]:
-                digest = verified_digest(p, st, bucket)
+                digest = verified_digest(p, st, bucket, ctl._digests)
                 if not digest:
                     ctl.identity_failed(p)
                     return None
@@ -674,13 +686,16 @@ class Engine:
         if not same_version(p, st):
             ctl.identity_failed(p)
             return None
-        # 3) 哈希黑名单（管理员导入；只对可执行/文档/脚本/压缩包类型做，避免给媒体算哈希）
+        # 3) 哈希黑名单（管理员导入；只对可执行/文档/脚本/压缩包类型做，避免给媒体算哈希；
+        #    超过 HASH_MAX_SIZE 的不算——黑名单是精确样本哈希，大文件不在里面，全量哈希纯浪费）
         if self.rules.hashes and _ext(p) in (EXE_EXT | DOC_EXT | ARCHIVE_EXT | MAC_EXT | LINUX_EXT | SCRIPT_EXT):
-            digest = verified_digest(p, st, bucket)
-            if not digest:
+            digest = None if st.st_size > HASH_MAX_SIZE else verified_digest(p, st, bucket, ctl._digests)
+            if st.st_size > HASH_MAX_SIZE:
+                ctl.hash_skipped += 1
+            elif not digest:
                 ctl.identity_failed(p)
                 return None
-            if digest in self.rules.hashes:
+            elif digest in self.rules.hashes:
                 ctl.yara_skipped += 1
                 hit = self._finding(p, st, digest, "hash_blocklist", self.rules.hashes[digest], "high")
                 self._adjudicate_finding(hit, [V.ev_hash_blocklist(detail=self.rules.hashes[digest])], None)
@@ -746,7 +761,7 @@ class Engine:
                 desc += " — " + top["desc"][:120]
             if len(rules) > 1:
                 desc += "（另命中 %d 条：%s）" % (len(rules) - 1, "、".join(r["rule"] for r in rules[1:4]))
-            digest = verified_digest(path, st, bucket)
+            digest = verified_digest(path, st, bucket, ctl._digests)
             if not digest:
                 ctl.yara_failed(path, "无法确认扫描文件身份")
                 continue
@@ -869,6 +884,8 @@ class Control:
         self.finished = None
         self.phase = "scanning"      # loading（等待 clamd 就绪）/ scanning / yara（批量规则扫描中）
         self.identity_errors = 0
+        self._digests = {}            # version_key(st) -> sha256，一次扫描内复用（见 verified_digest）
+        self.hash_skipped = 0         # 因超过 HASH_MAX_SIZE 跳过哈希黑名单的文件数
         self.av_checked = 0           # 经 ClamAV 检查的文件数
         self.av_errors = 0
         self.av_error = ""
