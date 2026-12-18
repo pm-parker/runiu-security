@@ -43,19 +43,21 @@ for (const outcome of ['success', 'false', 'throw']) test(`迟到确认 ${outcom
 
 test('安装 ID 立即锁定；弱网只重查同一个任务，卸载后不重排定时器', async () => {
   const a = defer(), b = defer(), replies = [a, b], timers = [], posts = [], reads = []
-  let unmount, poll
+  let unmount
   const m = setup(src('pages/Updates.vue').split('<script setup>')[1].split('</script>')[0], {
-    ref: value => ({ value }), computed: fn => fn, onMounted() {}, onPoll(fn) { poll = fn },
+    ref: value => ({ value }), computed: fn => fn, onMounted() {}, onPoll() {},
     onBeforeUnmount(fn) { unmount = fn }, setTimeout(fn) { timers.push(fn); return timers.length }, clearTimeout() {},
     get(path) { reads.push(path); return replies.shift().promise },
     post(path) { posts.push(path); return { ok: true, data: { id: 'job1' } } }, toast() {},
-  }, 'install,doCheck,job')
-  await m.install(); await m.install(); await m.doCheck(); poll()
-  assert.deepEqual(posts, ['/definitions/install']); assert.equal(m.job.value.id, 'job1')
+  }, 'install,follow,pollJob,job')
+  await m.install(); await m.install()
+  assert.deepEqual(posts, ['/definitions/install'], 'job 锁定后第二次 install 不得重发'); assert.equal(m.job.value.id, 'job1')
   a.resolve({ ok: false, error: { message: 'offline' } }); await new Promise(setImmediate)
-  assert.equal(timers.length, 1); await m.install(); poll(); const late = timers.shift()()
-  assert.deepEqual(reads, ['/definitions/jobs/job1', '/definitions/jobs/job1']); assert.equal(posts.length, 1)
-  unmount(); b.resolve({ ok: true, data: { state: 'running' } }); await late
+  assert.equal(timers.length, 1, '弱网失败只排 1 个退避重查'); await m.install()
+  unmount()   // 先卸载，再让迟到的退避重查触发：不得发请求、不得再排定时器
+  timers.shift()()
+  assert.deepEqual(reads, ['/definitions/jobs/job1'], '卸载后迟到的重查不得再发请求'); assert.equal(posts.length, 1)
+  b.resolve({ ok: true, data: { state: 'running' } }); await new Promise(setImmediate)
   assert.equal(timers.length, 0); assert.equal(m.job.value.state, 'queued')
 })
 
@@ -92,6 +94,29 @@ for (const name of ['Plans', 'Monitor', 'Vault']) test(name + ' 刷新失败仍�
   })
   assert.match(html, /offline/); assert.match(html, /<table[ >]/)
 })
+
+test('更新页：一个「检查并更新」按钮；引擎与病毒库两块；日志只留最新两条（m08306 ②③④）', async () => {
+  const logs = { items: [{ version: '1.2.3', installedAt: 1 }, { version: '1.2.2', installedAt: 2 }, { version: '1.2.1', installedAt: 3 }] }
+  const fields = { defs: { engines: { clamav: { current: '1.4.2', enabled: true }, yara: { current: '1.3.0', enabled: true }, kaspersky: { current: '20.0', enabled: true } },
+      dbVersion: { main: '62', daily: '28211' }, currentVersion: '28211', installedAt: 1 }, logs, check: null, job: null, checking: false,
+    // renderPage 的 setup 直接返回 fields，computed 不会重算：这里给的是真实 computed 应产出的形态
+    recentLogs: logs.items.slice(0, 2),
+    engineRows: [{ key: 'clamav', label: 'ClamAV', current: '1.4.2', enabled: true }, { key: 'yara', label: 'YARA-X', current: '1.3.0', enabled: true }],
+    dbRows: [{ key: 'clamav-db', label: 'ClamAV（main + daily）', current: '62 / 28211' }, { key: 'kaspersky', label: 'Kaspersky Anti-Virus', current: '20.0' }],
+    updateAll() {}, install() {}, pollJob() {}, showLog() {}, fmt: () => '', esc: String }
+  const html = await renderPage('Updates', fields)
+  assert.equal((html.match(/<button[^>]*>[^<]*<[^>]+>检查并更新<\/button>/g) || []).length + (html.match(/<button[^>]*>[^<]*检查并更新/g) || []).length, 1, '只能有一个统一按钮，不再有分开的「检查」/「安装」')
+  assert.equal((html.match(/class="btn primary"/g) || []).length, 1, '只有一个 primary 动作按钮（日志行的「查看日志」是 quiet）')
+  assert.doesNotMatch(html, /病毒库更新|立即安装|检查更新到的新版本/, '旧入口文案不残留')
+  assert.match(html, /<h2>引擎<\/h2>/); assert.match(html, /<h2>病毒库<\/h2>/)
+  assert.match(html, /Kaspersky Anti-Virus/); assert.doesNotMatch(html, /卡巴斯基/)
+  assert.match(html, /62 \/ 28211/, 'ClamAV 库显示 main / daily')
+  assert.equal((html.match(/查看日志/g) || []).length, 2, '只渲染最新两条')
+  assert.doesNotMatch(html, /1\.2\.1/, '第三条旧日志不渲染')
+  assert.match(html, /<h1>更新<\/h1>/)
+  assert.match(readFileSync(new URL('../ui-src/src/App.vue', import.meta.url), 'utf8'), /updates: \['更新', 'mg'\]/, '导航文案同步')
+})
+
 
 test('设置页：第三方签名库不逐库暴露，统一为「增强防护」开关（4.1.5）', async () => {
   // 4.1.1 曾渲染 9 个逐库 checkbox（用户反馈太工程化，m03258 截图）。锁定：不再有 .adm-sig / 逐库勾选，

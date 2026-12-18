@@ -22,6 +22,7 @@
 .ops-actions .btn,.adm-buttons .btn,.ops-command .btn {white-space:nowrap}
 .ops-note,.adm-note {display:flex;align-items:flex-start;gap:8px;color:var(--sub);font-size:13px;padding:12px 0}
 .ops-note svg,.adm-note svg,.ops-dir svg {flex:none;margin-top:2px}
+.ops-note.warn {color:var(--warn,#b45309)}
 .adm-warn {color:var(--warn)}
 .ops-live {display:grid;gap:8px;padding:3px 0 18px;font-variant-numeric:tabular-nums}
 .ops-line,.adm-footer,.adm-line {justify-content:space-between}
