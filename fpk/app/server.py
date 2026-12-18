@@ -12,6 +12,7 @@ import json
 import os
 import signal
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -614,16 +615,22 @@ def _pid_alive(pid):
         return False
 
 
-def _reap_watcher():
-    """回收已退出的 watcher 子进程（非阻塞 waitpid）。不回收 → zombie → kill -0 恒为真 → 永不重启。"""
+def _reap_watcher(wait=0.0):
+    """回收已退出的 watcher 子进程（非阻塞 waitpid）。不回收 → zombie → kill -0 恒为真 → 永不重启。
+    wait>0 时阻塞等它退出：SIGKILL 后进程需要几毫秒才死，立即 poll 拿不到；之前就在这里丢了 _watch_proc → defunct（真机实测 2 个）。"""
     global _watch_proc
     proc = _watch_proc
     if proc is None or proc.returncode is not None:
         return
     try:
-        rc = proc.poll()  # 内部 waitpid(WNOHANG)，退出则设置 returncode
+        if wait > 0:
+            proc.wait(timeout=wait)
+        else:
+            proc.poll()  # 内部 waitpid(WNOHANG)，退出则设置 returncode
+    except subprocess.TimeoutExpired:
+        pass
     except OSError:
-        rc = None
+        pass
     # 注意：这里不删 pid 文件——守护循环要靠它知道“上次拉起的进程是谁”，才能记退出原因/重启次数。由 _note_watcher_exit 负责删。
 
 
@@ -670,7 +677,6 @@ def sync_watcher(force=False):
             if now < wait:
                 return "backoff", {"reason": _watch_state["last_exit_reason"] or "监控进程已退出，等待重试", "retry_in": int(wait - now)}
     _save_json(WATCH_ROOTS, roots)
-    import subprocess  # noqa: PLC0415 - 仅此处需要
     try:
         with open(os.path.join(DATA_DIR, "watcher.log"), "ab") as lf:
             p = subprocess.Popen([sys.executable, os.path.join(APP_DEST, "watcher.py"), WATCH_ROOTS, WATCH_QUEUE, WATCH_PID, WATCH_STATE],
@@ -722,7 +728,7 @@ def _stop_watcher():
                 os.kill(pid, signal.SIGKILL)
             except OSError:
                 pass
-        _reap_watcher()
+        _reap_watcher(wait=1.0)   # SIGKILL 后必须真的 wait 到，否则下面 _watch_proc=None 一覆盖就是 defunct（真机实测 2 个）
     _watch_proc = None
     try:
         os.unlink(WATCH_PID)
@@ -1319,8 +1325,22 @@ class Handler(BaseHTTPRequestHandler):
             cc = "public, max-age=604800, immutable"
         self.send_header("Cache-Control", cc)
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.end_headers()
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            # 客户端超时/切页断开（前端 fetch 8s 超时、WebView 刷新）：正常现象，不是错误。
+            # 之前每 10s 轮询断一次就往 defend.log 写一整页栈（真机 367KB 日志大半是这个）。
+            self.close_connection = True
+
+    def handle(self):
+        # BaseHTTPRequestHandler.handle 在 handle_one_request 抛 TimeoutError/OSError 时直接往上抛，
+        # ThreadingMixIn 每请求一线程 → 线程带异常退出 + 每次往 stderr 打栈。这里收掉并关连接。
+        try:
+            super().handle()
+        except OSError:
+            # BrokenPipe / ConnectionReset / socket.timeout 都是 OSError 子类：客户端断开或超时，不是服务端错误
+            self.close_connection = True
 
     def _json(self, obj, code=200):
         self._send(code, obj)
