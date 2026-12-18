@@ -45,6 +45,15 @@ class ThrottledRecord(unittest.TestCase):
         self.assertEqual(len(self.store.items), 100, "内存里必须 100 条都在")
         self.assertTrue(self.store._dirty)
 
+    def test_fresh_boot_monotonic_below_interval_still_saves_first(self):
+        """CI runner 新开机 monotonic() 可能 < 1.0：之前 _last_save=0.0 导致首条也不落盘（真踩过）。"""
+        with mock.patch.object(detmod, "DETECTIONS_FLUSH_INTERVAL", 1000.0), \
+             mock.patch.object(detmod.time, "monotonic", return_value=0.3), \
+             mock.patch.object(self.store, "save") as save:
+            self.store.record(_finding(1), source="scan")
+            self.store.record(_finding(2), source="scan")
+        self.assertEqual(save.call_count, 1, "monotonic=0.3 时首条仍应立即落盘")
+
     def test_flush_writes_pending(self):
         with mock.patch.object(detmod, "DETECTIONS_FLUSH_INTERVAL", 1000.0):
             for i in range(50):

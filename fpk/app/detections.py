@@ -85,7 +85,7 @@ class DetectionStore:
         self.lock = threading.RLock()
         self.items = {}      # id -> detection
         self.order = []      # id 按检出时间升序
-        self._last_save = 0.0   # monotonic，0 = 从未写过（首次 record 立即落盘）
+        self._last_save = None   # monotonic；None = 从未写过（首次 record 立即落盘。不能假定 monotonic()>interval：新开机 VM 可能 <1s）
         self._dirty = False     # 节流期间攒下的未落盘变更
         self.load()
 
@@ -136,7 +136,7 @@ class DetectionStore:
         窗口内的变更只置 _dirty，由 flush()（扫描结束/周期循环/进程退出）或任何一次同步 _persist 兜底。
         不用后台线程：test_reconcile_no_change_no_save 断言无变化时 save 不被调用，线程会让它变 flaky。"""
         with self.lock:
-            if time.monotonic() - self._last_save < DETECTIONS_FLUSH_INTERVAL:
+            if self._last_save is not None and time.monotonic() - self._last_save < DETECTIONS_FLUSH_INTERVAL:
                 self._dirty = True
                 return
         self._persist()
