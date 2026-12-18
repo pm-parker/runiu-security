@@ -62,3 +62,32 @@ test('设置初载和保存回执保留较新的草稿', async () => {
   resolve({ ok: true, data: { ...response, maxFileMiB: 131 } }); await saved
   assert.equal(m.saved.value.maxFileMiB, 131); assert.equal(m.draft.maxFileMiB, 150); assert.ok(m.dirty.value)
 })
+test('翻页器固定在 panel-head、页大小 50、跳页逐页取游标且单次最多前进 50 页', async () => {
+  const text = src('pages/Threats.vue')
+  assert.match(text, /limit: String\(PAGE_SIZE\)/); assert.match(text, /const PAGE_SIZE = 50\b/)
+  // 翻页器必须在 panel-head 内（固定不滚），不再挂在列表底部的 adm-count
+  const head = text.match(/<div class="panel-head">([\s\S]*?)<\/div>\s*<div v-if="scanId"/)?.[1] ?? ''
+  assert.match(head, /class="adm-pager"/, '翻页器要在 panel-head 里')
+  assert.doesNotMatch(text, /class="adm-count"/, '底部旧翻页器已移除')
+  const r = router('#threats'), requests = [], toasts = []
+  const m = setup('pages/Threats.vue', { ...r, onPoll() {}, num: String, toast(t) { toasts.push(t) }, refreshActive() {},
+    get(url) { return new Promise(resolve => requests.push({ params: new URL(url, 'http://local').searchParams, resolve })) },
+    post() { return { ok: true, data: {} } }, confirm() {},
+  }, 'turn,jump,jumpTo,page,next,totalPages,f')
+  const reply = (i, cursor) => requests[i].resolve({ ok: true, data: { items: [], filtered: 1682, nextCursor: cursor } })
+  assert.equal(requests[0].params.get('limit'), '50'); reply(0, 'c1'); await tick()
+  assert.equal(m.totalPages.value, 34, '1682 / 50 → 34 页')
+  m.jumpTo.value = '3'; const j = m.jump()                    // 0 → 2：逐页拿 c1、c2；每步让出一拍再回包
+  await tick(); assert.equal(requests[1].params.get('cursor'), 'c1'); reply(1, 'c2')
+  await tick(); assert.equal(requests[2].params.get('cursor'), 'c2'); reply(2, 'c3')
+  await j; assert.equal(m.page.value, 2)
+  m.jumpTo.value = '1'; const back = m.jump()                  // 回退：游标已有，直接 loadPage(0)（无 cursor）
+  await tick(); assert.equal(requests.at(-1).params.has('cursor'), false); reply(requests.length - 1, 'c1')
+  await back; assert.equal(m.page.value, 0)
+  // 单次前进上限：filtered 很大时直接拒绝
+  const m2 = setup('pages/Threats.vue', { ...r, onPoll() {}, num: String, toast(t) { toasts.push(t) }, refreshActive() {},
+    get() { return { ok: true, data: { items: [], filtered: 100000, nextCursor: 'x' } } }, post() {}, confirm() {},
+  }, 'jump,jumpTo,page,totalPages')
+  await tick(); assert.equal(m2.totalPages.value, 2000); m2.jumpTo.value = '60'; await m2.jump()   // 等初始 load 把 filtered 写入
+  assert.match(toasts.at(-1), /最多 50 页/)
+})

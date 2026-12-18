@@ -79,6 +79,14 @@ html.embedded .wb-page:has(> .adm-fixscroll) > :is(.ops-panel, .adm-panel):last-
 html.embedded .wb-page:has(> .ops-fixscroll) > :is(.ops-panel, .adm-panel):last-child > :not(:is(.ops-fixscroll, .adm-fixscroll)),
 html.embedded .wb-page:has(> .adm-fixscroll) > :is(.ops-panel, .adm-panel):last-child > :not(:is(.ops-fixscroll, .adm-fixscroll)) { flex: none }
 
+/* 威胁记录翻页器：挂在 panel-head 里（固定不滚），页大小 50 条列表在内滚容器里一屏可见 */
+.adm-pager { display: flex; align-items: center; gap: 8px; margin-left: auto; flex-wrap: wrap; justify-content: flex-end; font-size: 12px }
+.adm-pager .muted { white-space: nowrap }
+.adm-jump { display: inline-flex; gap: 4px; margin-left: 6px }
+.adm-jump input { width: 64px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 2px; font: inherit; text-align: center }
+.adm-jump input:focus { outline: 2px solid var(--accent, #2563eb); outline-offset: -1px }
+@media (max-width: 650px) { .adm-pager { width: 100%; justify-content: flex-start; margin-left: 0 } }
+
 /* Scan 历史 / Updates 更新日志：只限列表容器（页面其他部分照常滚动）*/
 /* --- Updates 页：按引擎 current → available --- */
 .engine-rows { display: flex; flex-direction: column; gap: 4px; margin: 8px 0 2px; font-size: 13px }
