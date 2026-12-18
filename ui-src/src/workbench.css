@@ -58,6 +58,33 @@
 .adm-tag {font-size:12px;color:var(--sub);border:1px solid var(--line);padding:2px 8px;border-radius:3px;white-space:nowrap}
 .adm-sha {max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
 .adm-line-last {border-top:1px solid var(--line);margin-top:4px;padding-top:12px}
+
+/* ===== 列表页固定头 + 内部滚动（用户 m07970 四张截图）=====
+   嵌入模式唯一滚动容器是 main.page；列表长时 page-heading/批量操作/筛选/表头全被卷走。
+   Monitor/Threats：页头区固定、列表 panel 吃掉剩余高度内滚；Scan/Updates：仅列表容器限高内滚，页面其余照常滚。 */
+html.embedded main.page:has(.ops-fixscroll),
+html.embedded main.page:has(.adm-fixscroll) { overflow: hidden }
+
+.ops-fixscroll, .adm-fixscroll { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable }
+.ops-fixscroll thead th, .adm-fixscroll thead th,
+.capped-scroll thead th { position: sticky; top: 0; z-index: 2; box-shadow: 0 1px 0 var(--line) }
+
+/* Monitor / Threats：页内 flex 布局，最后一个 panel 撑满 */
+html.embedded .wb-page:has(> .ops-fixscroll),
+html.embedded .wb-page:has(> .adm-fixscroll) { flex: 1; min-height: 0; display: flex; flex-direction: column }
+html.embedded .wb-page:has(> .ops-fixscroll) > *,
+html.embedded .wb-page:has(> .adm-fixscroll) > * { flex: none }
+html.embedded .wb-page:has(> .ops-fixscroll) > :is(.ops-panel, .adm-panel):last-child,
+html.embedded .wb-page:has(> .adm-fixscroll) > :is(.ops-panel, .adm-panel):last-child { flex: 1; min-height: 200px; display: flex; flex-direction: column; overflow: hidden }
+html.embedded .wb-page:has(> .ops-fixscroll) > :is(.ops-panel, .adm-panel):last-child > :not(:is(.ops-fixscroll, .adm-fixscroll)),
+html.embedded .wb-page:has(> .adm-fixscroll) > :is(.ops-panel, .adm-panel):last-child > :not(:is(.ops-fixscroll, .adm-fixscroll)) { flex: none }
+
+/* Scan 历史 / Updates 更新日志：只限列表容器（页面其他部分照常滚动）*/
+.capped-scroll { overflow: auto; overscroll-behavior: contain; max-height: min(56vh, 560px); scrollbar-gutter: stable }
+@media(max-width:650px){
+ .capped-scroll { max-height: 60vh }
+ html.embedded .wb-page:has(> .adm-fixscroll) > :is(.ops-panel, .adm-panel):last-child { min-height: 160px }
+}
 @media(max-width:650px){.adm-sigs {grid-template-columns:1fr}}
 @media(max-width:650px){
  .ops-command {grid-template-columns:20px minmax(0,1fr) auto;gap:3px 10px}.ops-icon {grid-column:1}.ops-command .btn {grid-column:3;grid-row:1/3}.ops-range {grid-column:2;font-size:12px}.ops-range small {display:inline;margin-inline-start:5px}

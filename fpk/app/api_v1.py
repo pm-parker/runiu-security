@@ -1220,7 +1220,8 @@ def update_logs(srv, q):
         if not notes:
             notes.append("%s：已是最新" % eng)
         items.append({
-            "version": str(h.get("version") or h.get("daily") or ""),
+            # 旧版更新记录没存 version/daily（4.2.9 之前），回退空串会让 UI 显示空标题（真机 4.2.10「20261213」条目）
+            "version": str(h.get("version") or h.get("daily") or "（版本未记录）"),
             "installedAt": rfc3339(h.get("ts")),
             "notes": notes,
         })

@@ -127,7 +127,7 @@ function showLog(l) {
       <div class="panel-head"><div><h2>更新日志</h2><p>选择版本查看更新内容。</p></div></div>
       <Empty v-if="logs.loading" title="加载中" />
       <Empty v-else-if="!logs.items.length" title="暂无更新日志" body="安装更新后将在此记录变更。" />
-      <div v-else><div v-for="(l, i) in logs.items" :key="i" class="adm-line"><div><strong class="mono">{{ l.version }}</strong><small>{{ fmt(l.installedAt) }}</small></div><button type="button" class="btn quiet" @click="showLog(l)"><Ic k="history" :n="14" />查看日志</button></div></div>
+      <div v-else class="capped-scroll"><div v-for="(l, i) in logs.items" :key="i" class="adm-line"><div><strong class="mono">{{ l.version || '（版本未记录）' }}</strong><small>{{ fmt(l.installedAt) }}</small></div><button type="button" class="btn quiet" @click="showLog(l)"><Ic k="history" :n="14" />查看日志</button></div></div>
     </section>
   </div>
 </template>

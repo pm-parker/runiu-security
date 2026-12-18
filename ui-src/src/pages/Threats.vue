@@ -268,7 +268,7 @@ async function ignoreMany(ids, scope = '本页') {
       <Empty v-else-if="all.err" title="加载失败" :body="all.err" retry-label="重试" @retry="load" />
       <Empty v-else-if="!rows.length && (f.q || scanId || f.source || f.status)" title="没有匹配的记录" body="请更换关键词或清除筛选条件。" />
       <Empty v-else-if="!rows.length" title="暂无威胁记录" body="监控或扫描检出威胁后，会在这里留下记录。" />
-      <div v-else class="table-wrap adm-scroll"><table class="adm-table"><thead><tr>
+      <div v-else class="table-wrap adm-scroll adm-fixscroll"><table class="adm-table"><thead><tr>
         <th class="adm-chk"><input type="checkbox" aria-label="全选当前列表中的待处置项" :checked="rows.filter(isOpen).length > 0 && selectedRows.length === rows.filter(isOpen).length" @change="toggleAll"></th>
         <th>文件 / 原路径</th><th>检出名 / 方式</th><th>来源</th><th>检出时间</th><th>处置</th><th>操作</th></tr></thead>
         <tbody><tr v-for="t in rows" :key="t.id" :class="{ 'is-open': isOpen(t), 'is-dim': !isOpen(t) }">
