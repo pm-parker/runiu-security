@@ -84,6 +84,19 @@ html:not(.embedded) .wb-page.is-fixscroll > :is(.ops-panel, .adm-panel):last-chi
 .adm-jump input:focus { outline: 2px solid var(--accent, #2563eb); outline-offset: -1px }
 @media (max-width: 650px) { .adm-pager { width: 100%; justify-content: flex-start; margin-left: 0 } }
 
+/* 未授权引导横幅（m09292）：全页顶部常驻，直到飞牛授权目录（overview 轮询自动消失）*/
+.auth-banner { display: flex; align-items: center; gap: 12px; padding: 10px var(--inset); font-size: 13px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line) }
+.auth-banner > svg { flex: none }
+.auth-banner.off { color: #7a2e0e; background: #fbeee6; border-color: #e9c7b5 }
+.auth-banner.warn { color: var(--warn, #b45309); background: #f6efdf; border-color: #e0d3b4 }
+.auth-copy { flex: 1; min-width: 0 }
+.auth-copy strong { font-weight: 600 }
+.auth-copy p { margin: 2px 0 0; color: inherit; opacity: .9 }
+.auth-guide { font-family: var(--mono, ui-monospace, monospace); font-size: 12px; user-select: all }
+.auth-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end }
+.auth-actions .btn { white-space: nowrap }
+@media (max-width: 760px) { .auth-banner { flex-wrap: wrap } .auth-actions { width: 100%; justify-content: flex-start } }
+
 /* Scan 历史 / Updates 更新日志：只限列表容器（页面其他部分照常滚动）*/
 /* --- Updates 页：按引擎 current → available --- */
 .engine-rows { display: flex; flex-direction: column; gap: 4px; margin: 8px 0 2px; font-size: 13px }

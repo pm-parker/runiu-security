@@ -2,8 +2,9 @@
 /* 儒牛安全 · 银雾版窗口外壳：烟灰顶栏（三项主导航）+ 二级栏 + 跨页任务条 + 页脚 + 对话框 + toast */
 import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { useRoute, goto } from './router.js'
-import { store, scanTerminal, showTaskSlot, MODE_LABEL, refreshActive, bootstrap, stopPoll, scanControl, scanCommandText, scanControlHint, modal, useToasts, dlg, closeModal, _dlgConfirm, icon, esc, fmt, fmtNext } from './core.js'
+import { store, scanTerminal, showTaskSlot, MODE_LABEL, refreshActive, bootstrap, stopPoll, scanControl, scanCommandText, scanControlHint, modal, useToasts, dlg, closeModal, _dlgConfirm, icon, esc, fmt, fmtNext, toast } from './core.js'
 import { get, EMBEDDED } from './api.js'
+import Ic from './components/Ic.vue'
 
 /* 嵌入模式：飞牛应用窗口内（网关前缀），去假桌面舞台；独立打开保留原型预览 */
 if (EMBEDDED) document.documentElement.classList.add('embedded')
@@ -34,6 +35,23 @@ const toasts = useToasts()
 const active = computed(() => store.active && !scanTerminal(store.active) ? store.active : null)
 const activePct = computed(() => typeof active.value?.progressPercent === 'number' ? Math.max(0, Math.min(100, Math.round(active.value.progressPercent))) : null)
 const pageTitle = computed(() => ROUTES[view.value]?.[0] || '总览')
+/* 未授权引导横幅（m09292）：授权目录为空时全页顶部常驻，直到用户在飞牛授权（overview 轮询会自动消失）。
+   飞牛没给应用内跳转「应用访问权限」的 API，只能 window.open 到应用中心 + 可复制文字指引兑底。 */
+const authBanner = computed(() => {
+  const a = store.overview?.authorization
+  if (!a || a.authorized) return null
+  if (!a.fnosApi) return { tone: 'warn', title: '无法读取飞牛授权目录', lead: '飞牛应用接口不可用，请到应用中心确认 Runiu Antivirus 状态正常。', guide: '应用中心 → Runiu Antivirus → 设置 → 应用访问权限', url: a.appcenterUrl, dismissible: false }
+  return { tone: 'off', title: '监控未生效：尚未授权目录', lead: '授权后落地监控、扫描和隔离才会工作。', guide: a.guide, url: a.appcenterUrl, dismissible: true }
+})
+const authDismissed = ref(false)
+function openAppcenter() {
+  const a = store.overview?.authorization
+  if (!a?.appcenterUrl) return
+  window.open(a.appcenterUrl, '_blank', 'noopener')
+}
+async function copyGuide() {
+  try { await navigator.clipboard.writeText(authBanner.value?.guide || ''); toast('已复制授权路径') } catch { toast('复制失败，请手动记下路径') }
+}
 const nodeInfo = computed(() => {
   const o = store.overview
   return {
@@ -137,6 +155,16 @@ onBeforeUnmount(() => { activityGeneration++; stopPoll(); if (visibleHandler) do
           {{ t.label }}<small v-if="t.key === 'vault' && store.quarantineCount">{{ store.quarantineCount }}</small>
         </button>
       </nav>
+
+      <div v-if="authBanner && !(authDismissed && authBanner.dismissible)" class="auth-banner" :class="authBanner.tone" role="status" aria-live="polite" id="auth-banner">
+        <Ic k="alert" :n="18" />
+        <div class="auth-copy"><strong>{{ authBanner.title }}</strong><p>{{ authBanner.lead }}</p><p class="auth-guide">{{ authBanner.guide }}</p></div>
+        <div class="auth-actions">
+          <button type="button" class="btn" @click="openAppcenter">打开应用中心</button>
+          <button type="button" class="btn quiet" @click="copyGuide">复制路径指引</button>
+          <button v-if="authBanner.dismissible" type="button" class="btn quiet" aria-label="暂不提醒" @click="authDismissed = true">暂不提醒</button>
+        </div>
+      </div>
 
       <div v-if="showTaskSlot()" class="task-slot"><div v-if="active" class="task-strip" id="mini-task" aria-label="当前扫描">
         <div class="task-caption" v-html="icon('scan', 16)"></div>
