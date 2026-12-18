@@ -18,11 +18,14 @@ const scanId = computed(() => route.query.scanId || '')
 watch(() => [scanId.value, route.query.status], ([id, status], old) => {
   if (!old || id !== old[0] || status !== old[1]) f.value = { q: '', source: '', status: status ?? (id ? '' : 'open') }
 }, { immediate: true })
+const PAGE_SIZE = 50   // 游标分页页大小。之前 200 条撑满内滚容器、翻页器被挤到可视区外（用户 m08306 截图：1682 条待处置看不到下一页）
 const page = ref(0), next = ref(''), moving = ref(false), selected = ref(new Set())
+const totalPages = computed(() => Math.max(1, Math.ceil((all.filtered || 0) / PAGE_SIZE)))
+const jumpTo = ref('')
 const all = reactive({ items: [], filtered: 0, loading: true, err: '', refreshFailed: '', loadedAt: null })
 let cursors = [''], seq = 0
 const filters = computed(() => {
-  const params = new URLSearchParams({ limit: '200' })
+  const params = new URLSearchParams({ limit: String(PAGE_SIZE) })
   for (const [k,v] of Object.entries({ ...f.value, q: f.value.q.trim(), scanId: scanId.value })) if (v) params.set(k,v)
   return params.toString()
 })
@@ -54,6 +57,20 @@ function turn(delta) {
   if (delta > 0) cursors[page.value + 1] = next.value
   moving.value = true
   return loadPage(page.value + delta)
+}
+async function jump() {
+  const target = Math.min(totalPages.value, Math.max(1, parseInt(jumpTo.value, 10) || 1))
+  jumpTo.value = ''
+  if (target === page.value + 1 || moving.value || busy.value) return
+  if (target < page.value + 1) { cursors = cursors.slice(0, target); await loadPage(target - 1); return }   // 回退：cursor 已有
+  if (target - page.value - 1 > 50) { toast('只能逐页前进，单次最多 50 页', 'warn'); return }
+  moving.value = true
+  for (let p = page.value; p < target - 1; p++) {          // 前进：逐页取 nextCursor，直到目标页
+    cursors[p + 1] = next.value
+    await loadPage(p + 1)
+    if (!next.value) break
+  }
+  moving.value = false
 }
 watch(filters, reset, { immediate: true })
 const busy = ref('')            // 正在处置的 id 或 'all'
@@ -255,6 +272,12 @@ async function ignoreMany(ids, scope = '本页') {
           <button type="button" class="btn quiet" :disabled="!!busy || !selectedRows.length" @click="ignoreMany(selectedRows.map((t) => t.id))">忽略所选</button>
           <button type="button" class="btn quiet" :disabled="!selectedRows.length" @click="selected = new Set()">取消选择</button>
         </div>
+        <nav v-if="all.loadedAt && rows.length" class="adm-pager" aria-label="翻页">
+          <span class="muted">第 <b>{{ num(page + 1) }}</b> / {{ num(totalPages) }} 页 · 筛选共 {{ num(all.filtered) }} 条</span>
+          <button type="button" class="btn quiet sm" :disabled="!page || moving || !!busy" @click="turn(-1)">上一页</button>
+          <button type="button" class="btn quiet sm" :disabled="!next || moving || !!busy" @click="turn(1)">下一页</button>
+          <form class="adm-jump" @submit.prevent="jump"><input v-model="jumpTo" inputmode="numeric" aria-label="跳转到页" :placeholder="'1-' + num(totalPages)"><button type="submit" class="btn quiet sm" :disabled="moving || !!busy">跳转</button></form>
+        </nav>
       </div>
       <div v-if="scanId" class="adm-toolbar"><span>任务范围：{{ scanId }}</span><button type="button" class="btn quiet" @click="goto('threats', { status: f.status })">清除任务范围</button></div>
       <div class="adm-toolbar">
@@ -288,10 +311,6 @@ async function ignoreMany(ids, scope = '本页') {
             <button type="button" class="btn quiet sm" @click="detail(t)"><Ic k="eye" :n="14" />详情</button>
           </td>
         </tr></tbody></table>
-      </div>
-      <div v-if="all.loadedAt" class="adm-count">第 {{ page + 1 }} 页 · 本页 {{ num(rows.length) }} 条，筛选共 {{ num(all.filtered) }} 条
-        <button type="button" class="btn quiet" :disabled="!page || moving || !!busy" @click="turn(-1)">上一页</button>
-        <button type="button" class="btn quiet" :disabled="!next || moving || !!busy" @click="turn(1)">下一页</button>
       </div>
     </section>
   </div>
