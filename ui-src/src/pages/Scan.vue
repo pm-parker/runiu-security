@@ -65,7 +65,7 @@ onMounted(history.load)
 const pct = computed(() => progressOf(active.value))
 const scopeLabel = (s) => s.mode === 'custom' ? (s.resolvedDisplayPaths?.[0] || '指定目录') : MODE_LABEL[s.mode]
 /* 历史行的引擎列：用任务启动时的快照，不读当前设置（用户 m06438 ③：只显示 ClamAV，卡巴斯基无处可见） */
-const enginesOf = (s) => { const sp = s.snapshot || {}; const n = [sp.kaspersky && '卡巴斯基', sp.clamav && 'ClamAV', sp.yaraX && 'YARA-X'].filter(Boolean); return n.length ? n.join(' + ') : '—' }
+const enginesOf = (s) => { const sp = s.snapshot || {}; const n = [sp.kaspersky && 'Kaspersky', sp.clamav && 'ClamAV', sp.yaraX && 'YARA-X'].filter(Boolean); return n.length ? n.join(' + ') : '—' }
 
 /* 真 modal 同步：state 开合 → showModal()/close()（open 属性会挤占文档流） */
 const scanPickerDlg = ref(null)
@@ -107,7 +107,7 @@ watch(() => picker.open, (v) => {
         <div class="ops-file mono">{{ active.currentFilePath || (active.state === 'queued' ? '正在排队…' : '正在枚举文件…') }}</div>
         <p v-if="coverageNotice(active)" class="ops-note adm-warn">{{ coverageNotice(active) }}</p>
         <div class="ops-counts">已处理 <b>{{ num(active.scannedFiles) }}</b> 跳过 <b>{{ num(active.skippedFiles) }}</b> 检出 <b>{{ active.detectedFiles }}</b></div>
-        <div class="ops-counts" v-if="active.snapshot">引擎 <b>{{ [active.snapshot.kaspersky && '卡巴斯基', active.snapshot.clamav && 'ClamAV', active.snapshot.yaraX && 'YARA-X'].filter(Boolean).join(' + ') || '无' }}</b> 单文件上限 <b>{{ active.snapshot.maxFileMiB }} MiB</b></div>
+        <div class="ops-counts" v-if="active.snapshot">引擎 <b>{{ [active.snapshot.kaspersky && 'Kaspersky', active.snapshot.clamav && 'ClamAV', active.snapshot.yaraX && 'YARA-X'].filter(Boolean).join(' + ') || '无' }}</b> 单文件上限 <b>{{ active.snapshot.maxFileMiB }} MiB</b></div>
       </div>
       <Empty v-else-if="!store.ready" title="加载中" />
       <Empty v-else title="当前没有扫描任务" body="从上方选择一种扫描方式开始。" />

@@ -329,7 +329,7 @@ class KasperskySettingsTest(unittest.TestCase):
         srv.engine_yara.db_version.return_value = {"version": "2026-01-01"}
         srv._pkg_version.return_value = "4.2.0"
         engines = api_v1.components(srv)["engines"]
-        k = next(e for e in engines if e["name"] == "卡巴斯基反病毒引擎")
+        k = next(e for e in engines if e["name"] == "Kaspersky Anti-Virus")
         self.assertEqual(k["runtimeState"], "disabled", "默认关闭时关于页必须显示已停用")
 
     def test_components_survives_kvrt_failure(self):
@@ -342,7 +342,7 @@ class KasperskySettingsTest(unittest.TestCase):
         srv._pkg_version.return_value = "4.2.0"
         srv.engine_kvrt.status.side_effect = RuntimeError("engine dir broken")
         engines = api_v1.components(srv)["engines"]
-        k = next(e for e in engines if e["name"] == "卡巴斯基反病毒引擎")
+        k = next(e for e in engines if e["name"] == "Kaspersky Anti-Virus")
         self.assertEqual(k["runtimeState"], "failed")
         self.assertEqual(k["version"], "")
 

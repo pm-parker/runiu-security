@@ -80,6 +80,14 @@ html.embedded .wb-page:has(> .ops-fixscroll) > :is(.ops-panel, .adm-panel):last-
 html.embedded .wb-page:has(> .adm-fixscroll) > :is(.ops-panel, .adm-panel):last-child > :not(:is(.ops-fixscroll, .adm-fixscroll)) { flex: none }
 
 /* Scan 历史 / Updates 更新日志：只限列表容器（页面其他部分照常滚动）*/
+/* --- Updates 页：按引擎 current → available --- */
+.engine-rows { display: flex; flex-direction: column; gap: 4px; margin: 8px 0 2px; font-size: 13px }
+.engine-row { display: grid; grid-template-columns: 96px 1fr auto; gap: 12px; align-items: baseline; padding: 4px 0; border-bottom: 1px dashed var(--line) }
+.engine-row:last-child { border-bottom: 0 }
+.engine-name { color: var(--muted, #6b7280) }
+.engine-cur { overflow-wrap: anywhere }
+.engine-new { color: var(--warn, #b45309); font-weight: 600 }
+
 .capped-scroll { overflow: auto; overscroll-behavior: contain; max-height: min(56vh, 560px); scrollbar-gutter: stable }
 @media(max-width:650px){
  .capped-scroll { max-height: 60vh }

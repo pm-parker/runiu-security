@@ -115,7 +115,17 @@ function showLog(l) {
           <p v-if="jobRetry" class="muted">网络不稳定，正在重试连接（第 {{ jobRetry }} 次）…</p>
         </div>
         <div v-else-if="checkFailed" class="ops-note"><Ic k="alert" :n="16" /><span>检查失败：{{ check.error?.message || '上游不可达' }}。这不代表病毒库已是最新，请稍后重试。</span></div>
-        <div v-else class="ops-note"><Ic :k="available ? 'refresh' : 'info'" :n="16" /><span>{{ available ? `可更新至 ${check.availableVersion}。` : check ? '病毒库已是最新版本。' : '检查 ClamAV 病毒库与 YARA 规则库是否有更新。' }}</span></div>
+        <div v-else class="ops-note"><Ic :k="available ? 'refresh' : 'info'" :n="16" /><span>{{ available ? `可更新至 ${check.availableVersion}。` : check ? '病毒库已是最新版本。' : '检查 ClamAV 病毒库、YARA 规则库与 Kaspersky 病毒库是否有更新。' }}</span></div>
+        <!-- PR-C：按引擎显示 current → available（用户 m08192：Kaspersky 用英文，不用中文描述）-->
+        <div v-if="check?.engines" class="engine-rows">
+          <div v-for="(e, k) in check.engines" :key="k" class="engine-row">
+            <span class="engine-name">{{ lbl(k) }}</span>
+            <span class="mono engine-cur">{{ e.current || '—' }}</span>
+            <span v-if="e.disabled" class="muted">未开启</span>
+            <span v-else-if="e.updateAvailable" class="engine-new">→ {{ e.available || '有新版本' }}</span>
+            <span v-else class="muted">已最新</span>
+          </div>
+        </div>
         <div class="adm-buttons">
           <button type="button" class="btn" :class="available ? '' : 'primary'" :disabled="checking || installing || !!job" @click="doCheck"><Ic k="refresh" :n="16" />{{ checking ? '检查中…' : '检查更新' }}</button>
           <button v-if="available" type="button" class="btn primary" :disabled="checking || installing || !!job" @click="install"><Ic k="download" :n="16" />{{ installing ? '提交中…' : '更新病毒库' }}</button>

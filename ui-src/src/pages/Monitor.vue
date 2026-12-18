@@ -28,19 +28,19 @@ function blocked(w) {
 const effectiveCount = computed(() => list.items.filter((w) => !blocked(w)).length)
 
 /* 卡巴斯基落地补扫状态（PR-B）：KVRT 启动开销 ~15s，不能在 2s drain 里同步跑，由独立线程攒批异步补扫。
-   只在卡巴斯基开着时显示一行：队列 / 补扫中 / 上次结果 / 跳过的大目录 / 错误。 */
+   只在Kaspersky开着时显示一行：队列 / 补扫中 / 上次结果 / 跳过的大目录 / 错误。 */
 const kvrt = ref({ on: false, warn: false })
 const kvrtLine = computed(() => {
   const k = kvrt.value
   if (!k.on) return ''
-  if (k.error) return `卡巴斯基补扫出错：${k.error}`
-  if (k.running) return `卡巴斯基补扫中（${k.dirs || 0} 个目录）…`
+  if (k.error) return `Kaspersky补扫出错：${k.error}`
+  if (k.running) return `Kaspersky补扫中（${k.dirs || 0} 个目录）…`
   const bits = []
   if (k.queued) bits.push(`待补扫 ${k.queued} 个文件`)
   if (k.skipped) bits.push(`跳过 ${k.skipped} 个大目录（>${k.max} 个文件，请手动扫描）`)
   if (k.hits) bits.push(`上次补扫检出 ${k.hits} 个`)
   if (k.rounds) bits.push(`已补扫 ${k.rounds} 轮`)
-  return bits.length ? `卡巴斯基落地补扫：${bits.join(' · ')}` : '卡巴斯基落地补扫：待命'
+  return bits.length ? `Kaspersky落地补扫：${bits.join(' · ')}` : 'Kaspersky落地补扫：待命'
 })
 async function loadKvrtStatus() {
   const r = await get('/status')

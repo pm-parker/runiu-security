@@ -25,6 +25,7 @@ import api_v1  # noqa: E402
 
 def _srv(cur_daily="27000", cur_yara="v1.2.0"):
     s = Mock()
+    s.settings.return_value = {"engine_kvrt": False}   # Kaspersky 默认关：不参与检查（PR-C）
     s.clamd.db_version.return_value = {"daily": cur_daily}
     s.engine_yara.db_version.return_value = {"version": cur_yara}
     s.clamd.latest_daily.return_value = "27100"
