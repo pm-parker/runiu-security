@@ -162,3 +162,13 @@ class ServerTransport(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ServerHeaderVersion(unittest.TestCase):
+    """启动日志/Server 头不能写死 "3.0"：真机 defend.log 53 行 "fnos-sec 3.0 listening" 无法分辨是哪一代。"""
+
+    def test_server_header_matches_package_version(self):
+        # 不读 APP/VERSION：别的测试可能把 APP_DEST 指到沙箱目录；只锁「头 = 当前 _pkg_version()」这个关系
+        self.assertEqual(server.Handler.server_version, "fnos-sec/" + server._pkg_version())
+        self.assertNotEqual(server.Handler.server_version, "fnos-sec/3.0", "不能写死旧版本")
+        self.assertEqual(server.Handler.sys_version, "")
