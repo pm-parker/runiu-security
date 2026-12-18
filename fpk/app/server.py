@@ -1154,7 +1154,18 @@ def update_all(source="manual"):
             summary = (summary + "；" if summary else "") + "、".join(names[k] for k in fail) + " 更新失败"
         _upd_set(running=False, finished=int(time.time()), stage="done", summary=summary)
 
-    threading.Thread(target=run, daemon=True, name="update-all").start()
+    def run_guarded():
+        try:
+            run()
+        except Exception as e:  # noqa: BLE001 - 与 av_update 同理：不能让 running 卡 True
+            traceback.print_exc()
+            try:
+                _append_history({"kind": "update_all_failed", "source": source, "error": str(e)[:300]})
+            except Exception:  # noqa: BLE001 - 兑底路径不能再抛，否则线程带异常退出
+                traceback.print_exc()
+            _upd_set(running=False, finished=int(time.time()), stage="done", summary="更新失败：" + str(e)[:160])
+
+    threading.Thread(target=run_guarded, daemon=True, name="update-all").start()
     return True, snap
 
 
@@ -1177,19 +1188,31 @@ def av_update(source="manual"):
 
     def _run():
         lines = _av_update_state["log"]
-        ok, out = clamd.update(on_log=lambda l: (lines.append(l), None)[1])
-        with _av_lock:
-            _av_update_state.update(running=False, finished=int(time.time()), last_ok=ok, last_result={k: v for k, v in out.items() if k != "log"})
-        if ok:
-            _append_history({"kind": "av_update", "source": source, "changed": out.get("changed", 0), "secs": out.get("secs")})
-            # 更新后让 clamd 重载（RELOAD 比重启快；若之前没在跑则不拉起，按需启动）
-            if was_running and clamd.ping():
-                try:
-                    clamd.reload()
-                except OSError:
-                    pass
-        else:
-            _append_history({"kind": "av_update_failed", "source": source, "error": (out or {}).get("error", "?")})
+        try:
+            ok, out = clamd.update(on_log=lambda l: (lines.append(l), None)[1])
+        except Exception as e:  # noqa: BLE001 - freshclam 路径/权限/磁盘等非 OSError：不能让 running 卡 True
+            ok, out = False, {"error": "%s: %s" % (e.__class__.__name__, str(e)[:200])}
+            traceback.print_exc()
+        try:
+            with _av_lock:
+                _av_update_state.update(running=False, finished=int(time.time()), last_ok=ok, last_result={k: v for k, v in out.items() if k != "log"})
+            try:
+                if ok:
+                    _append_history({"kind": "av_update", "source": source, "changed": out.get("changed", 0), "secs": out.get("secs")})
+                    # 更新后让 clamd 重载（RELOAD 比重启快；若之前没在跑则不拉起，按需启动）
+                    if was_running and clamd.ping():
+                        try:
+                            clamd.reload()
+                        except OSError:
+                            pass
+                else:
+                    _append_history({"kind": "av_update_failed", "source": source, "error": (out or {}).get("error", "?")})
+            except Exception:  # noqa: BLE001 - history 写盘失败不应让线程带异常退出
+                traceback.print_exc()
+        finally:
+            # 兑底：上面任何一步（history 写入、reload）抛了，running 也必须回 False，否则之后所有更新被 409 拒绝只能重启
+            with _av_lock:
+                _av_update_state["running"] = False
 
     threading.Thread(target=_run, daemon=True, name="av-update").start()
     return True, "已开始更新"
