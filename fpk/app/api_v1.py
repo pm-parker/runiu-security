@@ -1066,6 +1066,18 @@ _install_jobs = {}   # jobId → job dict（内存；进程重启即丢，契约
 _install_seq = [0]
 
 
+def _defs_engines(srv, s, av, ya, kvrt_on, kv_cur):
+    """引擎/病毒库两块的行数据。引擎 = 扫描程序本体（ClamAV/YARA/Kaspersky 引擎）；病毒库 = 签名数据（ClamAV main+daily / Kaspersky 库=本体）。"""
+    dash = "—"
+    return {
+        "clamav": {"current": (srv.clamd.engine_version() or dash) if bool(s.get("engine_av", True)) else dash, "enabled": bool(s.get("engine_av", True))},
+        "yara": {"current": str(ya.get("version") or ya.get("yr") or "") or dash, "enabled": bool(s.get("engine_yara", True))},
+        # 引擎块也要有 Kaspersky（m08788 ②）；病毒库块里的 Kaspersky 条目是它的库（KVRT 更新=换包）
+        "kaspersky_engine": {"current": kv_cur or (dash if kvrt_on else ""), "enabled": kvrt_on},
+        "kaspersky": {"current": kv_cur or (dash if kvrt_on else ""), "enabled": kvrt_on},
+    }
+
+
 def definitions(srv):
     """契约 Definitions：单对象。currentVersion 取 ClamAV daily 版本（主库），installedAt 取最近一次成功更新时间。
     engines：各引擎当前版本 + 是否启用（不发上游，轮询友好）；updateAvailable 由 /definitions/check 填。"""
@@ -1079,17 +1091,11 @@ def definitions(srv):
         kv_cur = str(srv.engine_kvrt.version() or "") if kvrt_on else ""
     except Exception:  # noqa: BLE001 - 版本读不到不拖垮页面
         kv_cur = ""
-    engines = {
-        # 「引擎」块：扫描程序本体版本
-        "clamav": {"current": str(av.get("clamav") or av.get("engine") or "") or "—", "enabled": bool(s.get("engine_av", True))},
-        "yara": {"current": str(ya.get("version") or ya.get("yr") or "") or "—", "enabled": bool(s.get("engine_yara", True))},
-        # 「病毒库」块：Kaspersky 的库就是它本体（KVRT 每次更新 = 换包），归到病毒库块
-        "kaspersky": {"current": kv_cur or ("—" if kvrt_on else ""), "enabled": kvrt_on},
-    }
+    engines = _defs_engines(srv, s, av, ya, kvrt_on, kv_cur)
     hist = srv._history(limit=200)
     installed_at = None
     for h in reversed(hist):
-        if h.get("kind") in ("av_update", "yara_update", "kvrt_update") and h.get("changed", 1) and not h.get("error"):
+        if h.get("kind") in ("update_all", "av_update", "yara_update", "kvrt_update") and h.get("results", h.get("changed", 1)) and not h.get("error"):
             installed_at = h.get("ts")
             break
     if not installed_at and av.get("updated"):
@@ -1242,22 +1248,45 @@ def update_logs(srv, q):
     items = []
     for h in hist:
         k = h.get("kind")
-        if k not in ("av_update", "yara_update", "av_update_failed", "yara_update_failed"):
+        if k == "update_all":
+            # m08788 ③：统一更新的一条整合事件，notes 逐引擎/库展开
+            notes = []
+            for key, label in (("clamav", "ClamAV"), ("yara", "YARA-X"), ("kaspersky", "Kaspersky")):
+                r = (h.get("results") or {}).get(key)
+                if r == "updated":
+                    notes.append("%s：已更新" % label)
+                elif r == "latest":
+                    notes.append("%s：已是最新" % label)
+                elif r == "skipped":
+                    notes.append("%s：未启用" % label)
+                else:
+                    notes.append("%s：更新失败" % label)
+            items.append({
+                "version": str(h.get("summary") or "统一更新"),
+                "installedAt": rfc3339(h.get("ts")),
+                "notes": notes,
+            })
+        elif k in ("av_update", "yara_update", "av_update_failed", "yara_update_failed", "kvrt_update", "kvrt_update_failed"):
+            # 兼容旧记录（合并事件之前的格式）
+            eng = {"av_update": "ClamAV", "av_update_failed": "ClamAV", "yara_update": "YARA-X", "yara_update_failed": "YARA-X",
+                   "kvrt_update": "Kaspersky", "kvrt_update_failed": "Kaspersky"}[k]
+            notes = []
+            if h.get("changed") and not isinstance(h.get("changed"), list):
+                notes.append("%s：已更新 %s 项" % (eng, h.get("changed")))
+            elif h.get("version") and not k.endswith("_failed"):
+                notes.append("%s：已更新到 %s" % (eng, h.get("version")))
+            if h.get("error"):
+                notes.append("%s：%s" % (eng, h.get("error")))
+            if not notes:
+                notes.append("%s：已是最新" % eng)
+            items.append({
+                # 旧版更新记录没存 version/daily（4.2.9 之前），回退空串会让 UI 显示空标题（真机 4.2.10「20261213」条目）
+                "version": str(h.get("version") or h.get("daily") or "（版本未记录）"),
+                "installedAt": rfc3339(h.get("ts")),
+                "notes": notes,
+            })
+        else:
             continue
-        eng = "ClamAV" if k.startswith("av") else "YARA-X"
-        notes = []
-        if h.get("changed"):
-            notes.append("%s：已更新 %s 项" % (eng, h.get("changed")))
-        if h.get("error"):
-            notes.append("%s：%s" % (eng, h.get("error")))
-        if not notes:
-            notes.append("%s：已是最新" % eng)
-        items.append({
-            # 旧版更新记录没存 version/daily（4.2.9 之前），回退空串会让 UI 显示空标题（真机 4.2.10「20261213」条目）
-            "version": str(h.get("version") or h.get("daily") or "（版本未记录）"),
-            "installedAt": rfc3339(h.get("ts")),
-            "notes": notes,
-        })
         if len(items) >= limit:
             break
     return {"items": items, "nextCursor": None}

@@ -105,20 +105,20 @@ class UpdateAllKaspersky(unittest.TestCase):
     def test_kvrt_on_updated(self):
         st, hist = self._run_update_all(kvrt_on=True, needs=True, update_ok=True)
         self.assertEqual(st["engines"]["kaspersky"]["status"], "updated")
-        self.assertTrue(any(h["kind"] == "kvrt_update" for h in hist))
+        self.assertTrue(any(h["kind"] == "update_all" and h.get("results", {}).get("kaspersky") == "updated" for h in hist))
 
     def test_kvrt_on_failed(self):
         st, hist = self._run_update_all(kvrt_on=True, needs=True, update_ok=False)
         self.assertEqual(st["engines"]["kaspersky"]["status"], "failed")
         self.assertIn("503", st["engines"]["kaspersky"]["message"])
-        self.assertTrue(any(h["kind"] == "kvrt_update_failed" for h in hist))
+        self.assertTrue(any(h["kind"] == "update_all" and h.get("results", {}).get("kaspersky") == "failed" for h in hist))
         self.assertIn("Kaspersky 更新失败", st["summary"])
 
     def test_kvrt_off_skipped(self):
         st, hist = self._run_update_all(kvrt_on=False)
         self.assertEqual(st["engines"]["kaspersky"]["status"], "skipped")
         server.engine_kvrt.needs_update.assert_not_called()
-        self.assertFalse(any("kvrt" in h["kind"] for h in hist))
+        self.assertTrue(any(h["kind"] == "update_all" and h.get("results", {}).get("kaspersky") == "skipped" for h in hist))
 
     def test_not_deployed_fails_clearly(self):
         self.enterContext(mock.patch.object(server, "_upd_engine"))

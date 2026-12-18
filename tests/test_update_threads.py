@@ -95,20 +95,21 @@ class UpdateAllGuard(unittest.TestCase):
         self.assertIn("更新失败", server._upd_state["summary"])
 
     def test_summary_path_raises_running_still_false(self):
-        """run() 尾部汇总抛异常（per-engine try 之外）：results 里的值不是 upd/lat/fail 三种之一
-        时 summary 拼接或 _upd_set 之外任何一步——这里用最直接的：线程内 history 写盘抛。"""
+        """run() 尾部汇总抛异常（per-engine try 之外）。m08788 ③ 后 history 写盘已被 try/except 兑住：
+        写盘失败不影响更新本身（更新成功就是成功），只要求 running 必回 False。"""
         with mock.patch.object(server, "settings", return_value={"engine_av": True, "engine_yara": False}), \
              mock.patch.object(server.clamd, "available", return_value=True), \
              mock.patch.object(server.clamd, "ping", return_value=False), \
              mock.patch.object(server.clamd, "update", return_value=(True, {"changed": 1})), \
              mock.patch.object(server, "_describe_av", return_value="ok"), \
              mock.patch.object(server.clamd, "db_version", return_value="x"), \
-             mock.patch.object(server, "_append_history", side_effect=OSError("history.jsonl: No space left")):
+             mock.patch.object(server, "_append_history", side_effect=OSError("history.jsonl: No space left")), \
+             mock.patch("traceback.print_exc"):
             ok, _ = server.update_all(source="test")
             self.assertTrue(ok)
             self.assertTrue(_wait_thread("update-all"))
         self.assertFalse(server._upd_state["running"], "run_guarded 兑底必须把 running 拉回 False")
-        self.assertIn("更新失败", server._upd_state["summary"])
+        self.assertIn("已更新 ClamAV", server._upd_state["summary"], "更新成功不能因 history 写盘失败被标成失败")
 
     def test_yara_update_raises_running_goes_false(self):
         """engine_yara.update 在 per-engine try 内：单引擎失败不阻断，且 running 回 False。"""

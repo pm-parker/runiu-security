@@ -1108,7 +1108,7 @@ def _record_monitor_detection(hit):
     if _suppressed_by_trust(hit):
         return
     try:
-        d = _dets.record(hit, source="monitor")
+        d = _dets.record(hit, source="monitor", scan_id=hit.get("scan_id"))
         hit["det_id"] = d["id"]
     except Exception as e:  # noqa: BLE001 - 检出落盘失败不影响监控
         _append_history({"kind": "detection_persist_failed", "error": repr(e)[:200]})
@@ -1140,7 +1140,7 @@ def _kvrt_watch_enqueue(files, hits):
 
 
 def _kvrt_watch_take():
-    """取走当前队列并按父目录分组。返回 (by_dir, skipped_dirs)。"""
+    """取走当前队列并按父目录分组。返回 (by_dir,)；大目录过滤在 round 里做。"""
     with _kvrt_watch_lock:
         pending = dict(_kvrt_watch_pending)
         _kvrt_watch_pending.clear()
@@ -1149,6 +1149,35 @@ def _kvrt_watch_take():
     for p, st in pending.items():
         by_dir.setdefault(os.path.dirname(p), {})[p] = st
     return by_dir
+
+
+def _kvrt_task_new_id():
+    return tasks.new_id("scan")
+
+
+def _kvrt_task_record(tid, display_paths, started, checked, hits, err, skipped, detection_ids):
+    """Kaspersky 落地补扫明细登记为扫描中心的一条任务（m08788 ①：补扫和主流程一起展示）。
+    只在轮次结束时一次性插入终态记录，绝不提前插 queued/running：_tasks.active() 会把它算成
+    占槽，用户在补扫期间（可能几分钟）点扫描会被 409。detection_ids 在插入时一并写入
+    （update() 对终态不生效）。"""
+    now = time.time()
+    # err 非空即 failed：KVRT 退出码非 0 说明这轮结果不可信（哪怕部分文件扫过），
+    # 不能标 completed 让用户误以为干净；error 信息进任务行（扫描中心可见）。
+    state = "failed" if err else "completed"
+    t = {"id": tid, "state": state, "mode": "kvrt-rescan", "source": "realtime", "schedule_id": None,
+         "target_directory_id": None, "resolved_display_paths": [display_paths] if display_paths else [],
+         "paths": [], "opts": {}, "snapshot": {"engines": ["kaspersky"]}, "created_ts": started,
+         "started_ts": started, "finished_ts": now, "progress_percent": 100.0 if state == "completed" else None,
+         "scanned_files": checked, "skipped_files": skipped, "detected_files": hits,
+         "current_file_path": None, "stop_reason": None,
+         "error": {"code": "KVRT_ERROR", "message": err} if (err and state == "failed") else None,
+         "engine_stats": {"kvrt_checked": checked, "kvrt_errors": 1 if err else 0},
+         "detection_ids": list(detection_ids)[-200:]}
+    with _tasks.lock:
+        _tasks.tasks[tid] = t
+        _tasks.order.append(tid)
+        _tasks._trim()
+        _tasks.save()
 
 
 def _kvrt_watch_round():
@@ -1166,25 +1195,33 @@ def _kvrt_watch_round():
     st_.update({"running": True, "started": int(time.time()), "last_error": "", "last_dirs": len(keep),
                 "last_skipped": len(big)})
     _kvrt_watch_state["rounds"] += 1
+    tid, started = _kvrt_task_new_id(), time.time()
+    checked, hits_n, err = 0, 0, None
     try:
         if not files:
             return
-        ctl = _NullCtl(_watch_opts(s))
+        ctl = _NullCtl(_watch_opts(s), scan_id=tid)   # 命中登记带 scan_id → 威胁页可从任务行跳转过滤
         hits, err = engine_kvrt.scan_paths([p for p, _ in files], on_process=ctl.set_kvrt_process, workroot=None)
         ctl.set_kvrt_process(None)
         if err:
             ctl.kvrt_error = err
             ctl.kvrt_errors += 1
         ctl.kvrt_checked = len(files)
+        checked = len(files)
         found = _engine.kvrt_findings_for(ctl, hits or {}, dict(files))
         _publish_watch_findings(found)
+        hits_n = len(found)
         st_["last_hits"] = len(found)
         st_["last_error"] = err or ""
     except Exception as e:  # noqa: BLE001 - 引擎层任何异常都收敛，线程不死
         st_["last_error"] = repr(e)[:200]
+        err = repr(e)[:200]
         _append_history({"kind": "kvrt_watch_error", "mode": "realtime", "error": repr(e)[:200]})
     finally:
         st_.update({"running": False, "finished": int(time.time()), "last_checked": int(time.time())})
+        ids = [h.get("id") for h in list(_findings) if h.get("scan_id") == tid]
+        _kvrt_task_record(tid, ", ".join(sorted(keep)[:3]) + (" …" if len(keep) > 3 else ""),
+                          started, checked, hits_n, err, len(big), ids)
     if big:
         _append_history({"kind": "kvrt_watch_skipped", "mode": "realtime", "dirs": len(big), "paths": big[:20],
                          "files": sum(len(by_dir[d]) for d in big), "limit": KVRT_WATCH_MAX_DIR,
@@ -1222,8 +1259,8 @@ def _watch_opts(s):
 
 class _NullCtl(engine.Control):
     """实时批次拥有独立扫描状态，失败清单只保留到本次 ack。"""
-    def __init__(self, opts=None):
-        super().__init__([], opts, None, None)
+    def __init__(self, opts=None, scan_id=None):
+        super().__init__([], opts, None, None, scan_id=scan_id)
         self.failed_paths = []
         self.av_identity_errors = 0
 
@@ -1401,18 +1438,17 @@ def _update_kaspersky(source):
         ok, info = engine_kvrt.update(on_log=lambda l: _upd_engine(name, message=l[:80]))
         if not ok:
             raise RuntimeError((info or {}).get("error") or "更新失败")
-        _append_history({"kind": "kvrt_update", "source": source, **{k: v for k, v in (info or {}).items() if k != "log"}})
         _upd_engine(name, status="updated", message="已更新到 %s" % info.get("version", ""), version=info.get("version"))
         return "updated"
     except Exception as e:  # noqa: BLE001 - 单引擎失败不阻断另一个
-        _append_history({"kind": "kvrt_update_failed", "source": source, "error": str(e)[:300]})
         _upd_engine(name, status="failed", message=str(e)[:160])
         return "failed"
 
 
 def update_all(source="manual"):
     """统一检查并更新 ClamAV + YARA-X + Kaspersky（已开启时）。异步：返回 (started, state_snapshot)；前端轮询 /api/update/status。
-    已有更新在跑则拒绝（避免双拉）。"""
+    已有更新在跑则拒绝（避免双拉）。m08788 ③：一次更新只在 history 记一条合并事件（kind=update_all），
+    含每个引擎/库的结果；不再逐引擎写 av_update/yara_update/kvrt_update。"""
     with _upd_lock:
         if _upd_state["running"]:
             return False, dict(_upd_state)
@@ -1441,7 +1477,6 @@ def update_all(source="manual"):
                     ok, out = clamd.update(on_log=lambda l: _upd_engine(name, message=l[:80]))
                     if ok:
                         msg = _describe_av(out)
-                        _append_history({"kind": "av_update", "source": source, "changed": out.get("changed", 0), "secs": out.get("secs"), "latest": out.get("latest", False)})
                         if out.get("changed") and was_running and clamd.ping():
                             try:
                                 clamd.reload()
@@ -1463,13 +1498,11 @@ def update_all(source="manual"):
                             results[name] = "latest"
                         else:
                             msg = "已更新到 %s（%d 条规则）" % (info.get("version"), info.get("rules", 0))
-                            _append_history({"kind": "yara_update", "source": source, **info})
                             _upd_engine(name, status="updated", message=msg, version=info.get("version"))
                             results[name] = "updated"
                     else:
                         raise RuntimeError((info or {}).get("error") or "更新失败")
             except Exception as e:  # noqa: BLE001 - 单引擎失败不阻断另一个
-                _append_history({"kind": ("av_update_failed" if name == "clamav" else "yara_update_failed"), "source": source, "error": str(e)[:300]})
                 _upd_engine(name, status="failed", message=str(e)[:160])
                 results[name] = "failed"
         # PR-C：Kaspersky 作为独立阶段（已开启才参与；未开启 = skipped，与 ClamAV/YARA 同语义）
@@ -1490,6 +1523,12 @@ def update_all(source="manual"):
             summary = ""
         if fail:
             summary = (summary + "；" if summary else "") + "、".join(names[k] for k in fail) + " 更新失败"
+        # m08788 ③：一次「检查并更新」只记一条整合事件（含每个引擎/库的结果），不再逐引擎各记一条
+        try:
+            _append_history({"kind": "update_all", "source": source, "changed": upd or [], "latest": lat or [], "failed": fail or [],
+                             "results": results, "summary": summary, "secs": int(time.time()) - int(_upd_state.get("started") or time.time())})
+        except Exception:  # noqa: BLE001 - 记录失败不影响更新本身
+            traceback.print_exc()
         _upd_set(running=False, finished=int(time.time()), stage="done", summary=summary)
 
     def run_guarded():
