@@ -60,25 +60,21 @@
 .adm-sha {max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
 .adm-line-last {border-top:1px solid var(--line);margin-top:4px;padding-top:12px}
 
-/* ===== 列表页固定头 + 内部滚动（用户 m07970 四张截图）=====
-   嵌入模式唯一滚动容器是 main.page；列表长时 page-heading/批量操作/筛选/表头全被卷走。
-   Monitor/Threats：页头区固定、列表 panel 吃掉剩余高度内滚；Scan/Updates：仅列表容器限高内滚，页面其余照常滚。 */
-html.embedded main.page:has(.ops-fixscroll),
-html.embedded main.page:has(.adm-fixscroll) { overflow: hidden }
+/* ===== 列表页固定头 + 内部滚动（用户 m07970 四张截图 → m08614 真机截图：:has() 在飞牛 WebView 不生效，列表只剥 2 行）=====
+   高度链：html.embedded .window(100svh flex-col) → main.page → .wb-page.is-fixscroll → .adm-panel → .adm-fixscroll。
+   每一级都 flex:1 + min-height:0，不用 :has()，页面根节点显式声明 is-fixscroll。 */
+html.embedded main.page { display: flex; flex-direction: column; min-height: 0 }
 
-.ops-fixscroll, .adm-fixscroll { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable }
+.wb-page.is-fixscroll { flex: 1; min-height: 0; display: flex; flex-direction: column }
+.wb-page.is-fixscroll > * { flex: none }
+.wb-page.is-fixscroll > :is(.ops-panel, .adm-panel):last-child { flex: 1; min-height: 240px; display: flex; flex-direction: column; overflow: hidden }
+.wb-page.is-fixscroll > :is(.ops-panel, .adm-panel):last-child > :not(:is(.ops-fixscroll, .adm-fixscroll)) { flex: none }
+/* 非嵌入（独立窗口）模式下不要锁高度：窗口可任意缩 */
+html:not(.embedded) .wb-page.is-fixscroll > :is(.ops-panel, .adm-panel):last-child { min-height: 240px; max-height: 72vh }
+
+.ops-fixscroll, .adm-fixscroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable }
 .ops-fixscroll thead th, .adm-fixscroll thead th,
 .capped-scroll thead th { position: sticky; top: 0; z-index: 2; box-shadow: 0 1px 0 var(--line) }
-
-/* Monitor / Threats：页内 flex 布局，最后一个 panel 撑满 */
-html.embedded .wb-page:has(> .ops-fixscroll),
-html.embedded .wb-page:has(> .adm-fixscroll) { flex: 1; min-height: 0; display: flex; flex-direction: column }
-html.embedded .wb-page:has(> .ops-fixscroll) > *,
-html.embedded .wb-page:has(> .adm-fixscroll) > * { flex: none }
-html.embedded .wb-page:has(> .ops-fixscroll) > :is(.ops-panel, .adm-panel):last-child,
-html.embedded .wb-page:has(> .adm-fixscroll) > :is(.ops-panel, .adm-panel):last-child { flex: 1; min-height: 200px; display: flex; flex-direction: column; overflow: hidden }
-html.embedded .wb-page:has(> .ops-fixscroll) > :is(.ops-panel, .adm-panel):last-child > :not(:is(.ops-fixscroll, .adm-fixscroll)),
-html.embedded .wb-page:has(> .adm-fixscroll) > :is(.ops-panel, .adm-panel):last-child > :not(:is(.ops-fixscroll, .adm-fixscroll)) { flex: none }
 
 /* 威胁记录翻页器：挂在 panel-head 里（固定不滚），页大小 50 条列表在内滚容器里一屏可见 */
 .adm-pager { display: flex; align-items: center; gap: 8px; margin-left: auto; flex-wrap: wrap; justify-content: flex-end; font-size: 12px }
@@ -100,7 +96,7 @@ html.embedded .wb-page:has(> .adm-fixscroll) > :is(.ops-panel, .adm-panel):last-
 .capped-scroll { overflow: auto; overscroll-behavior: contain; max-height: min(56vh, 560px); scrollbar-gutter: stable }
 @media(max-width:650px){
  .capped-scroll { max-height: 60vh }
- html.embedded .wb-page:has(> .adm-fixscroll) > :is(.ops-panel, .adm-panel):last-child { min-height: 160px }
+ .wb-page.is-fixscroll > :is(.ops-panel, .adm-panel):last-child { min-height: 180px }
 }
 @media(max-width:650px){.adm-sigs {grid-template-columns:1fr}}
 @media(max-width:650px){

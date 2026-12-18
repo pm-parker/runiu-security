@@ -7,6 +7,22 @@ import * as dialog from '../ui-src/src/dialog.js'
 import { signatureLabel, detectionLabel, evidence, matchesDetection } from '../ui-src/src/detectionDisplay.js'
 
 const src = name => readFileSync(new URL(`../ui-src/src/${name}`, import.meta.url), 'utf8')
+
+// m08614 真机：列表页固定头方案用 CSS :has() 推导高度链，飞牛 WebView 不支持 → 列表只剥 2 行。
+// 高度链必须显式：.wb-page.is-fixscroll → panel → .adm-fixscroll 每级 flex:1 + min-height:0。
+test('列表页固定头：不用 :has()，页面根显式 is-fixscroll，滚动容器 flex:1+min-height:0', () => {
+  const css = [...readdirSync(new URL('../ui-src/src/', import.meta.url)).filter((f) => f.endsWith('.css')).map((f) => src(f)),
+    ...readdirSync(new URL('../ui-src/src/pages/', import.meta.url)).map((f) => src(`pages/${f}`))].join('\n').replace(/\/\*[\s\S]*?\*\//g, '')   // 剥注释：注释里提到 :has() 不算用
+  assert.doesNotMatch(css, /:has\(/, ':has() 在飞牛 WebView 不生效（m08614 真机复现）')
+  assert.match(css, /\.wb-page\.is-fixscroll\s*\{[^}]*flex:\s*1[^}]*min-height:\s*0/, '页面根必须参与高度链')
+  assert.match(css, /\.adm-fixscroll\s*\{[^}]*flex:\s*1[^}]*min-height:\s*0/, '滚动容器必须吃掉剩余高度')
+  for (const p of ['Threats.vue', 'Monitor.vue']) {
+    const vue = src(`pages/${p}`)
+    assert.match(vue, /<div class="wb-page [^"]*is-fixscroll">/, `${p} 根节点要声明 is-fixscroll`)
+    assert.match(vue, /class="[^"]*adm-fixscroll|class="[^"]*ops-fixscroll/, `${p} 要有内滚容器`)
+  }
+  assert.doesNotMatch(src('pages/Threats.vue'), /adm-selbar\.is-empty\s*\{[^}]*visibility/, 'selbar 空态不该占位（白吃一行）')
+})
 function defer() {
   let resolve, reject
   const promise = new Promise((yes, no) => { resolve = yes; reject = no })
