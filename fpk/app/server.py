@@ -933,11 +933,13 @@ def _recent_files(roots, since_ts, limit=OVERFLOW_RESCAN_MAX):
     """返回 ([(path, st)], skipped)：roots 下 mtime >= since_ts 的常规文件（跳过隔离区/系统目录/不可读），按 mtime 降序（最新的先扫）。"""
     import watcher as _w
     out = []
+    # 隔离区名单单一来源：engine._SKIP_DIRNAMES（含 quarantine.QUARANTINE_DIRNAMES），与全盘 _enumerate 保持一致
+    skip_dirs = set(_w.SKIP_DIRS) | set(engine._SKIP_DIRNAMES)
     for root in roots:
         for dp, dns, fns in os.walk(root, followlinks=False):
-            dns[:] = [d for d in dns if d not in _w.SKIP_DIRS and d not in _w.QUARANTINE_DIRNAMES and not d.startswith("@")]
+            dns[:] = [d for d in dns if d not in skip_dirs and not d.startswith("@")]
             for fn in fns:
-                if not _w._interesting(fn) or fn.endswith(".runiu"):
+                if not _w._interesting(fn) or fn.endswith(engine.quarantine.SUFFIX):
                     continue
                 p = os.path.join(dp, fn)
                 try:
