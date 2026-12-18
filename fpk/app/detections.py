@@ -18,6 +18,11 @@ from tasks import TaskError, new_id, rfc3339
 
 MAX_DETECTIONS = 2000
 
+# 写盘节流：扫描/监控线程连续记检出时，最多每 N 秒全量写一次盘。
+# 真机 detections.json 1882 条 2.5MB，每次 record 全量 dump + fsync → 100 条命中 = 250MB 写盘 + 100 次 fsync。
+# 处置动作（隔离/恢复/删除/对账）始终同步落盘——崩溃后不能重复操作文件，见 _persist()。
+DETECTIONS_FLUSH_INTERVAL = 1.0
+
 STATUS_NOT_QUARANTINED = "not_quarantined"
 STATUS_QUARANTINED = "quarantined"
 STATUS_RESTORED = "restored"
@@ -80,6 +85,8 @@ class DetectionStore:
         self.lock = threading.RLock()
         self.items = {}      # id -> detection
         self.order = []      # id 按检出时间升序
+        self._last_save = None   # monotonic；None = 从未写过（首次 record 立即落盘。不能假定 monotonic()>interval：新开机 VM 可能 <1s）
+        self._dirty = False     # 节流期间攒下的未落盘变更
         self.load()
 
     # ---------- 持久化 ----------
@@ -106,7 +113,9 @@ class DetectionStore:
             try:
                 os.makedirs(os.path.dirname(self.path), exist_ok=True)
                 with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump({"version": 1, "detections": items}, f, ensure_ascii=False, indent=1)
+                    # 紧凑序列化：indent=1 实测把同一份数据撑大约 30%（200 条 148KB → 192KB），
+                    # 每次写盘都白写这部分
+                    json.dump({"version": 1, "detections": items}, f, ensure_ascii=False, separators=(",", ":"))
                     f.flush()
                     os.fsync(f.fileno())
                 os.replace(tmp, self.path)
@@ -115,8 +124,34 @@ class DetectionStore:
                 return False
 
     def _persist(self):
+        """同步落盘：处置动作（隔离/恢复/删除/对账）必须立即可见，失败必须抛给调用方回滚。"""
         if not self.save():
             raise TaskError("PERSISTENCE_FAILED", "检出数据库保存失败，请核查处置记录，不要重复操作文件", http=500)
+        with self.lock:
+            self._dirty = False
+            self._last_save = time.monotonic()
+
+    def _persist_throttled(self):
+        """扫描/监控线程记录检出：最多每 DETECTIONS_FLUSH_INTERVAL 秒写一次盘。
+        窗口内的变更只置 _dirty，由 flush()（扫描结束/周期循环/进程退出）或任何一次同步 _persist 兜底。
+        不用后台线程：test_reconcile_no_change_no_save 断言无变化时 save 不被调用，线程会让它变 flaky。"""
+        with self.lock:
+            if self._last_save is not None and time.monotonic() - self._last_save < DETECTIONS_FLUSH_INTERVAL:
+                self._dirty = True
+                return
+        self._persist()
+
+    def flush(self):
+        """把节流期间攒下的脏数据写盘。返回是否已落盘（调用方用于记录日志，不抛异常）。"""
+        with self.lock:
+            if not self._dirty:
+                return True
+        ok = self.save()
+        if ok:
+            with self.lock:
+                self._dirty = False
+                self._last_save = time.monotonic()
+        return ok
 
     # ---------- 写入 ----------
     def record(self, finding, source="scan", scan_id=None, watch_id=None, hits=None):
@@ -146,7 +181,7 @@ class DetectionStore:
                 t["last_seen_ts"] = now
                 if scan_id:
                     t["scan_id"] = scan_id
-                self._persist()
+                self._persist_throttled()
                 return dict(t)
             det = {
                 "id": new_id("det"),
@@ -177,7 +212,7 @@ class DetectionStore:
             self.items[det["id"]] = det
             self.order.append(det["id"])
             self._trim()
-            self._persist()
+            self._persist_throttled()
             return dict(det)
 
     @staticmethod
