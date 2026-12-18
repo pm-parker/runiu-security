@@ -467,6 +467,19 @@ class Engine:
             ctl.error = repr(e)
         finally:
             ctl._yara_pending.clear()
+            # 流水线：ScanAbort / 异常 / 取消时可能还有 yr 在飞，不能让它扫完 2048 个文件才退出
+            with ctl._process_lock:
+                proc = ctl._yara_process
+            if proc is not None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+                try:
+                    proc.wait(timeout=5)
+                except Exception:
+                    pass
+                ctl.set_yara_process(None)
             ctl.done = True
             ctl.phase = "done"
             ctl.current = ""
@@ -546,6 +559,7 @@ class Engine:
         ctl.phase = "scanning"
         self._report(ctl)
         last_report: float = time.monotonic()
+        inflight = None   # 已 fork 未结算的 YARA 批（单 worker 流水线：yr 在跑时主循环继续做 ClamAV/启发式）
         for p, st in files:
             ctl.check()
             if time.monotonic() - last_report > 0.5:
@@ -565,7 +579,12 @@ class Engine:
                 if opts.get("stop_on_first"):
                     raise ScanAbort()
             if len(ctl._yara_pending) >= engine_yara.BATCH:
-                self._flush_yara(ctl, bucket)
+                # 先结算上一批（最多一个 yr 在飞），再把这批 fork 出去不等——fork 的 0.3s 规则加载被下一批的 AV 盖住
+                if inflight:
+                    self._yara_settle(ctl, bucket, inflight)
+                inflight = self._yara_launch(ctl, bucket)
+        if inflight:
+            self._yara_settle(ctl, bucket, inflight)
         self._report(ctl)
         return files
 
@@ -716,11 +735,18 @@ class Engine:
             ctl._yara_pending.append((p, st, prior) if prior else (p, st))
 
     def _flush_yara(self, ctl, bucket):
-        """把 pending 的文件交给 engine_yara.scan_batch（一次 fork，路径走 stdin）。
-        命中写入 ctl.findings，并核对扫描与哈希前后的文件版本。"""
+        """把 pending 的文件交给 engine_yara.scan_batch（一次 fork，路径走 stdin），同步等结果并结算。
+        落地监控用这个：批次小（2s drain），并行没有收益，同步更简单。全盘扫描走 _scan 里的 launch/settle 流水线。"""
+        job = self._yara_launch(ctl, bucket)
+        if job:
+            self._yara_settle(ctl, bucket, job)
+
+    def _yara_launch(self, ctl, bucket):
+        """把 pending 的文件 fork 给 yr 后立即返回（不等）。返回 job（None = 没东西可扫）。
+        调用方必须在发起下一批前 _yara_settle(job)，否则两个 yr 同时跑会把内存翻倍（yr RSS ≈ 150MB）。"""
         batch, ctl._yara_pending = ctl._yara_pending, []
         if not batch:
-            return
+            return None
         ctl.check()
         ctl.phase = "yara"
         # 元素可能是 (path, st) 或 (path, st, 已有 hit)：后者表示 ClamAV 已报过，YARA 命中只补 engine 标签
@@ -736,11 +762,25 @@ class Engine:
         ctl.yara_batches += 1
         ctl.current = "YARA-X 批量扫描 %d 个文件…" % len(stable)
         self._report(ctl)
-        hits, err = {}, ""
+        proc, err = None, ""
         if stable:
             try:
-                hits, err = engine_yara.scan_batch(list(stable), on_process=ctl.set_yara_process)
-            except Exception as exc:
+                proc, err = engine_yara.launch_batch(list(stable), on_process=ctl.set_yara_process)
+            except Exception as exc:  # noqa: BLE001 - 引擎层任何异常都收敛
+                err = repr(exc)[:200]
+            if proc is None:
+                ctl.set_yara_process(None)
+        return {"job": proc, "err": err, "stable": stable, "prior": prior}
+
+    def _yara_settle(self, ctl, bucket, job):
+        """等 _yara_launch 发出的 yr 结束并结算（命中/失败/身份复核）。"""
+        stable, prior = job["stable"], job["prior"]
+        hits, err = {}, job["err"]
+        proc = job["job"]
+        if proc is not None:
+            try:
+                hits, err = engine_yara.collect_batch(proc, list(stable))
+            except Exception as exc:  # noqa: BLE001
                 err = repr(exc)[:200]
             finally:
                 ctl.set_yara_process(None)

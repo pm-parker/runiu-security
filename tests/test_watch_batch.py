@@ -64,7 +64,8 @@ class ScanWatchBatchPoisonTests(unittest.TestCase):
 
         with mock.patch.object(server._engine, "_inspect", side_effect=fake_inspect), \
              mock.patch.object(server._engine, "ensure_yara"), \
-             mock.patch.object(server.engine_yara, "scan_batch", return_value=({}, "")) as yara:
+             mock.patch.object(server.engine_yara, "launch_batch", return_value=((mock.Mock(), None), "")) as yara, \
+             mock.patch.object(server.engine_yara, "collect_batch", return_value=({}, "")):
             n = server._scan_watch_batch(self._events())
         self.assertEqual(n, 2)
         # 只把 clean.txt（二元组）交给 YARA；eicar 的三元组是合并标签用，不该再扫再报

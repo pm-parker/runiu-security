@@ -50,12 +50,17 @@ class FollowupTests(unittest.TestCase):
                 e = engine.Engine(d)
                 ctl = engine.Control([d], {'use_av': False}, None, None)
 
-                def batch(paths, **kw):
+                def launch(paths, on_spawn=None, *, on_process=None):
                     if change:
                         p.write_text('different document')
+                    return (object(), None), ''
+
+                def collect(job, paths):
                     return {str(p): [{'rule': 'fixture', 'desc': '', 'sev': 'low'}]}, ''
 
-                with patch.object(e, 'ensure_yara', return_value=(True, '')), patch.object(engine_yara, 'scan_batch', side_effect=batch):
+                with patch.object(e, 'ensure_yara', return_value=(True, '')), \
+                     patch.object(engine_yara, 'launch_batch', side_effect=launch), \
+                     patch.object(engine_yara, 'collect_batch', side_effect=collect):
                     e._run(ctl)
                 snap = ctl.snapshot()
                 self.assertIsNone(snap['error'])
