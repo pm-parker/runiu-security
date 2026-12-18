@@ -119,7 +119,7 @@ watch(() => picker.open, (v) => {
       <Empty v-if="history.err" title="加载失败" :body="history.err" retry-label="重试" @retry="history.load" />
       <Empty v-else-if="history.loading" title="加载中" />
       <Empty v-else-if="!history.items.length" title="暂无扫描记录" body="启动扫描后，完成或停止的任务会显示在这里。" />
-      <div v-else class="table-wrap"><table class="ops-table"><thead><tr><th>完成时间</th><th>扫描范围</th><th>引擎</th><th>结果</th><th>已扫 / 跳过</th><th>检出</th></tr></thead>
+      <div v-else class="table-wrap capped-scroll"><table class="ops-table"><thead><tr><th>完成时间</th><th>扫描范围</th><th>引擎</th><th>结果</th><th>已扫 / 跳过</th><th>检出</th></tr></thead>
         <tbody><tr v-for="s in history.items" :key="s.id">
           <td class="mono">{{ fmt(s.finishedAt) }}</td>
           <td><strong>{{ MODE_LABEL[s.mode] }}</strong><small :title="s.mode === 'custom' ? (s.resolvedDisplayPaths || []).join('、') : (s.mode === 'full' ? '授权数据卷' : '授权目录 · 可执行文件')">{{ s.mode === 'custom' ? (s.resolvedDisplayPaths || []).join('、') : (s.mode === 'full' ? '授权数据卷' : '授权目录 · 可执行文件') }}</small></td>

@@ -73,7 +73,7 @@ function dispose(q, restore) {
       <Empty v-if="list.loading" title="加载中" />
       <Empty v-else-if="list.err" title="加载失败" :body="list.err" retry-label="重试" @retry="load" />
       <Empty v-else-if="!list.items.length" title="隔离区为空" body="没有待处置的隔离文件。历史处置可在威胁记录中查看。" />
-      <div v-else class="table-wrap adm-scroll"><table class="adm-table"><thead><tr><th>文件 / 原路径</th><th>检出名</th><th>大小</th><th>隔离时间</th><th>操作</th></tr></thead>
+      <div v-else class="table-wrap adm-scroll capped-scroll"><table class="adm-table"><thead><tr><th>文件 / 原路径</th><th>检出名</th><th>大小</th><th>隔离时间</th><th>操作</th></tr></thead>
         <tbody><tr v-for="q in list.items" :key="q.id">
           <td><div class="adm-file"><span class="adm-glyph"><Ic k="file" :n="16" /></span><div><strong>{{ q.fileName }}</strong><small class="adm-path" :title="q.displayPath">{{ q.displayPath }}</small></div></div></td>
           <td><span class="adm-sign">{{ signatureLabel(q.signature) }}</span></td>
@@ -92,7 +92,7 @@ function dispose(q, restore) {
       <Empty v-if="trust.loading" title="加载中" />
       <Empty v-else-if="trust.err" title="信任列表加载失败" :body="trust.err" retry-label="重试" @retry="loadTrust" />
       <Empty v-else-if="!trust.items.length" title="暂无用户信任项" body="在威胁记录中对误报文件点「信任」，同内容文件不再告警。" />
-      <div v-else class="table-wrap adm-scroll"><table class="adm-table"><thead><tr><th>文件 / 路径</th><th>SHA-256</th><th>信任时间</th><th></th></tr></thead>
+      <div v-else class="table-wrap adm-scroll capped-scroll"><table class="adm-table"><thead><tr><th>文件 / 路径</th><th>SHA-256</th><th>信任时间</th><th></th></tr></thead>
         <tbody><tr v-for="it in trust.items" :key="it.sha256">
           <td><div class="adm-file"><span class="adm-glyph"><Ic k="shield" :n="16" /></span><div><strong>{{ it.path.split('/').pop() || it.path }}</strong><small class="adm-path" :title="it.path">{{ it.path }}</small><small v-if="it.note" class="muted">{{ it.note }}</small></div></div></td>
           <td class="mono adm-sha">{{ it.sha256 }}</td>
