@@ -265,11 +265,29 @@ def _dev_roots():
     return [p for p in os.environ.get("DEFEND_DEV_ROOTS", "").split(":") if p and os.path.isdir(p)]
 
 
-def authorized_roots(uid):
-    """飞牛授权目录（用户授权 + 管理员共享授权）。开放 API 不可用时返回 None。"""
+_auth_lock = threading.Lock()
+_auth_cache = {}          # uid(or None) -> (monotonic, roots)；RPC 失败不入缓存，避免飞牛重启期间 30s 内全 403
+AUTH_ROOTS_TTL = 30.0    # 秒；_watch_loop 每 10s 巡检一次 authorized_roots(None)，授权变更最迟 10s 内被 watcher 发现
+
+
+def invalidate_auth_cache():
+    """用户主动操作（授权目录变更 / 立即同步 / 设置保存）后调用，下一次 authorized_roots 重新走 RPC。"""
+    with _auth_lock:
+        _auth_cache.clear()
+
+
+def authorized_roots(uid, refresh=False):
+    """飞牛授权目录（用户授权 + 管理员共享授权）。开放 API 不可用时返回 None。
+    30s TTL 按 uid 缓存：overview/status/detections 一次请求里 3 处调用只打 1 次 RPC，
+    前端 10s 轮询不再每次 6 个 RPC（测试机实测 overview 51-164ms → 预期 <10ms）。"""
     dev = _dev_roots()
     if dev:
         return dev
+    if not refresh:
+        with _auth_lock:
+            hit = _auth_cache.get(uid)
+        if hit and time.monotonic() - hit[0] < AUTH_ROOTS_TTL:
+            return list(hit[1]) if hit[1] is not None else None
     if not fnos_api.available():
         return None
     try:
@@ -281,6 +299,8 @@ def authorized_roots(uid):
     for p in list(a) + list(b):
         if p and p not in out:
             out.append(p)
+    with _auth_lock:
+        _auth_cache[uid] = (time.monotonic(), list(out))
     return out
 
 
@@ -337,7 +357,10 @@ def _opts_for(mode, s, extra=None):
 
 def path_allowed_for(uid):
     """返回 path -> bool 判定器（契约：按读取者授权裁剪 displayPath，聚合接口不泄露未授权路径）。"""
-    cache = {"roots": authorized_roots(uid)}
+    roots = authorized_roots(uid) or []
+    # roots 的 realpath 每个只算一次；之前是每条 detection × 每个 root 各算一次（1882 条 × N）
+    rr = [os.path.realpath(r) for r in roots]
+    rr = [(r, r.rstrip("/")) for r in rr]
 
     def _vis(p):
         if not p:
@@ -345,9 +368,8 @@ def path_allowed_for(uid):
         try:
             # 已授权目录本身或其子路径可见；不要求是目录（文件也要能判定）
             rp = os.path.realpath(p)
-            for r in cache["roots"] or []:
-                rr = os.path.realpath(r)
-                if rp == rr or rp.startswith(rr.rstrip("/") + "/"):
+            for r, bare in rr:
+                if rp == r or rp.startswith(bare + "/"):
                     return True
         except OSError:
             return False
@@ -649,6 +671,8 @@ def sync_watcher(force=False):
     """
     global _watch_proc
     s = settings()
+    if force:
+        invalidate_auth_cache()   # 用户点了「立即启动」：授权目录可能刚改，不能用 30s 旧值判「根列表没变」
     if not s.get("watch_enabled", True) or not s.get("realtime_protect", True):
         _stop_watcher()
         return "off", {"reason": "落地监控已在设置里关闭"}
@@ -1928,12 +1952,12 @@ def main():
     # 这里把 SIGTERM/SIGINT 转成 serve_forever 的正常退出，让下面 finally 有机会停 clamd/watcher。
     def _graceful(signum, frame):  # noqa: ARG001
         # #47：飞牛 stop_app 只等 10s。这里不能只靠 srv.shutdown()——serve_forever 可能卡在阻塞的 handler 里，
-        # 而 daemon 线程不会阻塞进程退出。直接在独立线程里 os._exit(0) 兑底：先让 shutdown 跑 3s，到点强制退。
+        # 而 daemon 线程不会阻塞进程退出。直接在独立线程里 os._exit(0) 兑底：先让 shutdown() 跑 3s，到点强制退。
         def _exit_now():
             time.sleep(3.0)
             os._exit(0)
-        threading.Thread(target=srv.shutdown, daemon=True).start()
-        threading.Thread(target=_exit_now, daemon=True).start()
+        threading.Thread(target=srv.shutdown, daemon=True, name="shutdown").start()
+        threading.Thread(target=_exit_now, daemon=True, name="exit-now").start()
     signal.signal(signal.SIGTERM, _graceful)
     signal.signal(signal.SIGINT, _graceful)
     threading.Thread(target=_watch_loop, daemon=True, name="watch-drain").start()
