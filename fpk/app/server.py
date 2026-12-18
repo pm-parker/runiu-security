@@ -8,6 +8,7 @@
 - 不碰系统：不 systemctl、不 nftables/iptables、不 eBPF、不写 /etc /opt /usr
 - 本地能力：指定目录 / 快速 / 全盘 / 定时 四种扫描 + inotify 落地监控（仅授权目录）
 """
+import atexit
 import json
 import os
 import signal
@@ -127,6 +128,8 @@ _engine = engine.Engine(DATA_DIR)
 _tasks = tasks.ScanStore(DATA_DIR)
 _idem = tasks.IdempotencyStore(DATA_DIR)
 _dets = detmod.DetectionStore(DATA_DIR)
+# P4：record() 节流写盘后，脏数据靠这三处兜底：watch-drain 每 2s、SIGTERM 优雅退出、进程正常退出
+atexit.register(_dets.flush)
 _ctl = None  # 当前扫描 Control
 _last = None  # 上次扫描快照
 _findings = []  # 本次/上次扫描发现（内存 + history 落盘）
@@ -973,6 +976,10 @@ def _watch_loop():
         time.sleep(2.0)
         try:
             drain_watch_queue()
+        except Exception:
+            traceback.print_exc()
+        try:
+            _dets.flush()  # P4：把扫描/监控线程节流期间攒下的检出写盘（未脏则直接返回）
         except Exception:
             traceback.print_exc()
         if time.monotonic() - last_check < 10.0:
@@ -1972,6 +1979,11 @@ def main():
     # 飞牛停应用/升级发 SIGTERM：Python 默认直接死、不跑 finally → clamd 变孤儿（真机 3.2.1 实测）。
     # 这里把 SIGTERM/SIGINT 转成 serve_forever 的正常退出，让下面 finally 有机会停 clamd/watcher。
     def _graceful(signum, frame):  # noqa: ARG001
+        # P4：os._exit 会跳过 atexit，节流期间攒下的检出必须在这里显式落盘，否则升级/重启丢检出
+        try:
+            _dets.flush()
+        except Exception:
+            traceback.print_exc()
         # #47：飞牛 stop_app 只等 10s。这里不能只靠 srv.shutdown()——serve_forever 可能卡在阻塞的 handler 里，
         # 而 daemon 线程不会阻塞进程退出。直接在独立线程里 os._exit(0) 兑底：先让 shutdown() 跑 3s，到点强制退。
         def _exit_now():
