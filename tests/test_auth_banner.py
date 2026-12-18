@@ -37,8 +37,7 @@ class AuthorizationBlock(unittest.TestCase):
         a = api_v1.overview(_srv([]), 1)["authorization"]
         self.assertTrue(a["fnosApi"])
         self.assertFalse(a["authorized"])
-        self.assertIn("应用访问权限", a["guide"])
-        self.assertIn("appcenter", a["appcenterUrl"])
+        self.assertEqual(set(a), {"fnosApi", "authorized"}, "用户 m09556：横幅不放跳转/复制指引，后端不再下发 guide/url")
 
     def test_authorized_when_roots_present(self):
         self.assertTrue(api_v1.overview(_srv(["/vol1/1000/safe-test"]), 1)["authorization"]["authorized"])
@@ -75,9 +74,14 @@ class BannerSourceGuard(unittest.TestCase):
         self.assertIn("无法读取飞牛授权目录", self.src)
         self.assertIn("监控未生效：尚未授权目录", self.src)
 
-    def test_actions_present(self):
-        self.assertIn("window.open(a.appcenterUrl, '_blank', 'noopener')", self.src)
-        self.assertIn("navigator.clipboard.writeText", self.src)
+    def test_no_jump_or_copy_actions(self):
+        """用户 m09556：去掉「打开应用中心」「复制路径指引」，只留「暂不提醒」。"""
+        self.assertNotIn("openAppcenter", self.src)
+        self.assertNotIn("copyGuide", self.src)
+        self.assertNotIn("window.open(a.appcenterUrl", self.src)
+        self.assertNotIn("clipboard.writeText(authBanner", self.src)
+        self.assertNotIn("打开应用中心</button>", self.src)
+        self.assertNotIn("复制路径", self.src)
         self.assertIn("暂不提醒", self.src)
         # fnosApi=False 分支不可关闭：应用接口不正常不能让用户一键眼不见
         self.assertRegex(self.src, r"dismissible: false \}\n  return \{ tone: 'off'[^\n]*dismissible: true")

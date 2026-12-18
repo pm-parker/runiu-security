@@ -40,18 +40,10 @@ const pageTitle = computed(() => ROUTES[view.value]?.[0] || '总览')
 const authBanner = computed(() => {
   const a = store.overview?.authorization
   if (!a || a.authorized) return null
-  if (!a.fnosApi) return { tone: 'warn', title: '无法读取飞牛授权目录', lead: '飞牛应用接口不可用，请到应用中心确认 Runiu Antivirus 状态正常。', guide: '应用中心 → Runiu Antivirus → 设置 → 应用访问权限', url: a.appcenterUrl, dismissible: false }
-  return { tone: 'off', title: '监控未生效：尚未授权目录', lead: '授权后落地监控、扫描和隔离才会工作。', guide: a.guide, url: a.appcenterUrl, dismissible: true }
+  if (!a.fnosApi) return { tone: 'warn', title: '无法读取飞牛授权目录', lead: '飞牛应用接口不可用，请到应用中心确认 Runiu Antivirus 状态正常。', dismissible: false }
+  return { tone: 'off', title: '监控未生效：尚未授权目录', lead: '授权后落地监控、扫描和隔离才会工作。', dismissible: true }
 })
 const authDismissed = ref(false)
-function openAppcenter() {
-  const a = store.overview?.authorization
-  if (!a?.appcenterUrl) return
-  window.open(a.appcenterUrl, '_blank', 'noopener')
-}
-async function copyGuide() {
-  try { await navigator.clipboard.writeText(authBanner.value?.guide || ''); toast('已复制授权路径') } catch { toast('复制失败，请手动记下路径') }
-}
 const nodeInfo = computed(() => {
   const o = store.overview
   return {
@@ -158,11 +150,9 @@ onBeforeUnmount(() => { activityGeneration++; stopPoll(); if (visibleHandler) do
 
       <div v-if="authBanner && !(authDismissed && authBanner.dismissible)" class="auth-banner" :class="authBanner.tone" role="status" aria-live="polite" id="auth-banner">
         <Ic k="alert" :n="18" />
-        <div class="auth-copy"><strong>{{ authBanner.title }}</strong><p>{{ authBanner.lead }}</p><p class="auth-guide">{{ authBanner.guide }}</p></div>
-        <div class="auth-actions">
-          <button type="button" class="btn" @click="openAppcenter">打开应用中心</button>
-          <button type="button" class="btn quiet" @click="copyGuide">复制路径指引</button>
-          <button v-if="authBanner.dismissible" type="button" class="btn quiet" aria-label="暂不提醒" @click="authDismissed = true">暂不提醒</button>
+        <div class="auth-copy"><strong>{{ authBanner.title }}</strong><p>{{ authBanner.lead }}</p></div>
+        <div v-if="authBanner.dismissible" class="auth-actions">
+          <button type="button" class="btn quiet" aria-label="暂不提醒" @click="authDismissed = true">暂不提醒</button>
         </div>
       </div>
 

@@ -368,12 +368,10 @@ def overview(srv, uid):
         "availableDirectoryCount": sum(item["available"] for item in items),
         "effectiveDirectoryCount": effective_dirs,
         "configuredDirectoryCount": len(roots),
-        # 未授权引导横幅（m09292）：区分「飞牛 API 不可用」和「授权为空」——前者要去应用中心看应用状态，后者要去授权
+        # 未授权引导横幅（m09292/m09556）：只区分「飞牛 API 不可用」和「授权为空」；用户要求不放跳转/复制按钮
         "authorization": {
             "fnosApi": bool(st.get("fnos_api")),
             "authorized": bool(roots),
-            "guide": "应用中心 → Runiu Antivirus → 设置 → 应用访问权限 → 添加目录（读写）",
-            "appcenterUrl": "/appcenter?app=runiu-security",
         },
         "protectionEnabled": protect_on,
         "clamav": clamav_on,
