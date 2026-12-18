@@ -12,15 +12,29 @@ const parts = (task) => {
 /** 完整说明（活动任务面板 / 历史表 title 悬浮）：「部分检查未完成：ClamAV 未完成 27 项；…。建议补查。」 */
 export function coverageNotice(task) {
   const p = parts(task)
-  return p.length ? `部分检查未完成：${p.join('；')}。建议补查。` : ''
+  const s = task?.engineStats || {}
+  const notices = p.length ? [`部分检查未完成：${p.join('；')}。建议补查。`] : []
+  const k = []
+  // 旧任务的 checked 曾按候选数写入，不能反推逐文件证据。
+  if (s.kvrt_requested > 0) {
+    k.push(`候选 ${s.kvrt_requested} 个文件`, `已启动目录检查涉及 ${s.kvrt_attempted} 个候选`,
+      `已核实检查 ${s.kvrt_checked} 个`, `逐文件证明未知 ${s.kvrt_unknown} 个`)
+  }
+  if (s.kvrt_errors > 0) k.push(`失败 ${s.kvrt_errors} 项`)
+  if (s.kvrt_skipped > 0) k.push(`跳过 ${s.kvrt_skipped} 个文件`)
+  if (k.length) notices.push(`Kaspersky：${k.join('，')}。`)
+  return notices.join(' ')
 }
 /** 历史表结果列的短标签：「27 项未完成」（避免 192px 列里堆 4 行，PR-D） */
 export function coverageShort(task) {
-  const p = parts(task)
-  if (!p.length) return ''
-  const n = (task?.engineStats || {})
+  const n = task?.engineStats || {}
   const total = (Number(n.av_errors) || 0) + (Number(n.yara_errors) || 0) + (Number(n.identity_errors) || 0)
-  return `${total} 项未完成`
+  const tags = total ? [`${total} 项未完成`] : []
+  if (n.kvrt_errors > 0) tags.push(`KVRT 失败 ${n.kvrt_errors}`)
+  if (n.kvrt_unknown > 0) tags.push(`逐文件未知 ${n.kvrt_unknown}`)
+  if (n.kvrt_skipped > 0) tags.push(`KVRT 跳过 ${n.kvrt_skipped}`)
+  if (n.kvrt_requested > 0 && !tags.length) tags.push(`KVRT 已核实 ${n.kvrt_checked}`)
+  return tags.join(' · ')
 }
 export function progressOf(task) {
   const p = task?.progressPercent

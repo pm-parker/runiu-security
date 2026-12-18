@@ -616,28 +616,42 @@ class Engine:
         - 失败不阻塞：引擎不可用 / 超时 / 报告不可读 → 只记 kvrt_error，不影响已出的 ClamAV/YARA 结论
         - 不重复报：ClamAV/YARA 已命中的文件跳过（同文件多引擎命中由它们自己合并 engine 标签）
         - 裁决走 V.ev_kvrt（SCORES 90，official=True），与方案裁决表一致"""
-        if not engine_kvrt.available():
-            ctl.kvrt_error = "卡巴斯基引擎未部署"
-            return
         already = {f["path"] for f in ctl.findings}
-        paths = [p for p, st in files_all if p not in already and same_version(p, st)]
-        ctl.kvrt_skipped = len(files_all) - len(paths)
-        if not paths:
+        selected = {p: st for p, st in files_all if p not in already and same_version(p, st)}
+        ctl.kvrt_skipped = len(files_all) - len(selected)
+        ctl.kvrt_requested = ctl.kvrt_unknown = len(selected)
+        ctl.kvrt_attempted = ctl.kvrt_checked = 0
+        ctl.kvrt_coverage = "unknown"
+        if not selected:
             return
-        ctl.current = "卡巴斯基引擎扫描 %d 个文件…" % len(paths)
+        ctl.current = "卡巴斯基引擎目录扫描（候选 %d 个文件）…" % len(selected)
         self._report(ctl)
+        stats = {}
+
+        def process(proc):
+            ctl.set_kvrt_process(proc)
+            if proc is not None:
+                ctl.kvrt_attempted = stats.get("attempted", 0)
+                self._report(ctl)
+
         try:
-            hits, err = engine_kvrt.scan_paths(paths, on_process=ctl.set_kvrt_process, workroot=None)
+            hits, err = engine_kvrt.scan_paths(list(selected), on_process=process,
+                                               stats=stats, cancel_event=ctl.cancel_ev)
         except Exception as e:  # noqa: BLE001 - 引擎层任何异常都收敛
             hits, err = {}, repr(e)[:200]
         finally:
             ctl.set_kvrt_process(None)
-        if err:
+        ctl.kvrt_attempted = stats.get("attempted", 0)
+        if err and err != "KVRT 扫描已取消":
             ctl.kvrt_error = err
             ctl.kvrt_errors += 1
-        ctl.kvrt_checked = len(paths)
-        self.kvrt_findings_for(ctl, hits or {}, dict(files_all))
+        before = len(ctl.findings)
+        self.kvrt_findings_for(ctl, {p: h for p, h in (hits or {}).items() if p in selected}, selected)
+        ctl.kvrt_checked = len(ctl.findings) - before
+        ctl.kvrt_unknown = len(selected) - ctl.kvrt_checked
+        ctl.kvrt_coverage = "unknown" if ctl.kvrt_unknown else "verified"
         self._report(ctl)
+        ctl.check()
 
     def kvrt_findings_for(self, ctl, hits, by_path):
         """KVRT 命中 → finding（含 same_version 校验、verified_digest、信任裁决）。扫描与落地监控共用。
@@ -645,7 +659,12 @@ class Engine:
         by_path: {path: st}，st 为枚举时的 lstat；文件在扫描期间被改写 / 删除 → kvrt_errors 而不是误报。"""
         out = []
         for p, h in (hits or {}).items():
-            ctl.check()
+            # 取消只停止新扫描；已取得的命中仍须完成身份复核和登记。
+            if not ctl.cancel_ev.is_set():
+                try:
+                    ctl.check()
+                except ScanAbort:
+                    pass
             st = by_path.get(p)
             if not st or not same_version(p, st):
                 ctl.kvrt_errors += 1
@@ -979,7 +998,9 @@ class Control:
         self.yara_errors = 0
         self.yara_batches = 0
         self.yara_error = ""
-        self.kvrt_checked = 0         # 经卡巴斯基引擎检查的文件数（方案 P1，只在全盘档）
+        self.kvrt_requested = self.kvrt_attempted = self.kvrt_skipped = 0
+        self.kvrt_checked = self.kvrt_unknown = 0
+        self.kvrt_coverage = "not_requested"
         self.kvrt_errors = 0
         self.kvrt_error = ""
         self._kvrt_process = None
@@ -1100,6 +1121,8 @@ class Control:
             "identity_errors": self.identity_errors,
             "av_checked": self.av_checked, "av_errors": self.av_errors,
             "yara_checked": self.yara_checked, "yara_errors": self.yara_errors, "yara_error": self.yara_error,
+            "kvrt_requested": self.kvrt_requested, "kvrt_attempted": self.kvrt_attempted,
+            "kvrt_unknown": self.kvrt_unknown, "kvrt_coverage": self.kvrt_coverage, "kvrt_skipped": self.kvrt_skipped,
             "kvrt_checked": self.kvrt_checked, "kvrt_errors": self.kvrt_errors, "kvrt_error": self.kvrt_error,
             "elapsed": int((self.finished or time.time()) - self.started), "error": self.error,
             "roots": self.roots,

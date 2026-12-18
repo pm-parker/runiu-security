@@ -137,6 +137,7 @@ class RoundTests(_Base):
             server._kvrt_watch_round()
         self.assertEqual(sp.call_args.args[0], [str(sf)])
         self.assertEqual(server._kvrt_watch_state["last_skipped"], 1)
+        self.assertEqual(server._kvrt_watch_state["last_skipped_files"], 3)
         self.assertEqual(server._kvrt_watch_state["last_dirs"], 1)
         ev = [h for h in self.hist if h.get("kind") == "kvrt_watch_skipped"]
         self.assertEqual(len(ev), 1)
