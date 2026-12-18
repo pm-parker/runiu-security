@@ -29,6 +29,7 @@ import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from perf import mtime_cached  # noqa: E402
+from threadname import NamedThread  # noqa: E402
 
 YARA_DIR = os.environ.get("DEFEND_YARA_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "yara")
 DATA_DIR = os.environ.get("DEFEND_YARA_DATA")  # 默认 cav 同级：$PKGVAR/appdata/yara
@@ -38,8 +39,11 @@ FORGE_ASSET = "yara-forge-rules-full.zip"
 UA = "fnos-sec/3.2 (+https://github.com/pm-parker/runiu-security)"
 # 单文件大小上限：YARA 规则对超大媒体文件既慢又无意义
 MAX_FILE = int(os.environ.get("DEFEND_YARA_MAX_FILE", 256 * 1024 * 1024))
-# 一批最多塞给 yr 多少文件（路径列表走 stdin --scan-list -，无 argv 长度限制；取 512 平衡进度反馈粒度）
-BATCH = 512
+# 一批最多塞给 yr 多少文件（路径列表走 stdin --scan-list -，无 argv 长度限制）
+# 本机基准（yr 1.25，seed.yarc，3000 个随机 0.5-20KB 文件）：每次 fork 固定开销 ≈ 0.29s（规则加载）；
+# 512/批 → 6 次 fork 2.12s，其中 1.74s 是纯等待（82%）；2048/批 → 2 次 fork ≈ 1.2s，再由 Engine 的
+# 单 worker 流水线把这 1.2s 盖在 ClamAV 时间下面。进度粒度：files_scanned 每批结算，2048 小文件 ≈ 0.7s。
+BATCH = 2048
 # 每批 yr 自己的硬超时（秒）；-a 由 yr 内部保证，到时主动退出而不是被我们 kill
 BATCH_TIMEOUT = 900
 
@@ -186,36 +190,67 @@ def _severity(rule, meta):
     return "medium"
 
 
-def scan_batch(paths, on_spawn=None, *, on_process=None):
-    """同步扫描一批文件。返回 ({path: [hit, ...]}, error_str)。
-    实测要点（yr 1.25.0）：
-    - 退出码恒为 0（命中/无命中/文件不存在都是 0），命中只能靠 JSON 输出判断，不能看返回码；
-    - TARGET_PATH 只接受一个，多文件必须走 --scan-list 从 stdin 读路径（- 表示 stdin）；
-    - -m 才输出 meta（description/score/author），-e 输出 namespace；tags 不输出。"""
+def _cmd(rules):
+    return [YR_BIN, "scan", "-C", "-w", "-f", "-m", "-e",
+            "--scan-list", "--output-format", "json",
+            "--skip-larger", str(MAX_FILE), "--timeout", str(BATCH_TIMEOUT), rules, "-"]
+
+
+def launch_batch(paths, on_spawn=None, *, on_process=None):
+    """fork yr 后立即返回 (Popen, "")；起不来返回 (None, error_str)。调用方随后用 collect_batch 收结果。
+    流水线用：Engine 在 yr 跑规则加载的 0.3s 里继续做 ClamAV/启发式。"""
     if any("\n" in p or "\r" in p for p in paths):
-        return {}, "路径无法用 scan-list 表示"
+        return None, "路径无法用 scan-list 表示"
     if not available() or not db_ready():
-        return {}, "YARA-X 引擎未就绪（二进制或规则缺失）"
-    rp = rules_path()
-    cmd = [YR_BIN, "scan", "-C", "-w", "-f", "-m", "-e",
-           "--scan-list", "--output-format", "json",
-           "--skip-larger", str(MAX_FILE), "--timeout", str(BATCH_TIMEOUT), rp, "-"]
-    stdin_data = ("\n".join(paths) + "\n").encode("utf-8", "surrogateescape")
+        return None, "YARA-X 引擎未就绪（二进制或规则缺失）"
     try:
-        p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, env=_env(), cwd=data_dir())
+        p = subprocess.Popen(_cmd(rules_path()), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, env=_env(), cwd=data_dir())
     except OSError as e:
-        return {}, "无法启动 yr：%s" % e
+        return None, "无法启动 yr：%s" % e
     if on_process:
-        on_process(p)
+        on_process(p)   # 取消时只要 Popen；feeder 线程由 collect_batch 通过返回值 join
     if on_spawn:
         on_spawn(p.pid)   # 让调用方在用户取消时能 kill 它（yr 收到 SIGTERM 会退出）
+    # stdin 写入用后台线程喂：2048 路径 × 平均 100B = 200KB 会塞满 pipe，yr 读不到、我们也写不完 → 死锁。
+    # 返回 (job, "")，job = (Popen, feeder)；collect_batch(job) 时 join。yr 已退出时写失败是预期的（_feed 内部吞）。
+    stdin_data = ("\n".join(paths) + "\n").encode("utf-8", "surrogateescape")
+    feeder = NamedThread(target=_feed, args=(p, stdin_data), daemon=True, name="yr-feed")
+    feeder.start()
+    return (p, feeder), ""
+
+
+def _feed(p, data):
     try:
-        out, err = p.communicate(input=stdin_data, timeout=BATCH_TIMEOUT + 30)
+        p.stdin.write(data)
+        p.stdin.close()
+    except (OSError, ValueError, BrokenPipeError):
+        pass   # yr 已退出（超时/被 kill）：stdin 写失败是预期的
+
+
+def collect_batch(job, paths):
+    """等 launch_batch 的 yr 结束，返回与 scan_batch 相同的 ({path: [hit]}, error_str)。
+    不能用 communicate()：stdin 由 feeder 线程写入并关闭，communicate 会再 flush 一次已关的 stdin → ValueError（真 yr 实测 3000/3000 全错）。"""
+    p, feeder = job
+    if feeder is not None:
+        feeder.join(timeout=30)
+    if feeder is not None and feeder.is_alive():
+        p.kill()   # feeder 30s 还没写完 = yr 已不读 stdin，杀了防卡死
+    try:
+        out = p.stdout.read()
+        err = p.stderr.read() if p.stderr else b""
+        p.wait(timeout=BATCH_TIMEOUT + 30)
     except subprocess.TimeoutExpired:
         p.kill()
-        p.communicate()
+        p.wait()
         return {}, "YARA-X 扫描超时（%ds）" % (BATCH_TIMEOUT + 30)
+    finally:
+        for f in (p.stdin, p.stdout, p.stderr):
+            try:
+                if f is not None:
+                    f.close()
+            except OSError:
+                pass
     if p.returncode != 0:
         err_txt = (err or b"").decode("utf-8", "replace").strip().splitlines()
         return {}, "yr 退出码 %d：%s" % (p.returncode, err_txt[-1][:200] if err_txt else "")
@@ -227,6 +262,17 @@ def scan_batch(paths, on_spawn=None, *, on_process=None):
         return {}, "YARA-X 输出无效：" + str(exc)[:200]
     return hits, ""
 
+
+def scan_batch(paths, on_spawn=None, *, on_process=None):
+    """同步扫描一批文件。返回 ({path: [hit, ...]}, error_str)。
+    实测要点（yr 1.25.0）：
+    - 退出码恒为 0（命中/无命中/文件不存在都是 0），命中只能靠 JSON 输出判断，不能看返回码；
+    - TARGET_PATH 只接受一个，多文件必须走 --scan-list 从 stdin 读路径（- 表示 stdin）；
+    - -m 才输出 meta（description/score/author），-e 输出 namespace；tags 不输出。"""
+    job, err = launch_batch(paths, on_spawn, on_process=on_process)
+    if job is None:
+        return {}, err
+    return collect_batch(job, paths)
 
 def _env():
     e = dict(os.environ)
