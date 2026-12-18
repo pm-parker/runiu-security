@@ -381,9 +381,57 @@ SCAN_TIMEOUT_MAX = 6 * 3600
 BATCH = 2000
 
 _scan_lock = threading.Lock()
+DIR_BATCH = 256
+CUSTOM_BYTES = 64 * 1024
 
 
-def scan_paths(paths, on_process=None, on_log=None, workroot=None):
+def _custom_budget(workroot):
+    # 为固定参数、脚本包装层和临时目录留余量；每个 argv/env 项另计 NUL 和指针。
+    try:
+        limit = os.sysconf('SC_ARG_MAX')
+    except (AttributeError, ValueError, OSError):
+        limit = 128 * 1024
+    env = sum(len(os.fsencode(k + '=' + v)) + 9 for k, v in os.environ.items())
+    fixed = 16384 + len(os.fsencode(kvrt_bin())) + 2 * len(os.fsencode(os.path.abspath(workroot)))
+    return min(CUSTOM_BYTES, limit - env - fixed)
+
+
+CANCELLED = "KVRT 扫描已取消"   # 调用方用 stats["cancelled"] 判定，不做字符串比对（文案可改）
+
+
+class _DirBudgetError(ValueError):
+    """单目录参数超预算：调用方直接透出这条文案，不套「KVRT 扫描失败：」前缀。"""
+
+
+def _batches(paths, workroot, cancel_event):
+    if os.environ.get('RUNIU_KVRT_DIR_PLAN') != '1':
+        for i in range(0, len(paths), BATCH):
+            yield paths[i:i + BATCH]
+        return
+
+    # 只重排候选文件；不合并祖先，也不解析链接。保留每批文件数用于原超时公式。
+    groups = {}
+    for p in paths:
+        if cancel_event is not None and cancel_event.is_set():
+            return
+        groups.setdefault(os.path.dirname(p), []).append(p)
+    budget = _custom_budget(workroot)
+    batch, count, used = [], 0, 0
+    for directory, files in groups.items():
+        cost = len(b'-custom') + len(os.fsencode(directory)) + 2 * 9
+        if cost > budget:
+            raise _DirBudgetError('KVRT 单目录参数超过安全预算')
+        if count >= DIR_BATCH or used + cost > budget:
+            yield batch
+            batch, count, used = [], 0, 0
+        batch.extend(files)
+        count += 1
+        used += cost
+    if batch:
+        yield batch
+
+
+def scan_paths(paths, on_process=None, on_log=None, workroot=None, *, stats=None, cancel_event=None):
     """对给定文件列表跑一次 KVRT（非 root、只读、不处置）。返回 (hits, err)。
     hits: {path: {"name": 威胁名, "sev": "high"|"medium", "detail": str}}
     err:  非空表示引擎级失败（超时 / 不可执行 / 报告不可读）；逐文件失败不进 err。
@@ -395,18 +443,27 @@ def scan_paths(paths, on_process=None, on_log=None, workroot=None):
     - 超时：按文件数线性放大；超时后 kill 进程树，报告目录留给 parse_report 尽力而为
     - 任何异常收敛成 err 字符串，绝不抛给调用方（引擎失败不阻塞其他引擎）
     """
+    # attempted 是已启动进程对应的候选数，不是完成数。报告只提取检出，无法证明逐文件覆盖。
     paths = [p for p in dict.fromkeys(paths or []) if p]
+    if stats is None:
+        stats = {}
+    stats.update(requested=len(paths), attempted=0, verified=0, unknown=len(paths), coverage="unknown")
     if not paths:
         return {}, ""
     if not available():
         return {}, "Kaspersky 未部署"
+    hits = {}
     with _scan_lock:
-        return _scan_locked(paths, on_process=on_process, on_log=on_log, workroot=workroot)
+        try:
+            return _scan_locked(paths, stats, cancel_event, on_process, on_log, workroot, hits)
+        except _DirBudgetError as e:
+            return hits, str(e)
+        except Exception as e:  # 后续批准备、解析失败不能抹掉先前批次的证据
+            return hits, "KVRT 扫描失败：%s" % e
 
 
-def _scan_locked(paths, on_process=None, on_log=None, workroot=None):
+def _scan_locked(paths, stats, cancel_event, on_process, on_log, workroot, hits_all):
     import shutil
-    import subprocess
     import tempfile
 
     workroot = workroot or os.path.join(kvrt_dir(), "work")
@@ -414,9 +471,10 @@ def _scan_locked(paths, on_process=None, on_log=None, workroot=None):
         os.makedirs(workroot, exist_ok=True)
     except OSError as e:
         return {}, "无法创建扫描工作目录：%s" % e
-    hits_all, err_all = {}, ""
-    for i in range(0, len(paths), BATCH):
-        batch = paths[i:i + BATCH]
+    err_all = ""
+    for batch in _batches(paths, workroot, cancel_event):
+        if cancel_event is not None and cancel_event.is_set():
+            break
         if not available():  # 批间可能被 update 替换/删除
             err_all = err_all or "Kaspersky 在扫描中被移除"
             break
@@ -428,17 +486,22 @@ def _scan_locked(paths, on_process=None, on_log=None, workroot=None):
             pass
         rdir = tempfile.mkdtemp(prefix="kvr-", dir=workroot)
         try:
-            hits, err = _run_kvrt(batch, target, rdir, on_process=on_process, on_log=on_log)
-            hits_all.update(hits)
+            hits, err = _run_kvrt(batch, target, rdir, on_process=on_process, on_log=on_log,
+                                  stats=stats, cancel_event=cancel_event)
+            # 目录扫描还可能报告同级未选文件、子目录及其它批次的对象。
+            hits_all.update((p, hits[p]) for p in batch if p in hits)
             if err:
                 err_all = err_all or err
         finally:
             for d in (target, rdir):
                 shutil.rmtree(d, ignore_errors=True)
+    if cancel_event is not None and cancel_event.is_set():
+        stats["cancelled"] = True
+        return hits_all, err_all or CANCELLED
     return hits_all, err_all
 
 
-def _run_kvrt(batch, target, rdir, on_process=None, on_log=None):
+def _run_kvrt(batch, target, rdir, on_process=None, on_log=None, *, stats=None, cancel_event=None):
     """跑一批。按目录分组后 -custom 传目录：KVRT **只接受目录**（传文件报「未找到对象」），且
     多目录必须**每个目录一个 -custom**——用分号拼接时 KVRT 静默 ProcessedObjects=0（4.2.0~4.2.4
     全盘扫描多目录时 KVRT 阶段实际失效，2026-12-17 测试机实机复现）。"""
@@ -459,12 +522,18 @@ def _run_kvrt(batch, target, rdir, on_process=None, on_log=None):
         "-d", rdir,
         "-dontencrypt", "-details",
     ]
-    _log("KVRT 扫描 %d 个文件（%d 个目录），超时 %d 分钟" % (len(batch), len(dirs), timeout // 60), on_log)
+    _log("KVRT 候选 %d 个文件（%d 个目录），超时 %d 分钟" % (len(batch), len(dirs), timeout // 60), on_log)
+    if cancel_event is not None and cancel_event.is_set():
+        if stats is not None:
+            stats["cancelled"] = True
+        return {}, CANCELLED
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, start_new_session=True)
     except OSError as e:
         return {}, "Kaspersky 无法启动（%s）" % e
+    if stats is not None:
+        stats["attempted"] += len(batch)
     if on_process:
         try:
             on_process(proc)
@@ -472,7 +541,24 @@ def _run_kvrt(batch, target, rdir, on_process=None, on_log=None):
             pass
     out = b""
     try:
-        out, _ = proc.communicate(timeout=timeout)
+        deadline = time.monotonic() + timeout
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                _kill_tree(proc)
+                try:
+                    proc.communicate(timeout=10)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+                if stats is not None:
+                    stats["cancelled"] = True
+                return parse_report(rdir), CANCELLED
+            try:
+                wait = timeout if cancel_event is None else min(1, deadline - time.monotonic())
+                out, _ = proc.communicate(timeout=wait)
+                break
+            except subprocess.TimeoutExpired:
+                if cancel_event is None or time.monotonic() >= deadline:
+                    raise
     except subprocess.TimeoutExpired:
         _kill_tree(proc)
         try:
@@ -489,6 +575,11 @@ def _run_kvrt(batch, target, rdir, on_process=None, on_log=None):
                 pass
     rc = proc.returncode
     hits = parse_report(rdir)
+    # Control.cancel 可能在 communicate 返回前已 terminate，负退出码不是引擎失败。
+    if cancel_event is not None and cancel_event.is_set() and rc < 0:
+        if stats is not None:
+            stats["cancelled"] = True
+        return hits, CANCELLED
     # 实机：KVRT 26.0.7.0 有检出也返回 0（不是 clamscan 的 1 约定）；非 0 才是引擎级错误
     if rc != 0:
         _log("KVRT 退出码 %d：%s" % (rc, out[-400:].decode("utf-8", "replace")), on_log)
@@ -565,7 +656,7 @@ def _parse_klr_events(text):
         info = re.search(r'Info="([^"]*)"', attrs)
         if not obj or not info:
             continue
-        path = _xml_unescape(obj.group(1)).strip()
+        path = _xml_unescape(obj.group(1))  # 尾空格可能是文件名的一部分
         name = _xml_unescape(info.group(1)).strip()
         if path.startswith("/") and name and name.lower() != "ok":
             hits[path] = {"name": name, "sev": "high", "detail": "KVRT " + name}

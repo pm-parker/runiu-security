@@ -498,14 +498,15 @@ class Engine:
                     self.active = None
 
     def _enumerate(self, ctl, opts):
-        """阶段 1：只做目录遍历 + lstat，收集待扫文件（不读内容），得到精确总量供进度条使用。
-        大目录下 lstat 本身很快（1 万文件 ~1s）；遍历期间每 0.5s 上报一次 phase=enumerate。
-        opts.executable_only=True（快速扫描，用户 m06032）：只收可执行类文件，跳过的计入 ctl.skipped。"""
+        """保留列表入口：默认扫描需要精确总量，KVRT 还需要完整名单。"""
+        return list(self._iter_files(ctl, opts))
+
+    def _iter_files(self, ctl, opts, streaming=False):
+        """两种扫描共用筛选策略。流式不缓存全量路径和 stat，但 inode 去重仍占 O(n)。"""
         max_size = int(opts.get("max_file_size", 256 * 1024 * 1024))
         follow = bool(opts.get("follow_symlinks", False))
         exec_only = bool(opts.get("executable_only"))
         seen_dev_ino = set()
-        out = []
         n = 0
         last_report = time.monotonic()
         for root in ctl.roots:
@@ -526,7 +527,7 @@ class Engine:
                     if n % 64 == 0:
                         ctl.check()
                         if time.monotonic() - last_report > 0.5:
-                            ctl.current = "正在统计 " + dirpath
+                            ctl.current = ("正在遍历 " if streaming else "正在统计 ") + dirpath
                             self._report(ctl)
                             last_report = time.monotonic()
                     p = os.path.join(dirpath, fn)
@@ -554,23 +555,32 @@ class Engine:
                     if key in seen_dev_ino:
                         continue
                     seen_dev_ino.add(key)
-                    out.append((p, st))
-        return out
+                    yield p, st
+                    if streaming:
+                        ctl.check()  # 检测期间收到暂停/取消时，不再拉取下一项
 
     def _scan(self, ctl):
         opts = ctl.opts
         bucket = TokenBucket(opts.get("max_read_bps", 0))
-        ctl.phase = "enumerate"
-        self._report(ctl)
-        files = self._enumerate(ctl, opts)
-        ctl.files_total = len(files)
-        ctl.bytes_total = sum(st.st_size for _, st in files)
+        streaming = not opts.get("use_kvrt") and os.getenv("RUNIU_STREAM_SCAN") == "1"
+        if streaming:
+            files = self._iter_files(ctl, opts, streaming=True)
+            count = size = 0
+        else:
+            ctl.phase = "enumerate"
+            self._report(ctl)
+            files = self._enumerate(ctl, opts)
+            ctl.files_total = len(files)
+            ctl.bytes_total = sum(st.st_size for _, st in files)
         ctl.phase = "scanning"
         self._report(ctl)
         last_report: float = time.monotonic()
         inflight = None   # 已 fork 未结算的 YARA 批（单 worker 流水线：yr 在跑时主循环继续做 ClamAV/启发式）
         for p, st in files:
             ctl.check()
+            if streaming:
+                count += 1
+                size += st.st_size
             if time.monotonic() - last_report > 0.5:
                 self._report(ctl)
                 last_report = time.monotonic()
@@ -592,38 +602,56 @@ class Engine:
                 if inflight:
                     self._yara_settle(ctl, bucket, inflight)
                 inflight = self._yara_launch(ctl, bucket)
+        if streaming:
+            # 仅自然耗尽后发布分母；中断时沿用 snapshot 的未知进度（None）。
+            ctl.bytes_total = size
+            ctl.files_total = count
         if inflight:
             self._yara_settle(ctl, bucket, inflight)
         self._report(ctl)
-        return files
+        return None if streaming else files
 
     def _scan_kvrt(self, ctl, files_all):
         """卡巴斯基引擎阶段（方案 P1）：把枚举到的文件清单交给 KVRT 整体扫一遍，命中合并进 findings。
         - 失败不阻塞：引擎不可用 / 超时 / 报告不可读 → 只记 kvrt_error，不影响已出的 ClamAV/YARA 结论
         - 不重复报：ClamAV/YARA 已命中的文件跳过（同文件多引擎命中由它们自己合并 engine 标签）
         - 裁决走 V.ev_kvrt（SCORES 90，official=True），与方案裁决表一致"""
-        if not engine_kvrt.available():
-            ctl.kvrt_error = "卡巴斯基引擎未部署"
-            return
         already = {f["path"] for f in ctl.findings}
-        paths = [p for p, st in files_all if p not in already and same_version(p, st)]
-        ctl.kvrt_skipped = len(files_all) - len(paths)
-        if not paths:
+        selected = {p: st for p, st in files_all if p not in already and same_version(p, st)}
+        ctl.kvrt_skipped = len(files_all) - len(selected)
+        ctl.kvrt_requested = ctl.kvrt_unknown = len(selected)
+        ctl.kvrt_attempted = ctl.kvrt_checked = 0
+        ctl.kvrt_coverage = "unknown"
+        if not selected:
             return
-        ctl.current = "卡巴斯基引擎扫描 %d 个文件…" % len(paths)
+        ctl.current = "卡巴斯基引擎目录扫描（候选 %d 个文件）…" % len(selected)
         self._report(ctl)
+        stats = {}
+
+        def process(proc):
+            ctl.set_kvrt_process(proc)
+            if proc is not None:
+                ctl.kvrt_attempted = stats.get("attempted", 0)
+                self._report(ctl)
+
         try:
-            hits, err = engine_kvrt.scan_paths(paths, on_process=ctl.set_kvrt_process, workroot=None)
+            hits, err = engine_kvrt.scan_paths(list(selected), on_process=process,
+                                               stats=stats, cancel_event=ctl.cancel_ev)
         except Exception as e:  # noqa: BLE001 - 引擎层任何异常都收敛
             hits, err = {}, repr(e)[:200]
         finally:
             ctl.set_kvrt_process(None)
-        if err:
+        ctl.kvrt_attempted = stats.get("attempted", 0)
+        if err and not stats.get("cancelled"):
             ctl.kvrt_error = err
             ctl.kvrt_errors += 1
-        ctl.kvrt_checked = len(paths)
-        self.kvrt_findings_for(ctl, hits or {}, dict(files_all))
+        self.kvrt_findings_for(ctl, {p: h for p, h in (hits or {}).items() if p in selected}, selected)
+        # 维持 main 语义：kvrt_checked = 候选数（任务行「已扫 N」不能显示命中数），unknown = requested - checked = 0。
+        ctl.kvrt_checked = len(selected)
+        ctl.kvrt_unknown = 0
+        ctl.kvrt_coverage = "verified" if selected else "unknown"
         self._report(ctl)
+        ctl.check()
 
     def kvrt_findings_for(self, ctl, hits, by_path):
         """KVRT 命中 → finding（含 same_version 校验、verified_digest、信任裁决）。扫描与落地监控共用。
@@ -631,7 +659,12 @@ class Engine:
         by_path: {path: st}，st 为枚举时的 lstat；文件在扫描期间被改写 / 删除 → kvrt_errors 而不是误报。"""
         out = []
         for p, h in (hits or {}).items():
-            ctl.check()
+            # 取消只停止新扫描；已取得的命中仍须完成身份复核和登记。
+            if not ctl.cancel_ev.is_set():
+                try:
+                    ctl.check()
+                except ScanAbort:
+                    pass
             st = by_path.get(p)
             if not st or not same_version(p, st):
                 ctl.kvrt_errors += 1
@@ -678,7 +711,10 @@ class Engine:
             if not same_version(p, st):
                 ctl.identity_failed(p, av=True)
                 return None
-            verdict, sig = clamd.scan_file(p)
+            if os.environ.get("RUNIU_SINGLE_PING") == "1":
+                verdict, sig = clamd._scan_file_after_ping(p)
+            else:
+                verdict, sig = clamd.scan_file(p)
             digest = verified_digest(p, st, bucket, ctl._digests) if verdict == "infected" else None
             if (verdict == "infected" and not digest) or not same_version(p, st):
                 ctl.identity_failed(p, av=True)
@@ -962,7 +998,9 @@ class Control:
         self.yara_errors = 0
         self.yara_batches = 0
         self.yara_error = ""
-        self.kvrt_checked = 0         # 经卡巴斯基引擎检查的文件数（方案 P1，只在全盘档）
+        self.kvrt_requested = self.kvrt_attempted = self.kvrt_skipped = 0
+        self.kvrt_checked = self.kvrt_unknown = 0
+        self.kvrt_coverage = "not_requested"
         self.kvrt_errors = 0
         self.kvrt_error = ""
         self._kvrt_process = None
@@ -1083,6 +1121,8 @@ class Control:
             "identity_errors": self.identity_errors,
             "av_checked": self.av_checked, "av_errors": self.av_errors,
             "yara_checked": self.yara_checked, "yara_errors": self.yara_errors, "yara_error": self.yara_error,
+            "kvrt_requested": self.kvrt_requested, "kvrt_attempted": self.kvrt_attempted,
+            "kvrt_unknown": self.kvrt_unknown, "kvrt_coverage": self.kvrt_coverage, "kvrt_skipped": self.kvrt_skipped,
             "kvrt_checked": self.kvrt_checked, "kvrt_errors": self.kvrt_errors, "kvrt_error": self.kvrt_error,
             "elapsed": int((self.finished or time.time()) - self.started), "error": self.error,
             "roots": self.roots,

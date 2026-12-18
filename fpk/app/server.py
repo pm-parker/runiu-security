@@ -418,7 +418,8 @@ def _on_progress(snap):
     _last["state"] = snap["state"]
     stats = {k: snap[k] for k in ("identity_errors", "av_checked", "av_errors", "av_skipped", "av_error",
                                   "yara_checked", "yara_errors", "yara_skipped", "yara_error",
-                                  "kvrt_checked", "kvrt_errors", "kvrt_error") if k in snap}
+                                  "kvrt_checked", "kvrt_errors", "kvrt_error", "kvrt_requested", "kvrt_attempted",
+                                  "kvrt_unknown", "kvrt_coverage", "kvrt_skipped") if k in snap}
     # 同步扫描任务（契约 /scans）：运行期计数每 0.5s 落一次；终态由 finish() 一次性写入
     tid = snap.get("scan_id") or _current_task_id()
     if tid:
@@ -1155,7 +1156,7 @@ def _kvrt_task_new_id():
     return tasks.new_id("scan")
 
 
-def _kvrt_task_record(tid, display_paths, started, checked, hits, err, skipped, detection_ids):
+def _kvrt_task_record(tid, display_paths, started, checked, hits, err, skipped, detection_ids, *, receipt=None):
     """Kaspersky 落地补扫明细登记为扫描中心的一条任务（m08788 ①：补扫和主流程一起展示）。
     只在轮次结束时一次性插入终态记录，绝不提前插 queued/running：_tasks.active() 会把它算成
     占槽，用户在补扫期间（可能几分钟）点扫描会被 409。detection_ids 在插入时一并写入
@@ -1171,7 +1172,7 @@ def _kvrt_task_record(tid, display_paths, started, checked, hits, err, skipped, 
          "scanned_files": checked, "skipped_files": skipped, "detected_files": hits,
          "current_file_path": None, "stop_reason": None,
          "error": {"code": "KVRT_ERROR", "message": err} if (err and state == "failed") else None,
-         "engine_stats": {"kvrt_checked": checked, "kvrt_errors": 1 if err else 0},
+         "engine_stats": receipt or {"kvrt_checked": checked, "kvrt_errors": 1 if err else 0},
          "detection_ids": list(detection_ids)[-200:]}
     with _tasks.lock:
         _tasks.tasks[tid] = t
@@ -1190,41 +1191,48 @@ def _kvrt_watch_round():
         return   # 开关中途关了 / 引擎被移除：丢掉这批，不记 skipped（用户自己关的）
     keep = {d: fs for d, fs in by_dir.items() if len(fs) <= KVRT_WATCH_MAX_DIR}
     big = [d for d in by_dir if d not in keep]
-    files = [(p, st) for fs in keep.values() for p, st in fs.items()]
+    selected = {p: st for fs in keep.values() for p, st in fs.items()}
+    skipped = sum(len(by_dir[d]) for d in big)
     st_ = _kvrt_watch_state
     st_.update({"running": True, "started": int(time.time()), "last_error": "", "last_dirs": len(keep),
-                "last_skipped": len(big)})
-    _kvrt_watch_state["rounds"] += 1
+                # Monitor.vue 的旧字段单位是目录；任务及回执均按文件计。
+                "last_hits": 0, "last_skipped": len(big), "last_skipped_files": skipped})
+    st_["rounds"] += 1
     tid, started = _kvrt_task_new_id(), time.time()
-    checked, hits_n, err = 0, 0, None
+    stats, hits_n, checked, errors, err = {}, 0, 0, 0, None
     try:
-        if not files:
-            return
-        ctl = _NullCtl(_watch_opts(s), scan_id=tid)   # 命中登记带 scan_id → 威胁页可从任务行跳转过滤
-        hits, err = engine_kvrt.scan_paths([p for p, _ in files], on_process=ctl.set_kvrt_process, workroot=None)
-        ctl.set_kvrt_process(None)
-        if err:
-            ctl.kvrt_error = err
-            ctl.kvrt_errors += 1
-        ctl.kvrt_checked = len(files)
-        checked = len(files)
-        found = _engine.kvrt_findings_for(ctl, hits or {}, dict(files))
-        _publish_watch_findings(found)
-        hits_n = len(found)
-        st_["last_hits"] = len(found)
-        st_["last_error"] = err or ""
+        if not selected:
+            err = "全部目录超过补扫上限，未启动目录检查"
+        else:
+            ctl = _NullCtl(_watch_opts(s), scan_id=tid)
+            hits, err = engine_kvrt.scan_paths(list(selected), on_process=ctl.set_kvrt_process, stats=stats)
+            ctl.set_kvrt_process(None)
+            eligible = {p: h for p, h in (hits or {}).items() if p in selected}
+            found = _engine.kvrt_findings_for(ctl, eligible, selected)
+            hits_n, checked = len(found), len(selected)   # checked 维持 main 语义：候选数
+            errors = ctl.kvrt_errors
+            st_["last_hits"] = hits_n
+            _publish_watch_findings(found)
     except Exception as e:  # noqa: BLE001 - 引擎层任何异常都收敛，线程不死
-        st_["last_error"] = repr(e)[:200]
         err = repr(e)[:200]
-        _append_history({"kind": "kvrt_watch_error", "mode": "realtime", "error": repr(e)[:200]})
+        _append_history({"kind": "kvrt_watch_error", "mode": "realtime", "error": err})
     finally:
-        st_.update({"running": False, "finished": int(time.time()), "last_checked": int(time.time())})
+        # 维持 main 语义：checked = 候选数，unknown 只在未启动（selected 为空）时计满；
+        # KVRT 覆盖明细看 receipt 的 kvrt_coverage，不能把「命中数」当「已检查数」给任务行。
+        unknown = len(selected) - checked if not selected else 0
+        receipt = {"kvrt_requested": len(selected), "kvrt_attempted": stats.get("attempted", 0),
+                   "kvrt_checked": checked, "kvrt_unknown": unknown, "kvrt_skipped": skipped,
+                   "kvrt_coverage": "unknown" if not selected else "verified",
+                   "kvrt_errors": errors + int(bool(err) and bool(selected))}
+        st_.update({"running": False, "finished": int(time.time()), "last_checked": int(time.time()),
+                    "last_error": err or "", "last_engine_stats": receipt})
         ids = [h.get("id") for h in list(_findings) if h.get("scan_id") == tid]
-        _kvrt_task_record(tid, ", ".join(sorted(keep)[:3]) + (" …" if len(keep) > 3 else ""),
-                          started, checked, hits_n, err, len(big), ids)
+        dirs = sorted(keep or by_dir)
+        _kvrt_task_record(tid, ", ".join(dirs[:3]) + (" …" if len(dirs) > 3 else ""),
+                          started, checked, hits_n, err, skipped, ids, receipt=receipt)
     if big:
         _append_history({"kind": "kvrt_watch_skipped", "mode": "realtime", "dirs": len(big), "paths": big[:20],
-                         "files": sum(len(by_dir[d]) for d in big), "limit": KVRT_WATCH_MAX_DIR,
+                         "files": skipped, "limit": KVRT_WATCH_MAX_DIR,
                          "message": "Kaspersky 补扫跳过 %d 个大目录（> %d 个文件落地），请对这些目录执行自定义扫描" % (len(big), KVRT_WATCH_MAX_DIR)})
 
 
