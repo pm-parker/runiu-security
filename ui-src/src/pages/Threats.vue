@@ -146,7 +146,7 @@ async function trustOne(t) {
 }
 function confirmTrust(t) {
   confirm({
-    title: '信任此文件？', eyebrow: '用户层白名单', confirmLabel: '信任并停止告警',
+    title: '信任此文件？', eyebrow: '我的信任', confirmLabel: '信任并停止告警',
     body: `<dl class="adm-detail">
         <div><dt>文件名</dt><dd>${esc(t.fileName)}</dd></div>
         <div><dt>原始路径</dt><dd class="mono">${esc(t.displayPath)}</dd></div>

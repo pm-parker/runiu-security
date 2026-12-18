@@ -1,7 +1,7 @@
 <script setup>
 /* 4 · 目录防护：全局开关 + 受保护目录表（生效状态按：全局关 → 目录停用 → 无引擎 → 防护中）+ 添加/移除 */
 import { ref, reactive, computed, watch, onMounted } from 'vue'
-import { store, enginesEnabled, icon, toast, confirm, onPoll, esc, useList } from '../core.js'
+import { enginesEnabled, toast, confirm, onPoll, esc, useList } from '../core.js'
 import { get, post, patch, del } from '../api.js'
 import Ic from '../components/Ic.vue'
 import Badge from '../components/Badge.vue'
@@ -15,7 +15,8 @@ const list = useList(async () => {           // U1：watches 列表走 useList�
 })
 const load = list.load
 onMounted(load)
-onPoll(() => { load() })
+onMounted(loadKvrtStatus)
+onPoll(() => { load(); loadKvrtStatus() })
 
 function blocked(w) {
   if (!prot.value.enabled) return '全局防护已关闭'
@@ -25,6 +26,30 @@ function blocked(w) {
   return ''
 }
 const effectiveCount = computed(() => list.items.filter((w) => !blocked(w)).length)
+
+/* 卡巴斯基落地补扫状态（PR-B）：KVRT 启动开销 ~15s，不能在 2s drain 里同步跑，由独立线程攒批异步补扫。
+   只在卡巴斯基开着时显示一行：队列 / 补扫中 / 上次结果 / 跳过的大目录 / 错误。 */
+const kvrt = ref({ on: false, warn: false })
+const kvrtLine = computed(() => {
+  const k = kvrt.value
+  if (!k.on) return ''
+  if (k.error) return `卡巴斯基补扫出错：${k.error}`
+  if (k.running) return `卡巴斯基补扫中（${k.dirs || 0} 个目录）…`
+  const bits = []
+  if (k.queued) bits.push(`待补扫 ${k.queued} 个文件`)
+  if (k.skipped) bits.push(`跳过 ${k.skipped} 个大目录（>${k.max} 个文件，请手动扫描）`)
+  if (k.hits) bits.push(`上次补扫检出 ${k.hits} 个`)
+  if (k.rounds) bits.push(`已补扫 ${k.rounds} 轮`)
+  return bits.length ? `卡巴斯基落地补扫：${bits.join(' · ')}` : '卡巴斯基落地补扫：待命'
+})
+async function loadKvrtStatus() {
+  const r = await get('/status')
+  if (!r.ok || !r.data || !r.data.watch) return
+  const k = r.data.watch.kvrt || {}
+  kvrt.value = { on: !!(r.data.settings && r.data.settings.engine_kvrt), warn: !!(k.last_error || k.last_skipped),
+    error: k.last_error || '', running: !!k.running, dirs: k.last_dirs || 0, queued: k.queued || 0, skipped: k.last_skipped || 0,
+    hits: k.last_hits || 0, rounds: k.rounds || 0, max: k.max_dir || 500 }
+}
 const globalBusy = ref(false)
 async function setGlobal(v) {
   globalBusy.value = true
@@ -93,7 +118,8 @@ watch(() => picker.open, (v) => {
 
     <section class="panel ops-banner">
       <span class="ops-icon"><Ic k="shield" :n="24" /></span>
-      <div><h2>全局目录防护</h2><p>{{ effectiveCount }} 个目录防护中 · {{ enginesEnabled.join(' + ') || '未启用检测引擎' }}</p></div>
+      <div><h2>全局目录防护</h2><p>{{ effectiveCount }} 个目录防护中 · {{ enginesEnabled.join(' + ') || '未启用检测引擎' }}</p>
+        <p v-if="kvrtLine" class="ops-sub" :class="{ warn: kvrt.warn }">{{ kvrtLine }}</p></div>
       <Switch :model-value="prot.enabled" label="全局目录防护" :disabled="globalBusy" @change="setGlobal" />
     </section>
 

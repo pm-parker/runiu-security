@@ -8,10 +8,12 @@
 - 不碰系统：不 systemctl、不 nftables/iptables、不 eBPF、不写 /etc /opt /usr
 - 本地能力：指定目录 / 快速 / 全盘 / 定时 四种扫描 + inotify 落地监控（仅授权目录）
 """
+import atexit
 import json
 import os
 import signal
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -34,6 +36,8 @@ import tasks  # noqa: E402
 import detections as detmod  # noqa: E402
 import api_v1  # noqa: E402
 import allowlist  # noqa: E402
+import perf  # noqa: E402
+from threadname import NamedThread, set_thread_name  # noqa: E402
 
 APP_DEST = os.environ.get("TRIM_APPDEST", os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.environ.get("TRIM_PKGVAR") or os.path.join(APP_DEST, "var")
@@ -96,12 +100,14 @@ _watch_proc = None  # Popen 句柄：子进程退出后必须 waitpid 回收，�
 _watch_state = {"last_exit_reason": "", "last_exit_code": None, "last_exit_ts": 0, "restarts": 0, "consecutive_fails": 0, "last_start_ts": 0, "faulted": False, "manual_stop": False}
 WATCH_ROOTS = os.path.join(DATA_DIR, "watch-roots.json")
 WATCH_PID = os.path.join(DATA_DIR, "watcher.pid")
+_PROC_ROOT = "/proc"  # 测试时指向假 /proc 目录（test_dual_listen）
 
 SCAN_MODES = ("quick", "full", "custom")
 DEFAULTS = {
     # 双引擎独立开关（用户要求：能在设置里分别开关）。关掉的引擎不 fork、不下载、不占内存
     "engine_av": True,                  # ClamAV：签名库（3.6M+ 签名，压缩包内部，成熟稳定）
     "engine_yara": True,                # YARA-X：行为/家族规则（yara-forge，不依赖样本哈希）
+    "engine_heuri": True,               # 内置启发式（8 条 NAS 场景规则：双扩展名/勒索信/Windows 可执行落地等）
     # 卡巴斯基反病毒引擎（第三引擎，方案 P1）：默认关闭——不随包分发、开启时才从官方直链拉取部署
     "engine_kvrt": False,
     "yara_auto_update": True,           # YARA 规则每日自动更新（仅访问 github.com/YARAHQ）
@@ -124,6 +130,8 @@ _engine = engine.Engine(DATA_DIR)
 _tasks = tasks.ScanStore(DATA_DIR)
 _idem = tasks.IdempotencyStore(DATA_DIR)
 _dets = detmod.DetectionStore(DATA_DIR)
+# P4：record() 节流写盘后，脏数据靠这三处兜底：watch-drain 每 2s、SIGTERM 优雅退出、进程正常退出
+atexit.register(_dets.flush)
 _ctl = None  # 当前扫描 Control
 _last = None  # 上次扫描快照
 _findings = []  # 本次/上次扫描发现（内存 + history 落盘）
@@ -143,21 +151,49 @@ def _save_json(path, obj):
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(obj, f, ensure_ascii=False, indent=1)
         os.replace(tmp, path)
+        _json_cache.pop(path, None)   # 写入后下一次读必须看到新内容
         return True
     except OSError:
         return False
 
 
+# 按「文件指纹」缓存的 JSON 读：settings.json / watches.json 这类每个 API 请求、每 2s 守护循环都要读的小文件，
+# 之前每次都 open+json.load（真机 _watch_loop 2s 一次 + 前端 10s 轮询 5 个接口）。mtime_ns+size 任一变化才重读，
+# 所以 save_settings 之后下一次读立即生效（不需要 TTL 过期）；文件消失则缓存失效。
+_json_cache = {}   # path -> ((mtime_ns, size), value)
+_json_cache_lock = threading.Lock()
+
+
+def _load_json_cached(path, default):
+    try:
+        st = os.stat(path)
+    except OSError:
+        with _json_cache_lock:
+            _json_cache.pop(path, None)
+        return default
+    fp = (st.st_ino, st.st_mtime_ns, st.st_size)   # ino：_save_json 是 os.replace 换 inode，同一纳秒内写两次也能区分
+    with _json_cache_lock:
+        hit = _json_cache.get(path)
+        if hit and hit[0] == fp:
+            return hit[1]
+    val = _load_json(path, default)
+    # 解析失败（半写入/损坏）不入缓存：下一次读重试。空文件 {} 是合法值，要入缓存
+    if not (val is default and os.path.getsize(path) != 0):
+        with _json_cache_lock:
+            _json_cache[path] = (fp, val)
+    return val
+
+
 def settings():
     d = dict(DEFAULTS)
-    d.update(_load_json(SETTINGS_FILE, {}) or {})
+    d.update(_load_json_cached(SETTINGS_FILE, {}) or {})
     return d
 
 
 def save_settings(patch):
     with _lock:
         cur = settings()
-        for k in ("realtime_protect", "watch_enabled", "engine_av", "engine_yara", "engine_kvrt", "av_auto_update", "yara_auto_update", "av_pua"):
+        for k in ("realtime_protect", "watch_enabled", "engine_av", "engine_yara", "engine_heuri", "engine_kvrt", "av_auto_update", "yara_auto_update", "av_pua"):
             if k in patch:
                 cur[k] = bool(patch[k])
         if "av_thirdparty" in patch:
@@ -263,11 +299,29 @@ def _dev_roots():
     return [p for p in os.environ.get("DEFEND_DEV_ROOTS", "").split(":") if p and os.path.isdir(p)]
 
 
-def authorized_roots(uid):
-    """飞牛授权目录（用户授权 + 管理员共享授权）。开放 API 不可用时返回 None。"""
+_auth_lock = threading.Lock()
+_auth_cache = {}          # uid(or None) -> (monotonic, roots)；RPC 失败不入缓存，避免飞牛重启期间 30s 内全 403
+AUTH_ROOTS_TTL = 30.0    # 秒；_watch_loop 每 10s 巡检一次 authorized_roots(None)，授权变更最迟 10s 内被 watcher 发现
+
+
+def invalidate_auth_cache():
+    """用户主动操作（授权目录变更 / 立即同步 / 设置保存）后调用，下一次 authorized_roots 重新走 RPC。"""
+    with _auth_lock:
+        _auth_cache.clear()
+
+
+def authorized_roots(uid, refresh=False):
+    """飞牛授权目录（用户授权 + 管理员共享授权）。开放 API 不可用时返回 None。
+    30s TTL 按 uid 缓存：overview/status/detections 一次请求里 3 处调用只打 1 次 RPC，
+    前端 10s 轮询不再每次 6 个 RPC（测试机实测 overview 51-164ms → 预期 <10ms）。"""
     dev = _dev_roots()
     if dev:
         return dev
+    if not refresh:
+        with _auth_lock:
+            hit = _auth_cache.get(uid)
+        if hit and time.monotonic() - hit[0] < AUTH_ROOTS_TTL:
+            return list(hit[1]) if hit[1] is not None else None
     if not fnos_api.available():
         return None
     try:
@@ -279,6 +333,8 @@ def authorized_roots(uid):
     for p in list(a) + list(b):
         if p and p not in out:
             out.append(p)
+    with _auth_lock:
+        _auth_cache[uid] = (time.monotonic(), list(out))
     return out
 
 
@@ -299,8 +355,8 @@ def path_allowed(path, uid, roots_cache):
 
 
 def _any_engine_on(s):
-    """至少一个引擎开着（含卡巴斯基）。三个引擎平等：卡巴斯基可以独立承担扫描/监控。"""
-    return bool(s.get("engine_av", True) or s.get("engine_yara", True) or s.get("engine_kvrt", False))
+    """至少一个引擎开着（含卡巴斯基、启发式）。三个引擎平等：卡巴斯基可以独立承担扫描/监控。"""
+    return bool(s.get("engine_av", True) or s.get("engine_yara", True) or s.get("engine_heuri", True) or s.get("engine_kvrt", False))
 
 
 def _kvrt_usable(s):
@@ -323,6 +379,7 @@ def _engine_gate(s):
 def _opts_for(mode, s, extra=None):
     o = {"max_read_bps": s.get("max_read_bps", 0), "max_file_size": s.get("max_file_size", 0),
          "use_av": bool(s.get("engine_av", True)), "use_yara": bool(s.get("engine_yara", True)),
+         "use_heuri": bool(s.get("engine_heuri", True)),
          # 卡巴斯基引擎（方案 P1）：与 ClamAV / YARA-X 同等地位，参与所有扫描模式；未部署时自动为 False
          "use_kvrt": _kvrt_usable(s)}
     if mode == "quick":
@@ -334,7 +391,10 @@ def _opts_for(mode, s, extra=None):
 
 def path_allowed_for(uid):
     """返回 path -> bool 判定器（契约：按读取者授权裁剪 displayPath，聚合接口不泄露未授权路径）。"""
-    cache = {"roots": authorized_roots(uid)}
+    roots = authorized_roots(uid) or []
+    # roots 的 realpath 每个只算一次；之前是每条 detection × 每个 root 各算一次（1882 条 × N）
+    rr = [os.path.realpath(r) for r in roots]
+    rr = [(r, r.rstrip("/")) for r in rr]
 
     def _vis(p):
         if not p:
@@ -342,9 +402,8 @@ def path_allowed_for(uid):
         try:
             # 已授权目录本身或其子路径可见；不要求是目录（文件也要能判定）
             rp = os.path.realpath(p)
-            for r in cache["roots"] or []:
-                rr = os.path.realpath(r)
-                if rp == rr or rp.startswith(rr.rstrip("/") + "/"):
+            for r, bare in rr:
+                if rp == r or rp.startswith(bare + "/"):
                     return True
         except OSError:
             return False
@@ -584,7 +643,7 @@ def _watch_roots(uid=None):
     r = authorized_roots(uid)
     if not r:
         return []
-    off = set(_load_json(WATCH_DISABLED, []) or [])
+    off = set(_load_json_cached(WATCH_DISABLED, []) or [])
     return [p for p in r if p not in off]
 
 
@@ -612,16 +671,22 @@ def _pid_alive(pid):
         return False
 
 
-def _reap_watcher():
-    """回收已退出的 watcher 子进程（非阻塞 waitpid）。不回收 → zombie → kill -0 恒为真 → 永不重启。"""
+def _reap_watcher(wait=0.0):
+    """回收已退出的 watcher 子进程（非阻塞 waitpid）。不回收 → zombie → kill -0 恒为真 → 永不重启。
+    wait>0 时阻塞等它退出：SIGKILL 后进程需要几毫秒才死，立即 poll 拿不到；之前就在这里丢了 _watch_proc → defunct（真机实测 2 个）。"""
     global _watch_proc
     proc = _watch_proc
     if proc is None or proc.returncode is not None:
         return
     try:
-        rc = proc.poll()  # 内部 waitpid(WNOHANG)，退出则设置 returncode
+        if wait > 0:
+            proc.wait(timeout=wait)
+        else:
+            proc.poll()  # 内部 waitpid(WNOHANG)，退出则设置 returncode
+    except subprocess.TimeoutExpired:
+        pass
     except OSError:
-        rc = None
+        pass
     # 注意：这里不删 pid 文件——守护循环要靠它知道“上次拉起的进程是谁”，才能记退出原因/重启次数。由 _note_watcher_exit 负责删。
 
 
@@ -631,7 +696,7 @@ def _save_watch_state():
 
 
 def _load_watch_state():
-    d = _load_json(WATCH_STATE, {})
+    d = _load_json_cached(WATCH_STATE, {})
     with _watch_lock:
         if isinstance(d, dict):
             _watch_state.update({k: d[k] for k in _watch_state if k in d})
@@ -646,6 +711,8 @@ def sync_watcher(force=False):
     """
     global _watch_proc
     s = settings()
+    if force:
+        invalidate_auth_cache()   # 用户点了「立即启动」：授权目录可能刚改，不能用 30s 旧值判「根列表没变」
     if not s.get("watch_enabled", True) or not s.get("realtime_protect", True):
         _stop_watcher()
         return "off", {"reason": "落地监控已在设置里关闭"}
@@ -657,7 +724,7 @@ def sync_watcher(force=False):
         pid = _read_pid(WATCH_PID)
         alive = _pid_alive(pid)
         if alive:
-            if _load_json(WATCH_ROOTS, []) == roots and not force:
+            if _load_json_cached(WATCH_ROOTS, []) == roots and not force:
                 return "running", {"pid": pid}
             _stop_watcher()
         elif not force:
@@ -668,7 +735,6 @@ def sync_watcher(force=False):
             if now < wait:
                 return "backoff", {"reason": _watch_state["last_exit_reason"] or "监控进程已退出，等待重试", "retry_in": int(wait - now)}
     _save_json(WATCH_ROOTS, roots)
-    import subprocess  # noqa: PLC0415 - 仅此处需要
     try:
         with open(os.path.join(DATA_DIR, "watcher.log"), "ab") as lf:
             p = subprocess.Popen([sys.executable, os.path.join(APP_DEST, "watcher.py"), WATCH_ROOTS, WATCH_QUEUE, WATCH_PID, WATCH_STATE],
@@ -682,7 +748,7 @@ def sync_watcher(force=False):
     rc = p.poll()
     if rc is not None:
         _watch_proc = None
-        st = _load_json(WATCH_STATE, {})
+        st = _load_json_cached(WATCH_STATE, {})
         reason = (st.get("last_exit_reason") or "").strip() or "监控进程启动后立即退出（code=%s）" % rc
         # 启动即退也计入退避/熔断，否则守护循环每 15s 无限重拉（沙箱实测 restarts 3 次矕升）
         try:
@@ -697,6 +763,7 @@ def sync_watcher(force=False):
         _watch_state.update(last_start_ts=int(time.time()), manual_stop=False, last_exit_reason="", last_exit_code=None)
         _watch_state.pop("next_retry_mono", None)
         _watch_state["consecutive_fails"] = 0
+        _watch_state["faulted"] = False   # 真机实测：force 拉起成功后 faulted 仍为 True，UI 一直显「已熔断」
         _save_watch_state()
     return ("restarted" if was_running else "started"), {"pid": p.pid}
 
@@ -720,7 +787,7 @@ def _stop_watcher():
                 os.kill(pid, signal.SIGKILL)
             except OSError:
                 pass
-        _reap_watcher()
+        _reap_watcher(wait=1.0)   # SIGKILL 后必须真的 wait 到，否则下面 _watch_proc=None 一覆盖就是 defunct（真机实测 2 个）
     _watch_proc = None
     try:
         os.unlink(WATCH_PID)
@@ -733,7 +800,7 @@ def _stop_watcher():
 def _note_watcher_exit(pid, reason=None, code=None):
     """监控进程退出（守护循环发现 pid 不在 / 启动即退）：记录退出原因（watcher 自己写到 WATCH_STATE 的 last_exit_reason，
     没写就是信号/崩溃），更新退避与熔断计数。"""
-    st = _load_json(WATCH_STATE, {})
+    st = _load_json_cached(WATCH_STATE, {})
     reason = (reason or st.get("last_exit_reason") or "").strip()
     code = code if code is not None else st.get("last_exit_code")
     if not reason:
@@ -759,7 +826,7 @@ def _note_watcher_exit(pid, reason=None, code=None):
 def watcher_status():
     pid = _read_pid(WATCH_PID)
     alive = _pid_alive(pid)
-    q = _load_json(WATCH_ROOTS, []) or []
+    q = _load_json_cached(WATCH_ROOTS, []) or []
     with _watch_lock:
         st = dict(_watch_state)
     if st.get("next_retry_mono"):
@@ -767,7 +834,7 @@ def watcher_status():
     st.pop("next_retry_mono", None)
     running = alive and bool(q)
     s = settings()
-    report = _load_json(WATCH_STATE + ".coverage", {}) if running else {}
+    report = _load_json_cached(WATCH_STATE + ".coverage", {}) if running else {}
     coverage = {}
     if (isinstance(report, dict) and report.get("schema") == 1 and report.get("pid") == pid
             and type(report.get("mono")) in (int, float) and 0 <= time.monotonic() - report["mono"] <= 20
@@ -792,7 +859,8 @@ def watcher_status():
     return {"running": running, "coverage": coverage, "pid": pid if alive else 0, "roots": len(q), "engine": "inotify" if running else "off",
             "last_exit_reason": st.get("last_exit_reason", ""), "last_exit_ts": st.get("last_exit_ts", 0),
             "restarts": st.get("restarts", 0), "consecutive_fails": st.get("consecutive_fails", 0),
-            "last_start_ts": st.get("last_start_ts", 0), "faulted": bool(st.get("faulted")), "retry_in": st.get("retry_in", 0), "text": text}
+            "last_start_ts": st.get("last_start_ts", 0), "faulted": bool(st.get("faulted")), "retry_in": st.get("retry_in", 0), "text": text,
+            "kvrt": dict(_kvrt_watch_state, max_dir=KVRT_WATCH_MAX_DIR)}
 
 
 def drain_watch_queue():
@@ -839,6 +907,10 @@ def _ensure_av_async():
             ok, why = _engine.ensure_av()
             if ok:
                 touch_av()
+                try:
+                    _av_rescan_drain()
+                except Exception as e:  # noqa: BLE001 - 补查失败不能影响 av-wake 线程
+                    _append_history({"kind": "av_rescan_failed", "mode": "realtime", "error": repr(e)[:200]})
             else:
                 _append_history({"kind": "av_start_failed", "mode": "realtime", "error": why[:200]})
         except Exception as e:  # noqa: BLE001 - 拉起失败不能影响监控线程
@@ -846,7 +918,7 @@ def _ensure_av_async():
         finally:
             _av_waking[0] = False
 
-    threading.Thread(target=_run, name="av-wake", daemon=True).start()
+    NamedThread(target=_run, name="av-wake", daemon=True).start()
 
 
 def _scan_watch_batch(events):
@@ -886,12 +958,72 @@ def _scan_watch_batch(events):
         _findings.insert(0, hit)
         _append_history({"kind": "finding", "mode": "realtime", **hit})
         _record_monitor_detection(hit)
+    if ctl.opts.get("use_kvrt"):
+        _kvrt_watch_enqueue(files, {h["path"] for h in ctl.findings})
     if ctl.av_errors > ctl.av_identity_errors:
         _append_history({"kind": "av_incomplete" if ctl.av_error else "av_unavailable", "mode": "realtime",
                          "files": len(files), "av_errors": ctl.av_errors - ctl.av_identity_errors,
                          "error": "AV_INCOMPLETE", "message": "实时 ClamAV 未完成，请补查",
-                         "detail": ctl.av_error or "ClamAV 未取得有效结果，请补查"})
+                         "detail": ctl.av_error or "ClamAV 未取得有效结果，请补查",
+                         "rescan_queued": len(ctl.av_pending) if not ctl.av_error else 0})
+    if ctl.av_pending:
+        _av_rescan_enqueue(ctl.av_pending)
     return len(files)
+
+
+# ---- AV 冷启动窗口期落地文件的补查 ----
+# 真机验收 #46 实测：watcher 刚拉起时 clamd 还在冷启动（空闲停机后 180s），第一批落地的文件全部走
+# av_errors → 只留一条「请补查」，文件永远不会再被扫。这里把「引擎暂时不在」的路径存下来，av-wake 成功后重扫。
+_AV_RESCAN_MAX = 2000   # 超出丢弃最旧的（冷启动窗口最长 180s，正常不会到）
+_av_rescan_pending = []
+_av_rescan_lock = threading.Lock()
+
+
+def _av_rescan_enqueue(paths):
+    with _av_rescan_lock:
+        for p in paths:
+            if p not in _av_rescan_pending:
+                _av_rescan_pending.append(p)
+        del _av_rescan_pending[:-_AV_RESCAN_MAX]
+
+
+def _av_rescan_take():
+    with _av_rescan_lock:
+        batch, _av_rescan_pending[:] = _av_rescan_pending[:], []
+    return batch
+
+
+def _av_rescan_drain():
+    """AV 就绪后调用：对冷启动窗口期落地的文件重跑一遍完整 _inspect。文件已不在的跳过。"""
+    if not clamd.ping():
+        return 0
+    paths = _av_rescan_take()
+    if not paths:
+        return 0
+    s = settings()
+    ctl = _NullCtl(_watch_opts(s))
+    ctl.av_error = _engine.av_unavailable
+    ctl.yara_unavailable = _engine.yara_unavailable
+    n = 0
+    for p in paths:
+        try:
+            st = os.lstat(p)
+        except OSError:
+            continue   # 已被移走/删除
+        hit = _engine._inspect(p, st, None, ctl.opts, ctl)
+        if hit:
+            ctl.findings.append(hit)
+        n += 1
+    _engine._flush_yara(ctl, None)
+    for hit in ctl.findings:
+        hit["source"] = "realtime"
+        _findings.insert(0, hit)
+        _append_history({"kind": "finding", "mode": "realtime", "rescan": True, **hit})
+        _record_monitor_detection(hit)
+    _append_history({"kind": "av_rescan_done", "mode": "realtime", "files": n, "findings": len(ctl.findings)})
+    if ctl.av_pending:   # 补查期间又 ping 失败（极端：刚好被 idle stop）→ 放回队列
+        _av_rescan_enqueue(ctl.av_pending)
+    return n
 
 
 def _record_monitor_detection(hit):
@@ -906,11 +1038,109 @@ def _record_monitor_detection(hit):
         _append_history({"kind": "detection_persist_failed", "error": repr(e)[:200]})
 
 
+# ---------------- 落地监控 · 卡巴斯基异步补扫 ----------------
+# KVRT 每次启动有 ~15s 固定开销（解包 + 加载病毒库），实测 501 个 4KB 文件扫描 1s、总耗时 17s，
+# 不能在 2s 周期的 drain 线程里同步跑。做法：drain 批次里 ClamAV/YARA 未命中的文件进队列，
+# 独立线程攒批异步跑 KVRT；命中走和同步批次相同的登记路径（_findings / history / 检出）。
+# 同目录文件数 > KVRT_WATCH_MAX_DIR 的大目录不扫（KVRT -custom 只能按目录扫，大目录一跑几分钟），记 kvrt_watch_skipped。
+KVRT_WATCH_MAX_DIR = 500
+_kvrt_watch_lock = threading.Lock()
+_kvrt_watch_pending = {}       # {path: st}，st 为 drain 时的 lstat（后面 same_version 用）
+_kvrt_watch_wake = threading.Event()
+_kvrt_watch_state = {"running": False, "started": None, "finished": None, "last_checked": 0, "last_hits": 0,
+                     "last_error": "", "last_dirs": 0, "last_skipped": 0, "queued": 0, "rounds": 0}
+
+
+def _kvrt_watch_enqueue(files, hits):
+    """drain 批次结束时调用：未命中文件进 KVRT 待补扫队列。files=[(p, st)]，hits=set(path)。"""
+    pending = {p: st for p, st in files if p not in hits}
+    if not pending:
+        return 0
+    with _kvrt_watch_lock:
+        _kvrt_watch_pending.update(pending)
+        _kvrt_watch_state["queued"] = len(_kvrt_watch_pending)
+    _kvrt_watch_wake.set()
+    return len(pending)
+
+
+def _kvrt_watch_take():
+    """取走当前队列并按父目录分组。返回 (by_dir, skipped_dirs)。"""
+    with _kvrt_watch_lock:
+        pending = dict(_kvrt_watch_pending)
+        _kvrt_watch_pending.clear()
+        _kvrt_watch_state["queued"] = 0
+    by_dir = {}
+    for p, st in pending.items():
+        by_dir.setdefault(os.path.dirname(p), {})[p] = st
+    return by_dir
+
+
+def _kvrt_watch_round():
+    """一轮补扫：按目录分组 → 过滤大目录 → 跑 KVRT → 命中走相同登记路径。"""
+    by_dir = _kvrt_watch_take()
+    if not by_dir:
+        return
+    s = settings()
+    if not _kvrt_usable(s):
+        return   # 开关中途关了 / 引擎被移除：丢掉这批，不记 skipped（用户自己关的）
+    keep = {d: fs for d, fs in by_dir.items() if len(fs) <= KVRT_WATCH_MAX_DIR}
+    big = [d for d in by_dir if d not in keep]
+    files = [(p, st) for fs in keep.values() for p, st in fs.items()]
+    st_ = _kvrt_watch_state
+    st_.update({"running": True, "started": int(time.time()), "last_error": "", "last_dirs": len(keep),
+                "last_skipped": len(big)})
+    _kvrt_watch_state["rounds"] += 1
+    try:
+        if not files:
+            return
+        ctl = _NullCtl(_watch_opts(s))
+        hits, err = engine_kvrt.scan_paths([p for p, _ in files], on_process=ctl.set_kvrt_process, workroot=None)
+        ctl.set_kvrt_process(None)
+        if err:
+            ctl.kvrt_error = err
+            ctl.kvrt_errors += 1
+        ctl.kvrt_checked = len(files)
+        found = _engine.kvrt_findings_for(ctl, hits or {}, dict(files))
+        _publish_watch_findings(found)
+        st_["last_hits"] = len(found)
+        st_["last_error"] = err or ""
+    except Exception as e:  # noqa: BLE001 - 引擎层任何异常都收敛，线程不死
+        st_["last_error"] = repr(e)[:200]
+        _append_history({"kind": "kvrt_watch_error", "mode": "realtime", "error": repr(e)[:200]})
+    finally:
+        st_.update({"running": False, "finished": int(time.time()), "last_checked": int(time.time())})
+    if big:
+        _append_history({"kind": "kvrt_watch_skipped", "mode": "realtime", "dirs": len(big), "paths": big[:20],
+                         "files": sum(len(by_dir[d]) for d in big), "limit": KVRT_WATCH_MAX_DIR,
+                         "message": "卡巴斯基补扫跳过 %d 个大目录（> %d 个文件落地），请对这些目录执行自定义扫描" % (len(big), KVRT_WATCH_MAX_DIR)})
+
+
+def _publish_watch_findings(found):
+    """KVRT 补扫命中 → 与 _scan_watch_batch 相同的登记路径。"""
+    for hit in found:
+        hit["source"] = "realtime"
+        _findings.insert(0, hit)
+        _append_history({"kind": "finding", "mode": "realtime", **hit})
+        _record_monitor_detection(hit)
+
+
+def _kvrt_watch_loop():
+    while True:
+        _kvrt_watch_wake.wait()
+        _kvrt_watch_wake.clear()
+        try:
+            time.sleep(0.5)   # 攒一下同一次拷贝产生的多个文件
+            _kvrt_watch_round()
+        except Exception:
+            traceback.print_exc()
+
+
 def _watch_opts(s):
     """落地监控用的扫描 opts：不限速（单文件）、尊重引擎开关。YARA 只开给 ≥ 这个尺寸的文件没意义，
     所以统一交给引擎层按 MAX_FILE 过滤；ClamAV 关掉时只用启发式 + 黑名单 + YARA。
     卡巴斯基与扫描路径同等对待：开关开且已部署才传 True（消费方攒批后整体跑 KVRT）。"""
     return {"max_read_bps": 0, "use_av": bool(s.get("engine_av", True)), "use_yara": bool(s.get("engine_yara", True)),
+            "use_heuri": bool(s.get("engine_heuri", True)),
             "use_kvrt": _kvrt_usable(s)}
 
 
@@ -939,6 +1169,10 @@ def _watch_loop():
         time.sleep(2.0)
         try:
             drain_watch_queue()
+        except Exception:
+            traceback.print_exc()
+        try:
+            _dets.flush()  # P4：把扫描/监控线程节流期间攒下的检出写盘（未脏则直接返回）
         except Exception:
             traceback.print_exc()
         if time.monotonic() - last_check < 10.0:
@@ -1150,7 +1384,18 @@ def update_all(source="manual"):
             summary = (summary + "；" if summary else "") + "、".join(names[k] for k in fail) + " 更新失败"
         _upd_set(running=False, finished=int(time.time()), stage="done", summary=summary)
 
-    threading.Thread(target=run, daemon=True, name="update-all").start()
+    def run_guarded():
+        try:
+            run()
+        except Exception as e:  # noqa: BLE001 - 与 av_update 同理：不能让 running 卡 True
+            traceback.print_exc()
+            try:
+                _append_history({"kind": "update_all_failed", "source": source, "error": str(e)[:300]})
+            except Exception:  # noqa: BLE001 - 兑底路径不能再抛，否则线程带异常退出
+                traceback.print_exc()
+            _upd_set(running=False, finished=int(time.time()), stage="done", summary="更新失败：" + str(e)[:160])
+
+    NamedThread(target=run_guarded, daemon=True, name="update-all").start()
     return True, snap
 
 
@@ -1173,21 +1418,33 @@ def av_update(source="manual"):
 
     def _run():
         lines = _av_update_state["log"]
-        ok, out = clamd.update(on_log=lambda l: (lines.append(l), None)[1])
-        with _av_lock:
-            _av_update_state.update(running=False, finished=int(time.time()), last_ok=ok, last_result={k: v for k, v in out.items() if k != "log"})
-        if ok:
-            _append_history({"kind": "av_update", "source": source, "changed": out.get("changed", 0), "secs": out.get("secs")})
-            # 更新后让 clamd 重载（RELOAD 比重启快；若之前没在跑则不拉起，按需启动）
-            if was_running and clamd.ping():
-                try:
-                    clamd.reload()
-                except OSError:
-                    pass
-        else:
-            _append_history({"kind": "av_update_failed", "source": source, "error": (out or {}).get("error", "?")})
+        try:
+            ok, out = clamd.update(on_log=lambda l: (lines.append(l), None)[1])
+        except Exception as e:  # noqa: BLE001 - freshclam 路径/权限/磁盘等非 OSError：不能让 running 卡 True
+            ok, out = False, {"error": "%s: %s" % (e.__class__.__name__, str(e)[:200])}
+            traceback.print_exc()
+        try:
+            with _av_lock:
+                _av_update_state.update(running=False, finished=int(time.time()), last_ok=ok, last_result={k: v for k, v in out.items() if k != "log"})
+            try:
+                if ok:
+                    _append_history({"kind": "av_update", "source": source, "changed": out.get("changed", 0), "secs": out.get("secs")})
+                    # 更新后让 clamd 重载（RELOAD 比重启快；若之前没在跑则不拉起，按需启动）
+                    if was_running and clamd.ping():
+                        try:
+                            clamd.reload()
+                        except OSError:
+                            pass
+                else:
+                    _append_history({"kind": "av_update_failed", "source": source, "error": (out or {}).get("error", "?")})
+            except Exception:  # noqa: BLE001 - history 写盘失败不应让线程带异常退出
+                traceback.print_exc()
+        finally:
+            # 兑底：上面任何一步（history 写入、reload）抛了，running 也必须回 False，否则之后所有更新被 409 拒绝只能重启
+            with _av_lock:
+                _av_update_state["running"] = False
 
-    threading.Thread(target=_run, daemon=True, name="av-update").start()
+    NamedThread(target=_run, daemon=True, name="av-update").start()
     return True, "已开始更新"
 
 
@@ -1269,7 +1526,11 @@ def status(uid=None):
 # ---------------- HTTP ----------------
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "fnos-sec/3.0"
+    server_version = "fnos-sec/" + _pkg_version()
+    sys_version = ""  # Server 头只留产品名+版本，不暴露 Python 版本
+    # #47：HTTP/1.0 每请求建连+建线程；改 1.1 让前端 2s 轮询复用连接。必须配 Content-Length（_json 已带）。
+    protocol_version = "HTTP/1.1"
+    timeout = 60  # 慢 handler 不永远占线程（飞牛 RPC 最坏 48s，留余量）
 
     # 飞牛网关不剥离 /app/<name> 前缀（实测：magpie 的 socket 对 /app/magpie/ 命中、对 / 404），
     # 所以这里自己剥。UI 的 API 基址同样按带前缀的页面目录计算，两边对齐。
@@ -1316,8 +1577,22 @@ class Handler(BaseHTTPRequestHandler):
             cc = "public, max-age=604800, immutable"
         self.send_header("Cache-Control", cc)
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.end_headers()
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            # 客户端超时/切页断开（前端 fetch 8s 超时、WebView 刷新）：正常现象，不是错误。
+            # 之前每 10s 轮询断一次就往 defend.log 写一整页栈（真机 367KB 日志大半是这个）。
+            self.close_connection = True
+
+    def handle(self):
+        # BaseHTTPRequestHandler.handle 在 handle_one_request 抛 TimeoutError/OSError 时直接往上抛，
+        # ThreadingMixIn 每请求一线程 → 线程带异常退出 + 每次往 stderr 打栈。这里收掉并关连接。
+        try:
+            super().handle()
+        except OSError:
+            # BrokenPipe / ConnectionReset / socket.timeout 都是 OSError 子类：客户端断开或超时，不是服务端错误
+            self.close_connection = True
 
     def _json(self, obj, code=200):
         self._send(code, obj)
@@ -1779,14 +2054,103 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": repr(e)}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
 
+def _stale_server_pids(exclude=()):
+    """找同二进制路径、不是本进程的其他 server.py（#47：升级后旧 server 不死，两个 listener 同时 LISTEN app.sock）。
+    只按 /proc/<pid>/cmdline 匹配 argv[0]/argv[1]，不限 uid（卸载重装后包用户可能被删重建，与 clamd.orphan_pids 同理）。
+    返回 [(pid, uid), ...]，uid 可能是 None（读不到 /proc/<pid>/status）。"""
+    me = os.getpid()
+    targets = {os.path.realpath(p) for p in (os.path.abspath(__file__), os.path.join(APP_DEST, "server.py")) if p}
+    out = []
+    proc = _PROC_ROOT
+    try:
+        names = [d for d in os.listdir(proc) if d.isdigit()]
+    except OSError:
+        return out
+    for d in names:
+        pid = int(d)
+        if pid == me or pid in exclude:
+            continue
+        try:
+            with open(os.path.join(proc, d, "cmdline"), "rb") as f:
+                argv = [a.decode("utf-8", "replace") for a in f.read().split(b"\0") if a]
+            if not argv or not any(a in targets or os.path.realpath(a) in targets for a in argv[:2]):
+                continue
+            uid = None
+            try:
+                with open(os.path.join(proc, d, "status"), encoding="utf-8", errors="replace") as f:
+                    for line in f:
+                        if line.startswith("Uid:"):
+                            uid = int(line.split()[1])
+                            break
+            except (OSError, ValueError, IndexError):
+                pass  # uid 读不到仍报告（调用方按 None 处理为「不可杀」）
+            out.append((pid, uid))
+        except (OSError, ValueError):
+            continue
+    return out
+
+
+def _retire_stale_server(wait=8.0):
+    """启动前清理旧 server（#47）：SIGTERM → 等它退出（让它的 finally 停掉自己的 clamd/watcher）→ 超时 SIGKILL。
+    只杀得到同 uid 的；别人的只报不杀（与飞牛零特权承诺一致）。返回 [(pid, uid, outcome)]。"""
+    stale = _stale_server_pids()
+    if not stale:
+        return []
+    mine = os.geteuid()
+    done = []
+    for pid, uid in stale:
+        if uid is not None and uid != mine:
+            done.append((pid, uid, "skipped:other-uid"))
+            continue
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError as e:
+            done.append((pid, uid, "kill-failed:" + e.__class__.__name__))
+            continue
+        deadline = time.monotonic() + wait
+        outcome = "timeout-sigkill"
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except OSError:
+                outcome = "terminated"
+                break
+            time.sleep(0.1)
+        if outcome != "terminated":
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        done.append((pid, uid, outcome))
+    return done
+
+
+def _retire_stale_servers_on_start():
+    """main() 启动前的 #47 清理：结果打 stderr + 记 history（升级后「随机打到旧代码」要能事后查到）。"""
+    for pid, uid, outcome in _retire_stale_server():
+        print("stale server pid=%s uid=%s: %s" % (pid, uid, outcome), file=sys.stderr)
+        _append_history({"kind": "stale_server_retired", "pid": pid, "uid": uid, "outcome": outcome})
+
+
 class Server(ThreadingMixIn, UnixStreamServer):
     daemon_threads = True
     allow_reuse_address = True
+    # #47：HTTP/1.0 下每个请求新建连接 + 新线程；2s 轮询时 backlog=5 会拒连。keep-alive + 更深队列。
+    request_queue_size = 32
+
+    def process_request_thread(self, request, client_address):
+        # 每请求一线程：把内核 comm 从 python3 改成 http-req，真机 top -H / gdb 一眼能看出卡在请求里的线程
+        set_thread_name("http-req")
+        super().process_request_thread(request, client_address)
 
 
 def main():
+    set_thread_name("fnos-sec")   # 主线程：/proc/<pid>/comm 从 python3 变成 fnos-sec，ps 一眼能认
     if not guard.enforce(DATA_DIR, [SOCKET_PATH]):
         return 1
+    # #47：升级后旧 server 可能还在 LISTEN（cmd/main stop_app 等 10s 退不干净就放弃，新进程 unlink+bind 新 inode，
+    # 旧 listener 还活着）→ 客户端随机打到旧代码。启动前先礼后兵地清掉它，再 unlink socket。
+    _retire_stale_servers_on_start()
     try:
         if os.path.exists(SOCKET_PATH):
             os.unlink(SOCKET_PATH)
@@ -1814,17 +2178,29 @@ def main():
     # 飞牛停应用/升级发 SIGTERM：Python 默认直接死、不跑 finally → clamd 变孤儿（真机 3.2.1 实测）。
     # 这里把 SIGTERM/SIGINT 转成 serve_forever 的正常退出，让下面 finally 有机会停 clamd/watcher。
     def _graceful(signum, frame):  # noqa: ARG001
-        threading.Thread(target=srv.shutdown, daemon=True).start()
+        # P4：os._exit 会跳过 atexit，节流期间攒下的检出必须在这里显式落盘，否则升级/重启丢检出
+        try:
+            _dets.flush()
+        except Exception:
+            traceback.print_exc()
+        # #47：飞牛 stop_app 只等 10s。这里不能只靠 srv.shutdown()——serve_forever 可能卡在阻塞的 handler 里，
+        # 而 daemon 线程不会阻塞进程退出。直接在独立线程里 os._exit(0) 兑底：先让 shutdown() 跑 3s，到点强制退。
+        def _exit_now():
+            time.sleep(3.0)
+            os._exit(0)
+        NamedThread(target=srv.shutdown, daemon=True, name="shutdown").start()
+        NamedThread(target=_exit_now, daemon=True, name="exit-now").start()
     signal.signal(signal.SIGTERM, _graceful)
     signal.signal(signal.SIGINT, _graceful)
-    threading.Thread(target=_watch_loop, daemon=True, name="watch-drain").start()
-    threading.Thread(target=_av_housekeeping, daemon=True, name="av-housekeeping").start()
+    NamedThread(target=_watch_loop, daemon=True, name="watch-drain").start()
+    NamedThread(target=_kvrt_watch_loop, daemon=True, name="kvrt-watch").start()
+    NamedThread(target=_av_housekeeping, daemon=True, name="av-housekeeping").start()
     _sched.start()
     # 白名单/第三方库：注入设置读取回调（clamd 生成 freshclam.conf 时读 av_thirdparty/av_pua）
     clamd.set_settings_loader(settings)
     allowlist.init(DATA_DIR)
     sync_watcher()
-    print("fnos-sec 3.0 listening on %s (euid=%d, data=%s)" % (SOCKET_PATH, os.geteuid(), DATA_DIR), file=sys.stderr)
+    print("fnos-sec %s listening on %s (euid=%d, data=%s)" % (_pkg_version(), SOCKET_PATH, os.geteuid(), DATA_DIR), file=sys.stderr)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

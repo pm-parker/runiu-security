@@ -53,7 +53,7 @@ class _Base(unittest.TestCase):
         # 拦住 Thread：ensure_av → clamd.start() 会真的去拉 clamd，测试里绝不能起真线程。
         # AvWakeTests 直接断言 Thread 调用参数；其他类断言 wake 次数。
         self.threads = []
-        p6 = mock.patch.object(server.threading, "Thread")
+        p6 = mock.patch.object(server, "NamedThread")
         self.thr = p6.start()
         self.addCleanup(p6.stop)
         self.thr.side_effect = lambda **kw: (self.threads.append(kw) or mock.Mock())

@@ -92,6 +92,16 @@ stop_app() {
     fi
     rm -f "$PID_FILE"
   fi
+  # #47 兑底：pid 文件被覆盖/丢失时，按「同用户 + 同二进制路径」清掉遗留 server（只杀得到自己的进程）。
+  # 真机实测：升级后旧 server 跑了 7 小时还 LISTEN app.sock，客户端随机打到旧代码。
+  local spid
+  for spid in $(pgrep -u "$(id -u)" -f "^[^ ]*python[0-9.]* ${SERVER_PY}\( \|$\)" 2>/dev/null); do
+    [ "$spid" != "$$" ] && kill "$spid" >/dev/null 2>&1
+  done
+  sleep 1
+  for spid in $(pgrep -u "$(id -u)" -f "^[^ ]*python[0-9.]* ${SERVER_PY}\( \|$\)" 2>/dev/null); do
+    [ "$spid" != "$$" ] && kill -9 "$spid" >/dev/null 2>&1
+  done
   # 兜底：server 被 kill -9 或没来得及停，按同用户 + 同二进制路径清掉遗留 clamd（只杀得到自己的进程）
   local cpid
   for cpid in $(pgrep -u "$(id -u)" -f "${TRIM_APPDEST}/cav/clamd" 2>/dev/null); do

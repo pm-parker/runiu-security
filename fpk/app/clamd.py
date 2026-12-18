@@ -23,6 +23,10 @@ import sys
 import threading
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from perf import dir_fingerprint, mtime_cached  # noqa: E402
+from threadname import NamedThread  # noqa: E402
+
 CAV_DIR = os.environ.get("DEFEND_CAV_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "cav")
 # 可变数据（签名库 / sock / 日志 / 临时）一律归 $TRIM_PKGVAR/appdata/cav：APPDEST 在升级时会被整个替换，
 # 放那里 = 每次升级都重下 100MB+ 病毒库（测试机 3.2.1→3.2.2 实测）。dev 模式下退回 cav/ 同级。
@@ -234,10 +238,18 @@ def ensure_db_seed():
         return False
 
 
+def _db_deps():
+    # ① DB_DIR 里任何文件被替换/增删（freshclam 换 cvd、第三方库下载/删除）② 设置里勾选的第三方库列表（thirdparty_status 只报勾选的）
+    return [lambda: dir_fingerprint(DB_DIR), thirdparty_selected]
+
+
+@mtime_cached(_db_deps)
 def db_version():
     """从 CVD 文件头解析版本（ClamAV-VDB: date: version: sigs: ...），避免依赖 freshclam.dat 格式。
     返回 {'daily': 28211, 'main': 63, 'bytecode': 339, 'sigs': N, 'updated': ts, 'size_mb': N,
-          'thirdparty': [{id,file,sigs,size}], 'pua': bool} 或 None。"""
+          'thirdparty': [{id,file,sigs,size}], 'pua': bool} 或 None。
+
+    结果按 DB_DIR 指纹缓存：status() 每 10s 被前端轮询，thirdparty_status 逐行数签名要读完几 MB 的库文件。"""
     out = {}
     sigs_total = 0
     latest = 0
@@ -615,6 +627,16 @@ def reload():
     return False
 
 
+def reconfigure():
+    """DetectPUA / ExcludePUA 等 clamd.conf 级设置变更后立即生效（用户 m06438 ①）。
+    RELOAD 只重读病毒库不重读 clamd.conf，必须重启。clamd 没在跑 → 只重写配置，下次 start 自然生效。"""
+    _write_conf()
+    if not ping():
+        return True, "已写入配置，下次启动生效"
+    stop()
+    return start()
+
+
 def _cmd(payload, timeout=5.0):
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
@@ -698,7 +720,10 @@ def _parse(resp):
 
 
 def update(on_log=None, timeout=900):
-    """运行 freshclam 更新签名库（同步阻塞）。返回 (ok, {'main','daily','bytecode','changed', 'log'})。"""
+    """运行 freshclam 更新签名库（同步阻塞）。返回 (ok, {'main','daily','bytecode','changed', 'log'})。
+
+    超时必须对「不输出」也生效：之前在 `for line in p.stdout` 循环体里查超时，freshclam 网络挂起时不吐任何行，
+    循环卡在 readline 永远查不到（timeout=900 形同虚设）。现改为 reader 线程逐行读，主线程 wait(timeout)，到点 kill。"""
     if not available():
         return False, {"error": "ClamAV 二进制缺失"}
     _, fresh_conf = _write_conf()
@@ -710,46 +735,63 @@ def update(on_log=None, timeout=900):
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=RUN_DIR, text=True)
     except OSError as e:
         return False, {"error": str(e)}
-    for line in p.stdout or []:
-        line = line.rstrip()
-        log_lines.append(line)
-        if on_log:
-            try:
-                on_log(line)
-            except Exception:
-                pass
-        if time.time() - t0 > timeout:
-            p.kill()
-            return False, {"error": "更新超时", "log": log_lines[-30:]}
+
+    def _reader():
+        try:
+            for line in p.stdout or []:
+                line = line.rstrip()
+                log_lines.append(line)
+                if on_log:
+                    try:
+                        on_log(line)
+                    except Exception:  # noqa: BLE001 - 回调异常不能杀读线程
+                        pass
+        except (OSError, ValueError):
+            pass   # 主线程超时后 close 了 stdout
+
+    reader = NamedThread(target=_reader, name="freshclam-read", daemon=True)
+    reader.start()
     try:
-        p.wait(timeout=30)
+        p.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         p.kill()
-        return False, {"error": "freshclam 未退出", "log": log_lines[-30:]}
-    out = {"rc": p.returncode, "log": log_lines[-30:], "secs": round(time.time() - t0, 1)}
+        p.wait(timeout=30)
+        reader.join(timeout=5)
+        return False, {"error": "更新超时（%d 秒内 freshclam 未退出）" % timeout, "log": log_lines[-30:]}
+    reader.join(timeout=30)
+    if reader.is_alive():   # freshclam 已退但管道没关（孙进程持有）：不等
+        log_lines.append("[warn] 输出管道未关闭，日志可能不完整")
+    out = _parse_update_log(log_lines, p.returncode)
+    out["secs"] = round(time.time() - t0, 1)
+    return p.returncode == 0, out
+
+
+_RE_UPDATED = re.compile(r"(\w+)\.(?:cvd|cld) updated \(version: (\d+)\s*->\s*(\d+)")
+_RE_UPTODATE = re.compile(r"(\w+)\.(?:cvd|cld) is up to date \(version: (\d+)")
+# 第三方库行：'foxhole_all.ndb updated (version: custom database, sigs: 101)' / '... is up to date (...)'
+_RE_THIRD = re.compile(r"([\w-]+\.(?:ndb|hdb|db|ftm)) (updated|is up to date) \(version: custom database, sigs: (\d+)")
+
+
+def _parse_update_log(log_lines, rc):
+    """freshclam 输出 → {'rc','log','changed','dbs','latest'}。解析每个库的结果行，供 UI 展示「更新了什么」：
+      daily.cld updated (version: 28211 -> 28215, sigs: 355834 -> 356001, f-level: 90 -> 90)
+      main.cvd is up to date (version: 63, sigs: ..., f-level: 90)"""
     changed = sum(1 for l in log_lines if " updated (version" in l)
-    out["changed"] = changed
-    # 解析每个库的结果行，供 UI 展示「更新了什么」：
-    #   daily.cld updated (version: 28211 -> 28215, sigs: 355834 -> 356001, f-level: 90 -> 90)
-    #   main.cvd is up to date (version: 63, sigs: ..., f-level: 90)
     dbs = {}
     for l in log_lines:
-        m = re.match(r"(\w+)\.(?:cvd|cld) updated \(version: (\d+)\s*->\s*(\d+)", l)
+        m = _RE_UPDATED.match(l)
         if m:
             dbs[m.group(1)] = {"from": int(m.group(2)), "to": int(m.group(3)), "changed": True}
             continue
-        m = re.match(r"(\w+)\.(?:cvd|cld) is up to date \(version: (\d+)", l)
+        m = _RE_UPTODATE.match(l)
         if m:
             dbs.setdefault(m.group(1), {"from": int(m.group(2)), "to": int(m.group(2)), "changed": False})
             continue
-        # 第三方库行：'foxhole_all.ndb updated (version: custom database, sigs: 101)' / '... is up to date (version: custom database, sigs: 101)'
-        m = re.match(r"([\w-]+\.(?:ndb|hdb|db|ftm)) (updated|is up to date) \(version: custom database, sigs: (\d+)", l)
+        m = _RE_THIRD.match(l)
         if m:
             name = m.group(1).rsplit(".", 1)[0]
             dbs.setdefault("thirdparty", {})[name] = {"changed": m.group(2) == "updated", "sigs": int(m.group(3))}
-    out["dbs"] = dbs
-    out["latest"] = p.returncode == 0 and changed == 0
-    return p.returncode == 0, out
+    return {"rc": rc, "log": log_lines[-30:], "changed": changed, "dbs": dbs, "latest": rc == 0 and changed == 0}
 
 
 def _ionice_idle():

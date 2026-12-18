@@ -18,7 +18,7 @@ const trust = useList(() => get('/allowlist'), { map: (d) => {
 async function loadTrust() { return await trust.load() }
 function removeTrust(item) {
   confirm({
-    title: '移除信任？', eyebrow: '用户层白名单', confirmLabel: '移除', danger: false,
+    title: '移除信任？', eyebrow: '我的信任', confirmLabel: '移除', danger: false,
     body: `<dl class="adm-detail">
         <div><dt>文件</dt><dd>${esc(item.path)}</dd></div>
         <div><dt>SHA-256</dt><dd class="mono">${esc(item.sha256)}</dd></div>
@@ -87,7 +87,7 @@ function dispose(q, restore) {
     </section>
 
     <section class="panel adm-panel adm-trust">
-      <div class="panel-head"><div><h2>信任列表</h2><p>用户信任 {{ num(trust.items.length) }} 项 · 系统白名单 dpkg {{ num(trustMeta.dpkgPkgs) }} 个包 / {{ num(trustMeta.dpkgFiles) }} 个文件，飞牛应用 {{ num(trustMeta.fpkApps) }} 个 / {{ num(trustMeta.fpkFiles) }} 个文件（自动生成，不可编辑）</p></div></div>
+      <div class="panel-head"><div><h2>信任列表</h2><p>用户信任 {{ num(trust.items.length) }} 项 · 系统软件 {{ num(trustMeta.dpkgPkgs) }} 个 / {{ num(trustMeta.dpkgFiles) }} 个文件、飞牛应用 {{ num(trustMeta.fpkApps) }} 个 / {{ num(trustMeta.fpkFiles) }} 个文件已自动信任（不可编辑）</p></div></div>
       <div v-if="trust.refreshFailed" class="ops-note adm-warn"><Ic k="alert" :n="16" /><span>信任列表刷新失败：{{ trust.refreshFailed }}。已保留上次数据。</span></div>
       <Empty v-if="trust.loading" title="加载中" />
       <Empty v-else-if="trust.err" title="信任列表加载失败" :body="trust.err" retry-label="重试" @retry="loadTrust" />

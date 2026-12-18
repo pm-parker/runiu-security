@@ -22,6 +22,7 @@ import clamd
 import engine_yara
 import engine_kvrt
 import allowlist
+from threadname import NamedThread
 import verdict as V
 
 try:
@@ -354,6 +355,11 @@ class ScanAbort(Exception):
     pass
 
 
+# 哈希黑名单只对不超过这个尺寸的文件算 SHA-256：导入清单后，一个几 GB 的 .doc/.iso 会被全量哈希几分钟，
+# 而黑名单本来就是「已知恶意样本的精确哈希」，大文件几乎不可能在里面。
+HASH_MAX_SIZE = 64 * 1024 * 1024
+
+
 def version_key(st):
     return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
 
@@ -366,13 +372,20 @@ def same_version(path, expected):
         return False
 
 
-def verified_digest(path, st, bucket):
+def verified_digest(path, st, bucket, cache=None):
+    """文件身份校验前后的 SHA-256。cache（dict，键为 version_key(st)）非空时，同一文件版本在一次扫描内只哈希一次：
+    双引擎命中的文件之前会在 ClamAV / 启发式 / 黑名单 / YARA 四处各算一次（每次 2 lstat + 全文件 SHA-256）。"""
+    key = version_key(st)
+    if cache is not None and key in cache:
+        return cache[key]
     if same_version(path, st):
         try:
             digest, _ = sha256_file(path, bucket)
         except OSError:
             return None
         if same_version(path, st):
+            if cache is not None:
+                cache[key] = digest
             return digest
     return None
 
@@ -420,7 +433,7 @@ class Engine:
                 return None
             ctl = Control(roots, opts, on_progress, on_finding, engine=self, scan_id=scan_id)
             self.active = ctl
-        threading.Thread(target=self._run, args=(ctl,), daemon=True, name="scan").start()
+        NamedThread(target=self._run, args=(ctl,), daemon=True, name="scan").start()
         return ctl
 
     def _run(self, ctl):
@@ -454,6 +467,19 @@ class Engine:
             ctl.error = repr(e)
         finally:
             ctl._yara_pending.clear()
+            # 流水线：ScanAbort / 异常 / 取消时可能还有 yr 在飞，不能让它扫完 2048 个文件才退出
+            with ctl._process_lock:
+                proc = ctl._yara_process
+            if proc is not None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+                try:
+                    proc.wait(timeout=5)
+                except Exception:
+                    pass
+                ctl.set_yara_process(None)
             ctl.done = True
             ctl.phase = "done"
             ctl.current = ""
@@ -533,6 +559,7 @@ class Engine:
         ctl.phase = "scanning"
         self._report(ctl)
         last_report: float = time.monotonic()
+        inflight = None   # 已 fork 未结算的 YARA 批（单 worker 流水线：yr 在跑时主循环继续做 ClamAV/启发式）
         for p, st in files:
             ctl.check()
             if time.monotonic() - last_report > 0.5:
@@ -552,7 +579,12 @@ class Engine:
                 if opts.get("stop_on_first"):
                     raise ScanAbort()
             if len(ctl._yara_pending) >= engine_yara.BATCH:
-                self._flush_yara(ctl, bucket)
+                # 先结算上一批（最多一个 yr 在飞），再把这批 fork 出去不等——fork 的 0.3s 规则加载被下一批的 AV 盖住
+                if inflight:
+                    self._yara_settle(ctl, bucket, inflight)
+                inflight = self._yara_launch(ctl, bucket)
+        if inflight:
+            self._yara_settle(ctl, bucket, inflight)
         self._report(ctl)
         return files
 
@@ -581,7 +613,14 @@ class Engine:
             ctl.kvrt_error = err
             ctl.kvrt_errors += 1
         ctl.kvrt_checked = len(paths)
-        by_path = dict(files_all)
+        self.kvrt_findings_for(ctl, hits or {}, dict(files_all))
+        self._report(ctl)
+
+    def kvrt_findings_for(self, ctl, hits, by_path):
+        """KVRT 命中 → finding（含 same_version 校验、verified_digest、信任裁决）。扫描与落地监控共用。
+        返回新生成的 findings 列表（已 append 到 ctl.findings 并回调 on_finding）。
+        by_path: {path: st}，st 为枚举时的 lstat；文件在扫描期间被改写 / 删除 → kvrt_errors 而不是误报。"""
+        out = []
         for p, h in (hits or {}).items():
             ctl.check()
             st = by_path.get(p)
@@ -596,12 +635,13 @@ class Engine:
             tev, allow = self._trust_of(p, digest, st)
             self._adjudicate_finding(hit, [V.ev_kvrt(h["name"], h.get("detail", ""))] + ([tev] if tev else []), allow)
             ctl.findings.append(hit)
+            out.append(hit)
             if ctl.on_finding:
                 try:
                     ctl.on_finding(hit)
                 except Exception:
                     pass
-        self._report(ctl)
+        return out
 
     def _inspect(self, p, st, bucket, opts, ctl):
         ctx = {"shared": "/共享" in p or "shared" in p.lower() or bool(opts.get("treat_as_shared"))}
@@ -614,6 +654,8 @@ class Engine:
             # 引擎开着但 clamd 不在：必须计数。否则实时扫描静默退化到启发式+YARA，
             # 调用方无从得知 AV 段实际没跑（#3 C1 真机锚点）。
             ctl.av_errors += 1
+            if not ctl.av_error:   # 引擎整体不可用（没装/标不可用）不补查，补了也没用；只有「暂时不在」的才补
+                ctl.av_pending.append(p)
         if av_live:
             try:
                 # 落地监控调用方传 bucket=None（不限速/不算哈希）；其他 bucket 使用点都已做 None 保护，这里之前漏了，
@@ -626,7 +668,7 @@ class Engine:
                 ctl.identity_failed(p, av=True)
                 return None
             verdict, sig = clamd.scan_file(p)
-            digest = verified_digest(p, st, bucket) if verdict == "infected" else None
+            digest = verified_digest(p, st, bucket, ctl._digests) if verdict == "infected" else None
             if (verdict == "infected" and not digest) or not same_version(p, st):
                 ctl.identity_failed(p, av=True)
                 return None
@@ -650,16 +692,17 @@ class Engine:
                 return hit
             ctl.check()
         # 2) 启发式（便宜，对 ClamAV 覆盖弱的 NAS 场景：勒索信 / 脚本下载器 / 双扩展名）
+        #    开关 engine_heuri（用户 m06438 ①：关掉 YARA 后仍见「内置规则」命中，分不清来源；现可单独关）
         if not same_version(p, st):
             ctl.identity_failed(p)
             return None
-        for rule in HEURISTICS:
+        for rule in (HEURISTICS if opts.get("use_heuri", True) else ()):
             try:
                 res = rule(p) if rule.__code__.co_argcount == 1 else rule(p, ctx)
             except OSError:
                 continue
             if res and res[0]:
-                digest = verified_digest(p, st, bucket)
+                digest = verified_digest(p, st, bucket, ctl._digests)
                 if not digest:
                     ctl.identity_failed(p)
                     return None
@@ -673,13 +716,16 @@ class Engine:
         if not same_version(p, st):
             ctl.identity_failed(p)
             return None
-        # 3) 哈希黑名单（管理员导入；只对可执行/文档/脚本/压缩包类型做，避免给媒体算哈希）
+        # 3) 哈希黑名单（管理员导入；只对可执行/文档/脚本/压缩包类型做，避免给媒体算哈希；
+        #    超过 HASH_MAX_SIZE 的不算——黑名单是精确样本哈希，大文件不在里面，全量哈希纯浪费）
         if self.rules.hashes and _ext(p) in (EXE_EXT | DOC_EXT | ARCHIVE_EXT | MAC_EXT | LINUX_EXT | SCRIPT_EXT):
-            digest = verified_digest(p, st, bucket)
-            if not digest:
+            digest = None if st.st_size > HASH_MAX_SIZE else verified_digest(p, st, bucket, ctl._digests)
+            if st.st_size > HASH_MAX_SIZE:
+                ctl.hash_skipped += 1
+            elif not digest:
                 ctl.identity_failed(p)
                 return None
-            if digest in self.rules.hashes:
+            elif digest in self.rules.hashes:
                 ctl.yara_skipped += 1
                 hit = self._finding(p, st, digest, "hash_blocklist", self.rules.hashes[digest], "high")
                 self._adjudicate_finding(hit, [V.ev_hash_blocklist(detail=self.rules.hashes[digest])], None)
@@ -697,11 +743,18 @@ class Engine:
             ctl._yara_pending.append((p, st, prior) if prior else (p, st))
 
     def _flush_yara(self, ctl, bucket):
-        """把 pending 的文件交给 engine_yara.scan_batch（一次 fork，路径走 stdin）。
-        命中写入 ctl.findings，并核对扫描与哈希前后的文件版本。"""
+        """把 pending 的文件交给 engine_yara.scan_batch（一次 fork，路径走 stdin），同步等结果并结算。
+        落地监控用这个：批次小（2s drain），并行没有收益，同步更简单。全盘扫描走 _scan 里的 launch/settle 流水线。"""
+        job = self._yara_launch(ctl, bucket)
+        if job:
+            self._yara_settle(ctl, bucket, job)
+
+    def _yara_launch(self, ctl, bucket):
+        """把 pending 的文件 fork 给 yr 后立即返回（不等）。返回 job（None = 没东西可扫）。
+        调用方必须在发起下一批前 _yara_settle(job)，否则两个 yr 同时跑会把内存翻倍（yr RSS ≈ 150MB）。"""
         batch, ctl._yara_pending = ctl._yara_pending, []
         if not batch:
-            return
+            return None
         ctl.check()
         ctl.phase = "yara"
         # 元素可能是 (path, st) 或 (path, st, 已有 hit)：后者表示 ClamAV 已报过，YARA 命中只补 engine 标签
@@ -717,11 +770,25 @@ class Engine:
         ctl.yara_batches += 1
         ctl.current = "YARA-X 批量扫描 %d 个文件…" % len(stable)
         self._report(ctl)
-        hits, err = {}, ""
+        proc, err = None, ""
         if stable:
             try:
-                hits, err = engine_yara.scan_batch(list(stable), on_process=ctl.set_yara_process)
-            except Exception as exc:
+                proc, err = engine_yara.launch_batch(list(stable), on_process=ctl.set_yara_process)
+            except Exception as exc:  # noqa: BLE001 - 引擎层任何异常都收敛
+                err = repr(exc)[:200]
+            if proc is None:
+                ctl.set_yara_process(None)
+        return {"job": proc, "err": err, "stable": stable, "prior": prior}
+
+    def _yara_settle(self, ctl, bucket, job):
+        """等 _yara_launch 发出的 yr 结束并结算（命中/失败/身份复核）。"""
+        stable, prior = job["stable"], job["prior"]
+        hits, err = {}, job["err"]
+        proc = job["job"]
+        if proc is not None:
+            try:
+                hits, err = engine_yara.collect_batch(proc, list(stable))
+            except Exception as exc:  # noqa: BLE001
                 err = repr(exc)[:200]
             finally:
                 ctl.set_yara_process(None)
@@ -745,7 +812,7 @@ class Engine:
                 desc += " — " + top["desc"][:120]
             if len(rules) > 1:
                 desc += "（另命中 %d 条：%s）" % (len(rules) - 1, "、".join(r["rule"] for r in rules[1:4]))
-            digest = verified_digest(path, st, bucket)
+            digest = verified_digest(path, st, bucket, ctl._digests)
             if not digest:
                 ctl.yara_failed(path, "无法确认扫描文件身份")
                 continue
@@ -868,9 +935,12 @@ class Control:
         self.finished = None
         self.phase = "scanning"      # loading（等待 clamd 就绪）/ scanning / yara（批量规则扫描中）
         self.identity_errors = 0
+        self._digests = {}            # version_key(st) -> sha256，一次扫描内复用（见 verified_digest）
+        self.hash_skipped = 0         # 因超过 HASH_MAX_SIZE 跳过哈希黑名单的文件数
         self.av_checked = 0           # 经 ClamAV 检查的文件数
         self.av_errors = 0
         self.av_error = ""
+        self.av_pending = []          # clamd 不在而没跑 AV 段的路径（文件可读，引擎冷启动窗口落地）→ AV 就绪后补查
         self.av_skipped = 0
         self.yara_skipped = 0
         self.yara_unavailable = ""

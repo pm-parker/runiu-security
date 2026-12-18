@@ -39,8 +39,11 @@ WATCH_EXT = {
     ".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz",
     ".sh", ".bin", ".elf", ".ko", ".so", ".py", ".pl", ".php", ".rb",
     ".app", ".dmg", ".pkg", ".command", ".workflow", ".desktop", ".inf", ".html", ".htm",
+    ".txt", ".md",   # 勒索信 / EICAR 标准样本都是 .txt；真机验收实测 .txt 被过滴 → EICAR 落地永不入队
     "",  # 无扩展名也要看（Linux 可执行常无扩展名）
 }
+# 明确不入队的写入噪声（日志、下载中间态）：类型 = 勒索信/测试样本之外的纯文本
+WATCH_SKIP_EXT = {".log", ".tmp", ".part", ".crdownload", ".download", ".swp", ".bak"}
 SKIP_DIRS = {"@appcenter", "@docker", "@tmp", "#recycle", ".snapshot", "@Recycle", "@eaDir", "@SynoDrive", ".git", "node_modules", "__pycache__"}
 QUARANTINE_DIR = "儒牛安全中心-隔离区"  # 兼容旧引用；实际判定用 QUARANTINE_DIRNAMES
 
@@ -126,12 +129,10 @@ class Inotify:
 
 def _interesting(name):
     i = name.rfind(".")
-    ext = name[i:].lower() if i >= 0 else ""
-    if ext in (".txt", ".md", ".log", ".tmp", ".part", ".crdownload"):
-        # 勒索信通常是无扩展名或 .txt/.html，这里放行 txt/html，其余跳过
-        if ext not in (".txt",):
-            return False
-    return True if ext in WATCH_EXT or ext == "" else True if name.lower().endswith((".html", ".htm")) else False
+    ext = name[i:].lower() if i > 0 else ""   # i==0 是 dotfile（.bashrc），不是扩展名
+    if ext in WATCH_SKIP_EXT:
+        return False
+    return ext in WATCH_EXT or name.lower().endswith((".html", ".htm"))
 
 
 def _event_iter(fd, timeout_ms=1000):

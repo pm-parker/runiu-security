@@ -10,8 +10,8 @@ import { toast, confirm } from '../core.js'
 import { get, put, post } from '../api.js'
 import Ic from '../components/Ic.vue'
 
-const saved = ref({ clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 15, enhanced: true, detectPUA: true, kaspersky: false })
-const draft = reactive({ clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 15, enhanced: true, detectPUA: true, kaspersky: false })
+const saved = ref({ clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 15, enhanced: true, detectPUA: true, kaspersky: false, heuristic: true })
+const draft = reactive({ clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 15, enhanced: true, detectPUA: true, kaspersky: false, heuristic: true })
 const loading = ref(true), err = ref(''), saving = ref(false)
 const installed = ref([])        // [{id,installed,sigs,updated}] 已落盘状态，只用于副标题显示「已安装 N 条签名」
 const loadDraft = () => Object.assign(draft, saved.value)
@@ -22,10 +22,10 @@ function accept(data, before) {
     if (Object.is(draft[key], before[key])) draft[key] = data[key]
   }
 }
-const sig = (d) => JSON.stringify([d.clamav, d.yaraX, Number(d.maxFileMiB), Number(d.clamavIdleMinutes), d.enhanced, d.detectPUA, d.kaspersky])
+const sig = (d) => JSON.stringify([d.clamav, d.yaraX, Number(d.maxFileMiB), Number(d.clamavIdleMinutes), d.enhanced, d.detectPUA, d.kaspersky, d.heuristic])
 const dirty = computed(() => sig(draft) !== sig(saved.value))
 // 引擎权重对齐（m05894 ①）：卡巴斯基可以独立承担扫描/监控，所以「全关」要把它算进去
-const allOff = computed(() => !draft.clamav && !draft.yaraX && !draft.kaspersky)
+const allOff = computed(() => !draft.clamav && !draft.yaraX && !draft.kaspersky && !draft.heuristic)
 // 本次保存是否会把卡巴斯基「从关变开」→ 后端会自动关掉 ClamAV / YARA-X，保存前要让用户知道
 const kvrtTurningOn = computed(() => draft.kaspersky && !saved.value.kaspersky && (draft.clamav || draft.yaraX))
 async function load() {
@@ -43,7 +43,7 @@ async function doSave(confirmDisableAll) {
   saving.value = true
   try {
     const r = await put('/settings', { clamav: draft.clamav, yaraX: draft.yaraX, maxFileMiB: Number(draft.maxFileMiB), clamavIdleMinutes: Number(draft.clamavIdleMinutes),
-      enhanced: draft.enhanced, detectPUA: draft.detectPUA, kaspersky: draft.kaspersky, confirmDisableAll })
+      enhanced: draft.enhanced, detectPUA: draft.detectPUA, kaspersky: draft.kaspersky, heuristic: draft.heuristic, confirmDisableAll })
     if (!r.ok) { toast(r.error.message, 'danger'); return false }  // U2：确认框内失败留框
     accept(r.data, before)
     const notes = []
@@ -117,29 +117,33 @@ function save() {
     <div v-if="err" class="ops-note"><Ic k="alert" :n="16" /><span>{{ err }}</span></div>
     <form id="adm-settings" class="adm-stack" @submit.prevent="save">
       <section class="panel adm-panel">
-        <div class="panel-head"><div><h2>检测引擎</h2><p>三个引擎可独立启停，卡巴斯基可单独使用；进行中的扫描沿用启动时配置，新任务使用保存后的设置。</p></div></div>
+        <div class="panel-head"><div><h2>检测引擎</h2><p>进行中的扫描沿用启动时的配置，新任务使用保存后的设置。</p></div></div>
+        <label class="adm-line"><span><strong>卡巴斯基反病毒引擎</strong><small>检测能力最强，适合作为主引擎。首次开启需下载约 165 MB。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.kaspersky" :disabled="loading || saving"></label>
         <label class="adm-line"><span><strong>ClamAV</strong><small>基于病毒特征库检测已知威胁。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.clamav" :disabled="loading || saving"></label>
-        <label class="adm-line"><span><strong>YARA-X</strong><small>使用规则匹配可疑文件。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.yaraX" :disabled="loading || saving"></label>
-        <label class="adm-line adm-line-last"><span><strong>卡巴斯基反病毒引擎</strong><small>最强引擎，可单独承担扫描与目录保护；开启后默认关闭 ClamAV / YARA-X。不随应用分发，开启后从卡巴斯基官方下载（约 165 MB），在「病毒库」页统一更新。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.kaspersky" :disabled="loading || saving"></label>
-        <div v-if="allOff" class="ops-note adm-warn"><Ic k="alert" :n="16" /><span>三个引擎均已关闭。保存后将进入无引擎模式，新扫描无法启动，目录检测将停用。</span></div>
+        <label class="adm-line adm-line-last"><span><strong>YARA-X</strong><small>使用规则匹配可疑文件。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.yaraX" :disabled="loading || saving"></label>
+        <div v-if="allOff" class="ops-note adm-warn"><Ic k="alert" :n="16" /><span>所有检测引擎均已关闭。保存后将进入无引擎模式，新扫描无法启动，目录检测将停用。</span></div>
+      </section>
+
+      <section class="panel adm-panel">
+        <div class="panel-head"><div><h2>启发式规则</h2><p>针对 NAS 场景的轻量规则，不依赖病毒库。</p></div></div>
+        <label class="adm-line adm-line-last"><span><strong>启用启发式规则</strong><small>对「共享目录里出现 Windows 可执行文件」「勒索说明文档」「双扩展名伪装」等情况提醒。关闭后威胁记录不再出现「内置规则」命中。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.heuristic" :disabled="loading || saving"></label>
       </section>
 
       <section v-if="saved.kaspersky" class="panel adm-panel" id="adm-kaspersky" aria-live="polite">
-        <div class="panel-head"><div><h2>卡巴斯基反病毒引擎</h2><p>状态：{{ kvLabel }}<template v-if="kv.available"> · 包龄 {{ kv.age_days != null ? kv.age_days.toFixed(1) + ' 天' : '—' }} · {{ fmtMB(kv.size) }}</template><template v-else-if="kv.running && kv.total"> · {{ fmtMB(kv.received) }} / {{ fmtMB(kv.total) }}</template></p></div>
+        <div class="panel-head"><div><h2>卡巴斯基引擎</h2><p>状态：{{ kvLabel }}<template v-if="kv.available"> · {{ fmtMB(kv.size) }}</template><template v-else-if="kv.running && kv.total"> · {{ fmtMB(kv.received) }} / {{ fmtMB(kv.total) }}</template></p></div>
           <button v-if="kv.phase === 'failed'" type="button" class="btn quiet" :disabled="kv.running" @click="kvRetry">重试</button>
           <button v-else-if="kv.available && !kv.running" type="button" class="btn quiet" @click="kvRetry">检查更新</button>
         </div>
         <div v-if="kv.running" class="adm-progress" role="progressbar" :aria-valuenow="kvPct" aria-valuemin="0" aria-valuemax="100"><div class="adm-progress-bar" :style="{ width: kvPct + '%' }"></div></div>
         <div v-if="kv.error" class="ops-note adm-warn"><Ic k="alert" :n="16" /><span>{{ kv.error }}</span></div>
         <p v-if="kv.log?.length" class="adm-kv-log">{{ kv.log.slice(-3).join('\n') }}</p>
-        <p class="adm-kv-note">引擎文件位于应用数据目录，关闭开关后不再参与扫描；可随时在应用中心卸载以彻底删除。来源：devbuilds.s.kaspersky-labs.com（卡巴斯基官方）。</p>
       </section>
 
       <section v-if="draft.clamav" class="panel adm-panel">
         <div class="panel-head">
-          <div><h2>增强防护</h2><p>在 ClamAV 官方病毒库之外，叠加免费的第三方签名库（SaneSecurity）：恶意脚本、钓鱼链接、恶意宏等。只访问 ftp.swin.edu.au，更新随病毒库一起进行；命中记为「可疑」，不单独定恶意。{{ sigInstalled ? `已安装 ${sigInstalled.toLocaleString('zh-CN')} 条签名。` : '开启后将在下次病毒库更新时下载。' }}</p></div>
+          <div><h2>增强防护</h2><p>在 ClamAV 官方病毒库之外，叠加第三方签名库：恶意脚本、钓鱼链接、恶意宏等。更新随病毒库一起进行；命中记为「可疑」，不单独定恶意。{{ sigInstalled ? `已安装 ${sigInstalled.toLocaleString('zh-CN')} 条签名。` : '开启后将在下次病毒库更新时下载。' }}</p></div>
         </div>
-        <label class="adm-line adm-line-last"><span><strong>增强防护（第三方签名库）</strong><small>使用推荐的默认签名库组合；关闭后不再加载第三方签名，下次更新时释放已下载的库文件。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.enhanced" :disabled="loading || saving"></label>
+        <label class="adm-line adm-line-last"><span><strong>增强防护</strong><small>使用推荐的签名库组合，覆盖恶意脚本、钓鱼链接、恶意宏等 ClamAV 官方库未收录的威胁；关闭后不再加载。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.enhanced" :disabled="loading || saving"></label>
         <label class="adm-line adm-line-last"><span><strong>检测潜在有害程序（PUA）</strong><small>打包器/远程工具等「不是病毒但常被滥用」的程序记为「可疑」；已排除安装包、Java 等误报多的类别。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.detectPUA" :disabled="loading || saving || !draft.clamav"></label>
       </section>
 

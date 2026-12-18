@@ -55,7 +55,8 @@ class Health(unittest.TestCase):
             good = dict(schema=1, pid=123, mono=now, roots={d: 'registered'})
             for report, valid in [(good, True), ({}, False), (dict(good, mono=now-21), False),
                                   (dict(good, pid=124), False), (dict(good, schema=0), False)]:
-                with patch.object(server, '_read_pid', return_value=123), patch.object(server, '_pid_alive', return_value=True), patch.object(server, '_load_json', side_effect=[[d], {}, report]):
+                # P3-2 后热路径走 _load_json_cached（mtime/ino 指纹缓存）；这里 mock 它而不是 _load_json，否则缓存命中后不再读文件
+                with patch.object(server, '_read_pid', return_value=123), patch.object(server, '_pid_alive', return_value=True), patch.object(server, '_load_json_cached', side_effect=[[d], {}, report]):
                     st = server.watcher_status()
                 self.assertTrue(st['running'])
                 self.assertEqual(st['coverage'].get(api.dir_id(d)), 'registered' if valid else None)
@@ -82,7 +83,7 @@ class Health(unittest.TestCase):
         s.update_all.return_value = (True, None)
         for state, version, expected in [('skipped', None, 'failed'), ('updated', 'v3', 'completed')]:
             s.update_all_status.return_value = dict(finished=True, engines={'yara': dict(status=state, version=version)})
-            with patch.object(api, '_install_jobs', {}), patch.object(api.threading, 'Thread', side_effect=lambda target, **kw: Mock(start=target)):
+            with patch.object(api, '_install_jobs', {}), patch.object(api, 'NamedThread', side_effect=lambda target, **kw: Mock(start=target)):
                 job, _ = api.install_definitions(s, dict(version='requested'))
             self.assertEqual(job['state'], expected)
             if version:
@@ -100,7 +101,7 @@ class Health(unittest.TestCase):
                     api.put_settings(s, None, {key: value})
         for value in ('false', 1, None):
             with self.assertRaises(api.V1Error):
-                api.put_settings(s, None, dict(clamav=False, yaraX=False, confirmDisableAll=value))
+                api.put_settings(s, None, dict(clamav=False, yaraX=False, heuristic=False, confirmDisableAll=value))
         s.save_settings.assert_not_called()
         for value in (1, 4096):
             api.put_settings(s, None, dict(maxFileMiB=value, clamav=False))
