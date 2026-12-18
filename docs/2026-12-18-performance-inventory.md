@@ -166,15 +166,22 @@
 
 每个修复单独小 PR，注明条目、测法、结果。
 
-**第一批（可靠性，1–2 天）**
-1. S1 双 LISTEN：`stop_app` 按 pgrep 清理 + server 启动时自检旧进程。
-2. S6 `av_update` try/finally。
-3. S2 `touch_av` + S3 `av_retry` 补扫队列（一起做，互相依赖）。
-4. P3-1 `authorized_roots` 30s TTL（一行改动，测试机 overview 立降）。
+**第一批（可靠性）— ✅ 已完成，4.2.7 发版（PR #50–#54），4.2.8 补版本号（#55）**
 
-**第二批（漏检，2–3 天）**
-5. S4 YARA 容错。
-6. S5 inotify：去 `IN_MODIFY` + 批量 fsync + overflow 补扫 + `IN_MOVE_SELF` 补 watch。
+| PR | 条目 | 要点 | 真机验收 |
+|---|---|---|---|
+| #50 | S1 | 启动 `_retire_stale_server`（/proc 找同 sock 旧 server，SIGTERM→0.3s→SIGKILL，跳过他人 uid）+ cmd/main stop 兜底 pgrep + LISTEN 前 SO_REUSEPORT 检测 | ✅ 测试机孤儿 335087 被自动清掉，日志 `stale server pid=335087 uid=992: terminated` |
+| #51 | S6 | `av_update`/`update_all` try/finally | — |
+| #52 | P3-1 | `authorized_roots` 30s TTL，RPC 失败不入缓存，`sync_watcher(force)` 清 | ✅ overview 51–164ms → 40ms |
+| #53 | S3-僵尸/日志 | `_stop_watcher` SIGKILL 后真 wait；`_send`/`handle` catch 断连 | ✅ 无 defunct，新日志无 BrokenPipe 栈 |
+| #55 | — | Server 头/启动日志用真实版本 | ✅ `Server: fnos-sec/4.2.8` |
+
+S2（`touch_av`）做了 bench 否定：clamd 空闲 30 分钟才会被 `SelfChecker` 停，2s drain 不会触发，不改。S3（clamd 冷启动漏检）和 S4（YARA 容错）进第二批。
+
+**第二批（漏检）— 待开始**
+5. S3 clamd 冷启动窗口 `av_retry` 补扫队列。
+6. S4 YARA 容错（一个坏文件不废整批 512）。
+7. S5 inotify：去 `IN_MODIFY` + 批量 fsync + overflow 补扫 + `IN_MOVE_SELF` 补 watch。
 
 **第三批（性能，按需）**
 7. P1 枚举生成器化。
@@ -185,7 +192,9 @@
 12. P7 HTTP/1.1 keep-alive。
 13. P9 前端 1–3（timeout / sameItems / hidden 守卫）。
 
-## 六、需要用户确认的发现
+## 六、真机验收发现（需用户动作）
 
-- 测试机上有一个 **socat 进程（pid 215059，用户 h523034+）在 TCP 18666 转发到 app.sock**，已跑 30 小时，ppid=1。不是本应用拉起的，应是调试隧道，用完请清掉。
-- 测试机 335087 孤儿进程需要手动 kill 才能清掉（`kill 335087`，然后 `/api/health` 确认走新进程）。
+- **落地监控自 Dec 15 起实际已停**（`watcher-state.json`：`consecutive_fails=5`，退出原因「授权目录没有可监控的子目录」）。根因是飞牛 trimacl：`/vol1/1000` 为 `d---r-xr-x`，uid 992 不可进；`watch-roots.json` 里的 3 个目录在升级后授权被回收。**需管理员在飞牛 Web 重新授权本应用访问 `/vol1/1000/safe-test`、`/vol1/1000/正式安装包`**，然后 UI 点「立即启动」。这是 #46 真机验收的前置条件。
+- `watcher.py:214` 的退出原因把「没权限」和「目录不存在」混为一谈（`ino.add` 遇 OSError 一律 `return 0`），进第二批 S5 一起改。
+- 测试机上有一个 **socat 进程（pid 215059，用户 h523034+）在 TCP 18666 转发到 app.sock**，已跑 30+ 小时，ppid=1。不是本应用拉起的，应是调试隧道，用完请清掉。
+- 测试机 server RSS 43MB（4.2.6 时 60MB）；`pgrep -f` 还匹配到 3 个 3–5MB 的进程是 shell 自身，不是泄露。
