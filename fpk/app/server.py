@@ -96,6 +96,7 @@ _watch_proc = None  # Popen 句柄：子进程退出后必须 waitpid 回收，�
 _watch_state = {"last_exit_reason": "", "last_exit_code": None, "last_exit_ts": 0, "restarts": 0, "consecutive_fails": 0, "last_start_ts": 0, "faulted": False, "manual_stop": False}
 WATCH_ROOTS = os.path.join(DATA_DIR, "watch-roots.json")
 WATCH_PID = os.path.join(DATA_DIR, "watcher.pid")
+_PROC_ROOT = "/proc"  # 测试时指向假 /proc 目录（test_dual_listen）
 
 SCAN_MODES = ("quick", "full", "custom")
 DEFAULTS = {
@@ -1273,6 +1274,9 @@ def status(uid=None):
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "fnos-sec/3.0"
+    # #47：HTTP/1.0 每请求建连+建线程；改 1.1 让前端 2s 轮询复用连接。必须配 Content-Length（_json 已带）。
+    protocol_version = "HTTP/1.1"
+    timeout = 60  # 慢 handler 不永远占线程（飞牛 RPC 最坏 48s，留余量）
 
     # 飞牛网关不剥离 /app/<name> 前缀（实测：magpie 的 socket 对 /app/magpie/ 命中、对 / 404），
     # 所以这里自己剥。UI 的 API 基址同样按带前缀的页面目录计算，两边对齐。
@@ -1782,14 +1786,97 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": repr(e)}, HTTPStatus.INTERNAL_SERVER_ERROR)
 
 
+def _stale_server_pids(exclude=()):
+    """找同二进制路径、不是本进程的其他 server.py（#47：升级后旧 server 不死，两个 listener 同时 LISTEN app.sock）。
+    只按 /proc/<pid>/cmdline 匹配 argv[0]/argv[1]，不限 uid（卸载重装后包用户可能被删重建，与 clamd.orphan_pids 同理）。
+    返回 [(pid, uid), ...]，uid 可能是 None（读不到 /proc/<pid>/status）。"""
+    me = os.getpid()
+    targets = {os.path.realpath(p) for p in (os.path.abspath(__file__), os.path.join(APP_DEST, "server.py")) if p}
+    out = []
+    proc = _PROC_ROOT
+    try:
+        names = [d for d in os.listdir(proc) if d.isdigit()]
+    except OSError:
+        return out
+    for d in names:
+        pid = int(d)
+        if pid == me or pid in exclude:
+            continue
+        try:
+            with open(os.path.join(proc, d, "cmdline"), "rb") as f:
+                argv = [a.decode("utf-8", "replace") for a in f.read().split(b"\0") if a]
+            if not argv or not any(a in targets or os.path.realpath(a) in targets for a in argv[:2]):
+                continue
+            uid = None
+            try:
+                with open(os.path.join(proc, d, "status"), encoding="utf-8", errors="replace") as f:
+                    for line in f:
+                        if line.startswith("Uid:"):
+                            uid = int(line.split()[1])
+                            break
+            except (OSError, ValueError, IndexError):
+                pass  # uid 读不到仍报告（调用方按 None 处理为「不可杀」）
+            out.append((pid, uid))
+        except (OSError, ValueError):
+            continue
+    return out
+
+
+def _retire_stale_server(wait=8.0):
+    """启动前清理旧 server（#47）：SIGTERM → 等它退出（让它的 finally 停掉自己的 clamd/watcher）→ 超时 SIGKILL。
+    只杀得到同 uid 的；别人的只报不杀（与飞牛零特权承诺一致）。返回 [(pid, uid, outcome)]。"""
+    stale = _stale_server_pids()
+    if not stale:
+        return []
+    mine = os.geteuid()
+    done = []
+    for pid, uid in stale:
+        if uid is not None and uid != mine:
+            done.append((pid, uid, "skipped:other-uid"))
+            continue
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError as e:
+            done.append((pid, uid, "kill-failed:" + e.__class__.__name__))
+            continue
+        deadline = time.monotonic() + wait
+        outcome = "timeout-sigkill"
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except OSError:
+                outcome = "terminated"
+                break
+            time.sleep(0.1)
+        if outcome != "terminated":
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        done.append((pid, uid, outcome))
+    return done
+
+
+def _retire_stale_servers_on_start():
+    """main() 启动前的 #47 清理：结果打 stderr + 记 history（升级后「随机打到旧代码」要能事后查到）。"""
+    for pid, uid, outcome in _retire_stale_server():
+        print("stale server pid=%s uid=%s: %s" % (pid, uid, outcome), file=sys.stderr)
+        _append_history({"kind": "stale_server_retired", "pid": pid, "uid": uid, "outcome": outcome})
+
+
 class Server(ThreadingMixIn, UnixStreamServer):
     daemon_threads = True
     allow_reuse_address = True
+    # #47：HTTP/1.0 下每个请求新建连接 + 新线程；2s 轮询时 backlog=5 会拒连。keep-alive + 更深队列。
+    request_queue_size = 32
 
 
 def main():
     if not guard.enforce(DATA_DIR, [SOCKET_PATH]):
         return 1
+    # #47：升级后旧 server 可能还在 LISTEN（cmd/main stop_app 等 10s 退不干净就放弃，新进程 unlink+bind 新 inode，
+    # 旧 listener 还活着）→ 客户端随机打到旧代码。启动前先礼后兵地清掉它，再 unlink socket。
+    _retire_stale_servers_on_start()
     try:
         if os.path.exists(SOCKET_PATH):
             os.unlink(SOCKET_PATH)
@@ -1817,7 +1904,13 @@ def main():
     # 飞牛停应用/升级发 SIGTERM：Python 默认直接死、不跑 finally → clamd 变孤儿（真机 3.2.1 实测）。
     # 这里把 SIGTERM/SIGINT 转成 serve_forever 的正常退出，让下面 finally 有机会停 clamd/watcher。
     def _graceful(signum, frame):  # noqa: ARG001
+        # #47：飞牛 stop_app 只等 10s。这里不能只靠 srv.shutdown()——serve_forever 可能卡在阻塞的 handler 里，
+        # 而 daemon 线程不会阻塞进程退出。直接在独立线程里 os._exit(0) 兑底：先让 shutdown 跑 3s，到点强制退。
+        def _exit_now():
+            time.sleep(3.0)
+            os._exit(0)
         threading.Thread(target=srv.shutdown, daemon=True).start()
+        threading.Thread(target=_exit_now, daemon=True).start()
     signal.signal(signal.SIGTERM, _graceful)
     signal.signal(signal.SIGINT, _graceful)
     threading.Thread(target=_watch_loop, daemon=True, name="watch-drain").start()
