@@ -79,7 +79,7 @@ class PutSettingsWithKaspersky(unittest.TestCase):
     def test_kaspersky_alone_is_a_valid_configuration(self):
         """只开卡巴斯基、关掉 ClamAV/YARA 不该被 ENGINES_ALL_DISABLED 拦（以前必须留默认引擎）"""
         srv = _srv(kvrt_deployed=True)
-        with mock.patch.object(api_v1.threading, "Thread"):
+        with mock.patch.object(api_v1, "NamedThread"):
             out = api_v1.put_settings(srv, None, {"kaspersky": True, "clamav": False, "yaraX": False})
         self.assertIs(out["kaspersky"], True)
         self.assertIs(out["clamav"], False)
@@ -87,7 +87,7 @@ class PutSettingsWithKaspersky(unittest.TestCase):
 
     def test_enable_reports_auto_disabled_engines(self):
         srv = _srv()
-        with mock.patch.object(api_v1.threading, "Thread"):
+        with mock.patch.object(api_v1, "NamedThread"):
             out = api_v1.put_settings(srv, None, {"kaspersky": True})
         self.assertEqual(sorted(out["enginesAutoDisabled"]), ["clamav", "yaraX"], "前端据此提示用户")
 
@@ -100,7 +100,7 @@ class PutSettingsWithKaspersky(unittest.TestCase):
         with self.assertRaises(api_v1.V1Error) as cm:
             api_v1.put_settings(srv, None, {"kaspersky": False, "heuristic": False})
         self.assertEqual(cm.exception.code, "ENGINES_ALL_DISABLED")
-        with mock.patch.object(api_v1.threading, "Thread"):
+        with mock.patch.object(api_v1, "NamedThread"):
             out = api_v1.put_settings(srv, None, {"kaspersky": False, "heuristic": False, "confirmDisableAll": True})
         self.assertIs(out["kaspersky"], False)
 

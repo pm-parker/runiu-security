@@ -22,6 +22,7 @@ import clamd
 import engine_yara
 import engine_kvrt
 import allowlist
+from threadname import NamedThread
 import verdict as V
 
 try:
@@ -432,7 +433,7 @@ class Engine:
                 return None
             ctl = Control(roots, opts, on_progress, on_finding, engine=self, scan_id=scan_id)
             self.active = ctl
-        threading.Thread(target=self._run, args=(ctl,), daemon=True, name="scan").start()
+        NamedThread(target=self._run, args=(ctl,), daemon=True, name="scan").start()
         return ctl
 
     def _run(self, ctl):

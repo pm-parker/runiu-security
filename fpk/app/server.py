@@ -37,6 +37,7 @@ import detections as detmod  # noqa: E402
 import api_v1  # noqa: E402
 import allowlist  # noqa: E402
 import perf  # noqa: E402
+from threadname import NamedThread, set_thread_name  # noqa: E402
 
 APP_DEST = os.environ.get("TRIM_APPDEST", os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.environ.get("TRIM_PKGVAR") or os.path.join(APP_DEST, "var")
@@ -911,7 +912,7 @@ def _ensure_av_async():
         finally:
             _av_waking[0] = False
 
-    threading.Thread(target=_run, name="av-wake", daemon=True).start()
+    NamedThread(target=_run, name="av-wake", daemon=True).start()
 
 
 def _scan_watch_batch(events):
@@ -1231,7 +1232,7 @@ def update_all(source="manual"):
                 traceback.print_exc()
             _upd_set(running=False, finished=int(time.time()), stage="done", summary="更新失败：" + str(e)[:160])
 
-    threading.Thread(target=run_guarded, daemon=True, name="update-all").start()
+    NamedThread(target=run_guarded, daemon=True, name="update-all").start()
     return True, snap
 
 
@@ -1280,7 +1281,7 @@ def av_update(source="manual"):
             with _av_lock:
                 _av_update_state["running"] = False
 
-    threading.Thread(target=_run, daemon=True, name="av-update").start()
+    NamedThread(target=_run, daemon=True, name="av-update").start()
     return True, "已开始更新"
 
 
@@ -1974,8 +1975,14 @@ class Server(ThreadingMixIn, UnixStreamServer):
     # #47：HTTP/1.0 下每个请求新建连接 + 新线程；2s 轮询时 backlog=5 会拒连。keep-alive + 更深队列。
     request_queue_size = 32
 
+    def process_request_thread(self, request, client_address):
+        # 每请求一线程：把内核 comm 从 python3 改成 http-req，真机 top -H / gdb 一眼能看出卡在请求里的线程
+        set_thread_name("http-req")
+        super().process_request_thread(request, client_address)
+
 
 def main():
+    set_thread_name("fnos-sec")   # 主线程：/proc/<pid>/comm 从 python3 变成 fnos-sec，ps 一眼能认
     if not guard.enforce(DATA_DIR, [SOCKET_PATH]):
         return 1
     # #47：升级后旧 server 可能还在 LISTEN（cmd/main stop_app 等 10s 退不干净就放弃，新进程 unlink+bind 新 inode，
@@ -2018,12 +2025,12 @@ def main():
         def _exit_now():
             time.sleep(3.0)
             os._exit(0)
-        threading.Thread(target=srv.shutdown, daemon=True, name="shutdown").start()
-        threading.Thread(target=_exit_now, daemon=True, name="exit-now").start()
+        NamedThread(target=srv.shutdown, daemon=True, name="shutdown").start()
+        NamedThread(target=_exit_now, daemon=True, name="exit-now").start()
     signal.signal(signal.SIGTERM, _graceful)
     signal.signal(signal.SIGINT, _graceful)
-    threading.Thread(target=_watch_loop, daemon=True, name="watch-drain").start()
-    threading.Thread(target=_av_housekeeping, daemon=True, name="av-housekeeping").start()
+    NamedThread(target=_watch_loop, daemon=True, name="watch-drain").start()
+    NamedThread(target=_av_housekeeping, daemon=True, name="av-housekeeping").start()
     _sched.start()
     # 白名单/第三方库：注入设置读取回调（clamd 生成 freshclam.conf 时读 av_thirdparty/av_pua）
     clamd.set_settings_loader(settings)

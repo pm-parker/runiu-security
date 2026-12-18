@@ -8,8 +8,12 @@
 """
 import json
 import os
+import sys
 import threading
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from threadname import NamedThread  # noqa: E402
 
 FIELDS = ("minute", "hour", "dom", "month", "dow")
 # dow 接受 0-7（cron 惯例 0 和 7 都是周日），在 _parse_field 里归一化到 0-6
@@ -153,7 +157,7 @@ class Scheduler:
         return removed
 
     def start(self):
-        threading.Thread(target=self._loop, args=(), daemon=True, name="scheduler").start()
+        NamedThread(target=self._loop, args=(), daemon=True, name="scheduler").start()
 
     def stop(self):
         self.stop_ev.set()
