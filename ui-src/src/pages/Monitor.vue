@@ -112,7 +112,7 @@ watch(() => picker.open, (v) => {
 </script>
 
 <template>
-  <div class="wb-page ops-page">
+  <div class="wb-page ops-page is-fixscroll">
     <div class="page-heading"><div><h1>目录防护</h1><p>管理受保护目录，新文件写入后自动检查。</p></div>
       <div class="heading-actions"><button type="button" class="btn primary" @click="openPicker"><Ic k="plus" :n="16" />添加目录</button></div></div>
 

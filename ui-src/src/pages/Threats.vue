@@ -248,7 +248,7 @@ async function ignoreMany(ids, scope = '本页') {
 </script>
 
 <template>
-  <div class="wb-page adm-page">
+  <div class="wb-page adm-page is-fixscroll">
     <div class="page-heading">
       <div><h1>威胁记录</h1><p>扫描或监控检出的文件列在这里，由你确认处理：隔离、忽略，或先不管。</p></div>
       <div v-if="openCount" class="adm-bulk">
@@ -291,8 +291,7 @@ async function ignoreMany(ids, scope = '本页') {
       <Empty v-else-if="all.err" title="加载失败" :body="all.err" retry-label="重试" @retry="load" />
       <Empty v-else-if="!rows.length && (f.q || scanId || f.source || f.status)" title="没有匹配的记录" body="请更换关键词或清除筛选条件。" />
       <Empty v-else-if="!rows.length" title="暂无威胁记录" body="监控或扫描检出威胁后，会在这里留下记录。" />
-      <div v-else class="table-wrap adm-scroll adm-fixscroll"><table class="adm-table"><thead><tr>
-        <th class="adm-chk"><input type="checkbox" aria-label="全选当前列表中的待处置项" :checked="rows.filter(isOpen).length > 0 && selectedRows.length === rows.filter(isOpen).length" @change="toggleAll"></th>
+      <div v-else class="table-wrap adm-scroll adm-fixscroll"><table class="adm-table"><thead><tr>        <th class="adm-chk"><input type="checkbox" aria-label="全选当前列表中的待处置项" :checked="rows.filter(isOpen).length > 0 && selectedRows.length === rows.filter(isOpen).length" @change="toggleAll"></th>
         <th>文件 / 原路径</th><th>检出名 / 方式</th><th>来源</th><th>检出时间</th><th>处置</th><th>操作</th></tr></thead>
         <tbody><tr v-for="t in rows" :key="t.id" :class="{ 'is-open': isOpen(t), 'is-dim': !isOpen(t) }">
           <td class="adm-chk"><input v-if="isOpen(t)" type="checkbox" :aria-label="`选择 ${t.fileName}`" :checked="selected.has(t.id)" @change="toggle(t.id)"></td>
@@ -317,13 +316,23 @@ async function ignoreMany(ids, scope = '本页') {
 </template>
 
 <style scoped>
+/* m08614 真机：固定区（标题/批量/翻页/已选/筛选/表头）堆到 400px，列表只剩 2 行。紧凑化：
+   page-heading 与 panel-head 间距缩到 10px；selbar 空态不再占位；panel-head 不换行让翻页器贴右；筛选栏 padding 减半。 */
+.is-fixscroll .page-heading { margin-bottom: 10px; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
+.is-fixscroll .page-heading h1 { font-size: 20px; }
+.is-fixscroll .page-heading p { font-size: 12px; }
 .adm-bulk { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .adm-bulk-n { font-size: 13px; color: var(--warn, #b45309); font-weight: 600; margin-right: 4px; }
 .adm-bulk-n.muted { color: var(--sub); font-weight: 400; }
 .adm-bulk-sep { width: 1px; height: 18px; background: var(--line); margin: 0 4px; }
-/* U3 窄屏勾选不推走操作：selbar 始终占位，未选中时 visibility 隐藏（不像 v-if 那样插入/移除导致 panel-head 跳动） */
+/* selbar 未选中时收起（display:none），选中后与翻页器同行。空态占位在窄屏会把翻页器挤成第二行，白吃一行高度。 */
 .adm-selbar { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2, rgba(127,127,127,.06)); flex: none; }
-.adm-selbar.is-empty { visibility: hidden; pointer-events: none; }
+.adm-selbar.is-empty { display: none; }
+.is-fixscroll .panel-head { flex-wrap: nowrap; gap: 12px; padding: 8px 0 6px; }
+.is-fixscroll .panel-head h2 { font-size: 15px; }
+.is-fixscroll .panel-head p { display: none; }   /* 说明文案已在 page-heading 讲过一遍，固定区不重复占高度 */
+.is-fixscroll .adm-toolbar { padding: 2px 0 8px; }
+.is-fixscroll .adm-toolbar select { padding: 4px 8px; }
 @media (max-width: 650px) {
   .panel-head { flex-wrap: wrap; }
   .adm-selbar { flex-basis: 100%; justify-content: flex-start; flex-wrap: wrap; }
