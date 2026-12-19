@@ -18,7 +18,7 @@ class Receipt(_Base):
         proc = Mock(returncode=0)
         proc.communicate.return_value = (b'', None)
         for flag, launches in [('0', 3), ('1', 1)]:
-            with patch.dict(os.environ, RUNIU_KVRT_DIR_PLAN=flag), patch.object(k, 'available', return_value=True), \
+            with patch.dict(os.environ, RUNIU_KVRT_DIR_PLAN=flag), patch.object(k, 'available', return_value=True), patch.object(k, 'consent_granted', return_value=True), \
                  patch('subprocess.Popen', return_value=proc) as start, patch.object(k, 'parse_report', return_value=report):
                 self.assertEqual(k.scan_paths(paths, workroot=str(self.tmp)), (expected, ''))
                 self.assertEqual(start.call_count, launches)
@@ -28,7 +28,7 @@ class Receipt(_Base):
         proc = Mock(returncode=-15)
         proc.communicate.side_effect = lambda **kw: (ev.set(), None)
         report = {'/a/x': {'name': 'Mock'}}
-        with patch.object(k, 'available', return_value=True), patch('subprocess.Popen', return_value=proc), \
+        with patch.object(k, 'available', return_value=True), patch.object(k, 'consent_granted', return_value=True), patch('subprocess.Popen', return_value=proc), \
              patch.object(k, 'parse_report', return_value=report):
             hits, err = k.scan_paths(['/a/x'], workroot=str(self.tmp), cancel_event=ev)
         self.assertEqual(hits, report)
@@ -89,7 +89,7 @@ class Receipt(_Base):
                     ev.set()
                 return {'/a/x': {}, '/b/y': {}, '/a/z': {}}, ''
 
-            with patch.object(k, 'available', return_value=True), patch.object(k, '_run_kvrt', run), \
+            with patch.object(k, 'available', return_value=True), patch.object(k, 'consent_granted', return_value=True), patch.object(k, '_run_kvrt', run), \
                  patch.dict(os.environ, RUNIU_KVRT_DIR_PLAN='1'), patch.object(k, 'DIR_BATCH', 1):
                 hits, err = k.scan_paths(['/a/x', '/b/y'], workroot=str(self.tmp), cancel_event=ev)
             self.assertEqual(hits, {'/a/x': {}})
