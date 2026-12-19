@@ -144,7 +144,7 @@ test('设置页：第三方签名库不逐库暴露，统一为「增强防护�
     installed, loading: false, saving: false, dirty: false, upToDate: false, checking: false,
     draft: { clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 30, enhanced: true, detectPUA: true },
     saved: { clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 30, enhanced: true, detectPUA: true },
-    sigInstalled: 778, load() {}, doSave() {}, checkNow() {}, installNow() {},
+    sigInstalled: 778, load() {}, doSave() {}, checkNow() {}, installNow() {}, cacheEntries: 0, cacheOn: false, clearCache() {},
     fmt: () => '', fmtDur: () => '', enginesEnabled: [], store: {}, version: '4.1.5', defs: {}, defsBusy: false, upd: {}, sigLabel: signatureLabel, toast() {}, confirm() {},
   })
   assert.doesNotMatch(html, /adm-sig/, '不得再渲染逐库勾选行')
