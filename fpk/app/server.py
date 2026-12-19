@@ -2145,6 +2145,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True, **r})
             if path == "/api/settings":
                 saved = save_settings(body or {})
+                # B1：同 put_settings——能力开关变了立即比对缓存指纹（不等下次启动）
+                try:
+                    _engine._sync_cache_meta()
+                except Exception:  # noqa: BLE001
+                    pass
                 # 已开始的任务仍持有启动时的引擎配置；交给统一闲置回收。
                 return self._json({"ok": True, "settings": saved, "engines": engines_status()})
             if path == "/api/cache/clear":

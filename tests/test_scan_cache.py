@@ -141,6 +141,42 @@ class EnginePipelineCacheTest(unittest.TestCase):
         src = inspect.getsource(server)
         self.assertIn("cache_invalidate", src, "病毒库更新路径必须失效缓存")
 
+    def test_meta_fingerprint_changes_with_capability_switches(self):
+        """B1：检测能力开关变化必须翻指纹（否则关 PUA 扫一遍入缓存、开 PUA 同文件被跳过 = 漏检）。"""
+        with tempfile.TemporaryDirectory() as td:
+            base = {"av_pua": True, "engine_heuri": True, "av_thirdparty": ["a", "b"], "max_file_size": 262144000}
+            m = scan_cache._Meta(os.path.join(td, "m.meta"), settings_loader=lambda: dict(base))
+            fp_on = m.fingerprint()
+            off = dict(base, av_pua=False)
+            m2 = scan_cache._Meta(os.path.join(td, "m2.meta"), settings_loader=lambda: dict(off))
+            self.assertNotEqual(fp_on, m2.fingerprint(), "PUA 开关变化必须翻指纹")
+            # 第三方签名库列表：顺序无关，集合等价则指纹等价（归一化排序，避免无谓全清）
+            reordered = dict(base, av_thirdparty=["b", "a"])
+            m3 = scan_cache._Meta(os.path.join(td, "m3.meta"), settings_loader=lambda: dict(reordered))
+            self.assertEqual(fp_on, m3.fingerprint(), "同集合不同顺序的第三方列表不应翻指纹")
+            # 上限变化也是能力变化（超大文件从「跳过」变「扫」）
+            smaller = dict(base, max_file_size=4194304)
+            m4 = scan_cache._Meta(os.path.join(td, "m4.meta"), settings_loader=lambda: dict(smaller))
+            self.assertNotEqual(fp_on, m4.fingerprint(), "max_file_size 变化必须翻指纹")
+            # loader 缺席/异常：指纹退化为无设置段，不炸
+            m5 = scan_cache._Meta(os.path.join(td, "m5.meta"))
+            self.assertTrue(m5.fingerprint())
+
+            def _boom():
+                raise RuntimeError("x")
+            m6 = scan_cache._Meta(os.path.join(td, "m6.meta"), settings_loader=_boom)
+            self.assertTrue(m6.fingerprint())
+
+    def test_settings_save_triggers_cache_meta_sync(self):
+        """B1 接线：设置保存路径必须立即同步缓存指纹（不等下次启动）。"""
+        import inspect
+        import api_v1
+        src = inspect.getsource(api_v1.put_settings)
+        self.assertIn("_sync_cache_meta", src, "put_settings 落盘后必须同步缓存指纹")
+        import server
+        src2 = inspect.getsource(server)
+        self.assertIn("_sync_cache_meta", src2, "server 旧 /api/settings 路由也要同步（引擎自身 __init__ 里的调用在 engine.py）")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -407,13 +407,24 @@ class Engine:
         # 持久缓存（m11723：已扫过的文件重扫加速）。设计：docs/2026-12-19-scan-cache.md
         # 只存清洁结论；病毒库/规则更新时全清；文件身份 key 含 dev/ino/size/mtime_ns/ctime_ns/x位
         self.scan_cache = scan_cache.ScanCache(os.path.join(data_dir, "scan-cache.json"), loader=self._cache_settings)
-        self._cache_meta = scan_cache._Meta(os.path.join(data_dir, "scan-cache.meta"))
+        # B1（对抗审查①）：_Meta 指纹纳入检测能力开关位。settings_loader 延迟绑定：
+        # Engine 在 server 模块导入期构造，此时 server.settings 尚未定义，运行期按需回调。
+        self._cache_meta = scan_cache._Meta(os.path.join(data_dir, "scan-cache.meta"), settings_loader=self._cache_capability_settings)
         self._cache_meta_path = os.path.join(data_dir, "scan-cache.meta")
         self._sync_cache_meta(force=True)
         self._keepalive = None  # 懒创建（start 时启动，_run finally 停）
 
     def _cache_settings(self):
         return {}
+
+    def _cache_capability_settings(self):
+        """B1：检测能力相关设置快照（_Meta 指纹用）。engine 模块不 import server（循环依赖），
+        运行期从 sys.modules 取；server 未就绪/单测环境返回空 → 指纹无设置段（行为同旧版）。"""
+        mod = __import__("sys").modules.get("server")
+        try:
+            return mod.settings() if mod is not None else {}
+        except Exception:  # noqa: BLE001 - 取不到设置不阻断指纹
+            return {}
 
     def _sync_cache_meta(self, force=False):
         """病毒库/规则指纹比对：变了就全清缓存（旧结论对新库不再成立）。

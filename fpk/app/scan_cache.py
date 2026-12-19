@@ -144,11 +144,36 @@ class ScanCache:
 
 
 class _Meta:
-    """病毒库指纹：clamd daily.cvd 行 + YARA 规则文件 mtime_ns+size。任一变化 → 缓存全清。"""
+    """缓存失效指纹：病毒库（clamd daily.cvd）+ YARA 规则文件 + 检测能力开关位（B1）。
+    任一变化 → 缓存全清：旧结论对新库/新开关组合不再成立。
+    B1（对抗审查 ①）：PUA/第三方签名库/heuri 等开关改变检测能力但不改病毒库文件；
+    不入指纹则「关 PUA 扫一遍入缓存 → 开 PUA 同文件被跳过」= 漏检。"""
 
-    def __init__(self, path):
+    # 影响检测能力的设置键（真实键名对齐 server.py DEFAULTS）：任一值变化 = 检测能力变了 = 旧 clean 结论全部作废。
+    # av_thirdparty（第三方签名选择列表）也在内：换选签名文件改变 clamd 装载的检测面，daily.cvd 序号不变。
+    SETTING_KEYS = ("engine_av", "engine_yara", "engine_heuri", "av_pua", "av_thirdparty", "max_file_size", "quick_depth")
+
+    def __init__(self, path, settings_loader=None):
         self.path = path
         self._lock = threading.Lock()
+        self._settings_loader = settings_loader  # callable → dict；None = 不纳入设置位（测试兼容）
+
+    def _settings_part(self):
+        if self._settings_loader is None:
+            return ""
+        try:
+            s = self._settings_loader() or {}
+        except Exception:  # noqa: BLE001 - 读不到设置时返回空段（不阻断指纹）
+            return ""
+        try:
+            s = self._settings_loader() or {}
+            tp = s.get("av_thirdparty")
+            if isinstance(tp, (list, tuple)):
+                s = dict(s)
+                s["av_thirdparty"] = sorted(str(x) for x in tp)  # 列表归一化：顺序无关，集合等价则指纹等价
+            return "|" + json.dumps({k: s.get(k) for k in self.SETTING_KEYS}, sort_keys=True, default=str)
+        except Exception:  # noqa: BLE001
+            return ""
 
     def fingerprint(self):
         parts = []
@@ -164,6 +189,7 @@ class _Meta:
             parts.append("yara:%d:%d" % (st.st_mtime_ns, st.st_size))
         except Exception:  # noqa: BLE001
             parts.append("yara:missing")
+        parts.append(self._settings_part())
         return "\n".join(parts)
 
     def changed(self, old, new):
