@@ -9,7 +9,7 @@ import clamd
 import threadname
 
 MAX_ENTRIES = 500_000
-SAFETY_MS = 2000        # mtime/ctime 容差：拷贝工具只保证秒级精度
+SAFETY_MS = 2000        # 语义见 engine.cache_skip_fresh_sec（B1-⑬）：fresh 文件不 record 由调用方实现；本模块键比较仍用精确 ns（ctime 防线）
 KEY_FIELDS = ("dev", "ino", "size", "mtime_ns", "ctime_ns")
 
 _NEG_CONCLUSIONS = ("clean", "no-sig", "no-enc")

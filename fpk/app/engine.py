@@ -764,6 +764,7 @@ class Engine:
                 ctl.cache_hits += 1
                 ctl.av_skipped += 1
                 ctl.yara_skipped += 1
+                ctl.cache_hit_paths.add(p)   # B1-⑭：命中文件 KVRT 阶段照扫（独立引擎不省），但 realtime 队列可剔除省固定开销
                 if self.rules.hashes and _ext(p) in (EXE_EXT | DOC_EXT | ARCHIVE_EXT | MAC_EXT | LINUX_EXT | SCRIPT_EXT):
                     digest = None if st.st_size > HASH_MAX_SIZE else verified_digest(p, st, bucket, ctl._digests)
                     if st.st_size > HASH_MAX_SIZE:
@@ -947,10 +948,17 @@ class Engine:
             if not rules:
                 ctl.yara_checked += 1
                 # 全流水线走完且 AV 判清 → 入持久缓存（m11723）。maybe_save 节流 30s。
+                # B1-⑬：realtime 路径 mtime 距 now < skip_fresh 秒 = 可能仍在写入，只扫不缓存
+                # （扫描时 stat 与此刻的 stat 一致不代表写入者不会紧接着再写同长度内容）。
                 if path in ctl._av_clean and ctl.engine is not None and ctl.opts.get("scan_cache", True):
-                    ctl._av_clean.discard(path)
-                    ctl.engine.scan_cache.record(path, st, "clean")
-                    ctl.engine.scan_cache.maybe_save()
+                    skip_fresh = ctl.opts.get("cache_skip_fresh_sec", 0) or 0
+                    fresh = skip_fresh > 0 and (time.time() - st.st_mtime) < skip_fresh
+                    if fresh:
+                        ctl._av_clean.discard(path)   # 不 record：等写入稳定后由后续扫描入库
+                    else:
+                        ctl._av_clean.discard(path)
+                        ctl.engine.scan_cache.record(path, st, "clean")
+                        ctl.engine.scan_cache.maybe_save()
                 continue
             # 一个文件可能命中多条规则；只报最严重的一条，其余写进 desc
             rules.sort(key=lambda r: ({"high": 0, "medium": 1, "low": 2}[r["sev"]], r["rule"]))
@@ -1105,6 +1113,7 @@ class Control:
         self.kvrt_errors = 0
         self.kvrt_error = ""
         self.cache_checked = self.cache_hits = self.cache_misses = 0   # m11723 持久缓存计数
+        self.cache_hit_paths = set()   # B1-⑭：命中缓存的路径（KVRT realtime 队列剔除用）
         self._av_clean = set()        # AV 判清、等待全流水线走完再入持久缓存的路径
         self._kvrt_process = None
 

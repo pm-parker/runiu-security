@@ -1050,7 +1050,11 @@ def _scan_watch_batch(events):
         _append_history({"kind": "finding", "mode": "realtime", **hit})
         _record_monitor_detection(hit)
     if ctl.opts.get("use_kvrt"):
-        _kvrt_watch_enqueue(files, {h["path"] for h in ctl.findings})
+        # B1-⑭：缓存命中文件跳过 KVRT realtime 入队（KVRT 每批 15s 固定开销，旧 clean 文件再跑一遍纯浪费；
+        # KVRT 阶段在手动扫描里仍对全量跑，不受此影响）。注意：引擎关/未装时此集合为空，不受影响。
+        kvrt_files = [(p, st) for p, st in files if p not in ctl.cache_hit_paths]
+        if kvrt_files:
+            _kvrt_watch_enqueue(kvrt_files, {h["path"] for h in ctl.findings})
     if ctl.av_errors > ctl.av_identity_errors:
         _append_history({"kind": "av_incomplete" if ctl.av_error else "av_unavailable", "mode": "realtime",
                          "files": len(files), "av_errors": ctl.av_errors - ctl.av_identity_errors,
@@ -1276,7 +1280,10 @@ def _watch_opts(s):
     卡巴斯基与扫描路径同等对待：开关开且已部署才传 True（消费方攒批后整体跑 KVRT）。"""
     return {"max_read_bps": 0, "use_av": bool(s.get("engine_av", True)), "use_yara": bool(s.get("engine_yara", True)),
             "use_heuri": bool(s.get("engine_heuri", True)),
-            "use_kvrt": _kvrt_usable(s), "scan_cache": bool(s.get("scan_cache", True))}
+            "use_kvrt": _kvrt_usable(s), "scan_cache": bool(s.get("scan_cache", True)),
+            # B1-⑬：落地文件可能仍在写入。扫照扫（检出要快），但 mtime 太新的不写缓存，
+            # 防止半成品 clean 结论被复用（ext4 ctime 粒度 ~1-4ms，同 jiffy 同长覆写可撞键）。
+            "cache_skip_fresh_sec": 2.0}
 
 
 class _NullCtl(engine.Control):
@@ -1398,6 +1405,8 @@ def yara_update(source="manual"):
     ok, info = engine_yara.update()
     if ok:
         _append_history({"kind": "yara_update", "source": source, **info})
+        # B1-⑤：规则变了，旧 clean 结论（YARA 无命中段）不再成立。realtime 无 _sync 兜底，显式清。
+        _engine.cache_invalidate()
     else:
         _append_history({"kind": "yara_update_failed", "source": source, "error": info.get("error", "")})
     return ok, info
@@ -1604,6 +1613,10 @@ def av_update(source="manual"):
             try:
                 if ok:
                     _append_history({"kind": "av_update", "source": source, "changed": out.get("changed", 0), "secs": out.get("secs")})
+                    # B1-④：库真的变了就失效持久缓存。realtime 路径没有开扫前 _sync_cache_meta 兜底，
+                    # 不清的话落地监控会继续沿用旧库的 clean 结论，直到下一次手动扫描。
+                    if out.get("changed"):
+                        _engine.cache_invalidate()
                     # 更新后让 clamd 重载（RELOAD 比重启快；若之前没在跑则不拉起，按需启动）
                     if was_running and clamd.ping():
                         try:
