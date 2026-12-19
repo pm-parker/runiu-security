@@ -10,8 +10,8 @@ import { toast, confirm } from '../core.js'
 import { get, put, post } from '../api.js'
 import Ic from '../components/Ic.vue'
 
-const saved = ref({ clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 15, enhanced: true, detectPUA: true, kaspersky: false, heuristic: true })
-const draft = reactive({ clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 15, enhanced: true, detectPUA: true, kaspersky: false, heuristic: true })
+const saved = ref({ clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 15, enhanced: true, detectPUA: true, kaspersky: false, heuristic: true, kvrtConsent: false })
+const draft = reactive({ clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 15, enhanced: true, detectPUA: true, kaspersky: false, heuristic: true, kvrtConsent: false })
 const loading = ref(true), err = ref(''), saving = ref(false)
 const installed = ref([])        // [{id,installed,sigs,updated}] 已落盘状态，只用于副标题显示「已安装 N 条签名」
 const loadDraft = () => Object.assign(draft, saved.value)
@@ -22,12 +22,45 @@ function accept(data, before) {
     if (Object.is(draft[key], before[key])) draft[key] = data[key]
   }
 }
-const sig = (d) => JSON.stringify([d.clamav, d.yaraX, Number(d.maxFileMiB), Number(d.clamavIdleMinutes), d.enhanced, d.detectPUA, d.kaspersky, d.heuristic])
+const sig = (d) => JSON.stringify([d.clamav, d.yaraX, Number(d.maxFileMiB), Number(d.clamavIdleMinutes), d.enhanced, d.detectPUA, d.kaspersky, d.heuristic, d.kvrtConsent])
 const dirty = computed(() => sig(draft) !== sig(saved.value))
 // 引擎权重对齐（m05894 ①）：卡巴斯基可以独立承担扫描/监控，所以「全关」要把它算进去
 const allOff = computed(() => !draft.clamav && !draft.yaraX && !draft.kaspersky && !draft.heuristic)
 // 本次保存是否会把卡巴斯基「从关变开」→ 后端会自动关掉 ClamAV / YARA-X，保存前要让用户知道
 const kvrtTurningOn = computed(() => draft.kaspersky && !saved.value.kaspersky && (draft.clamav || draft.yaraX))
+// KVRT 三协议（EULA / 隐私政策 / KSN 声明）：-accepteula 会替用户接受 KSN（上传检测对象信息），
+// 必须用户明确同意。引擎可以先部署，但未同意前后端拒绝 fork kvrt，开关开了也不会扫。
+const KVRT_DOCS = 'https://support.kaspersky.com/kvrt-for-linux/2026/269465'
+const kvrtConsentNeeded = computed(() => draft.kaspersky && !draft.kvrtConsent)
+const kvrtConsentBody = () => '<div class="ops-note"><span>Kaspersky 以静默模式运行时，必须同时接受以下三份协议（官方命令行参数 <code>-accepteula</code>），三者绑定、不可单独拒绝：</span></div>'
+  + '<ol class="adm-terms"><li><strong>End User License Agreement（最终用户许可协议）</strong></li><li><strong>Privacy Policy（隐私政策）</strong></li>'
+  + '<li><strong>Kaspersky Security Network Statement（KSN 声明）</strong> — KSN 是云端安全服务。参与后，<u>本机检测到的对象信息会发送给 Kaspersky</u>，用于进一步分析并纳入信誉与统计数据库。</li></ol>'
+  + `<p class="muted" style="margin:8px 0 0">不同意则无法使用 Kaspersky 引擎（可改用 ClamAV / YARA-X）。协议全文见 <a href="${KVRT_DOCS}" target="_blank" rel="noopener">Kaspersky 官方说明</a>。同意后可随时在本页撤回。</p>`
+function kvrtAgree() {
+  // 存量用户（开着 Kaspersky 但从未同意）：页面可能是干净的（无未保存改动），走不到 save() 的弹窗 → 警示行上直接给入口
+  confirm({
+    title: '同意 Kaspersky 三份协议', confirmLabel: '同意三份协议并开启', cancelLabel: '不同意',
+    body: kvrtConsentBody(),
+    onConfirm: async () => {
+      const r = await put('/settings', { kvrtConsent: true })
+      if (!r.ok) { toast(r.error.message, 'danger'); return false }
+      saved.value.kvrtConsent = true; draft.kvrtConsent = true
+      toast('已同意，Kaspersky 可以开始扫描')
+    },
+  })
+}
+function revokeConsent() {
+  confirm({
+    title: '撤回 Kaspersky 协议同意？', confirmLabel: '撤回同意', danger: true,
+    body: '<div class="ops-note adm-warn"><span>撤回后 Kaspersky 引擎将不再进行任何扫描（引擎文件保留，不删除）。正在运行的任务不受影响。</span></div>',
+    onConfirm: async () => {
+      const r = await put('/settings', { kvrtConsent: false })
+      if (!r.ok) { toast(r.error.message, 'danger'); return }
+      saved.value.kvrtConsent = false; draft.kvrtConsent = false
+      toast('已撤回同意，Kaspersky 已停止扫描')
+    },
+  })
+}
 async function load() {
   const before = JSON.parse(JSON.stringify({ ...draft }))
   const r = await get('/settings')
@@ -43,7 +76,7 @@ async function doSave(confirmDisableAll) {
   saving.value = true
   try {
     const r = await put('/settings', { clamav: draft.clamav, yaraX: draft.yaraX, maxFileMiB: Number(draft.maxFileMiB), clamavIdleMinutes: Number(draft.clamavIdleMinutes),
-      enhanced: draft.enhanced, detectPUA: draft.detectPUA, kaspersky: draft.kaspersky, heuristic: draft.heuristic, confirmDisableAll })
+      enhanced: draft.enhanced, detectPUA: draft.detectPUA, kaspersky: draft.kaspersky, heuristic: draft.heuristic, kvrtConsent: draft.kvrtConsent, confirmDisableAll })
     if (!r.ok) { toast(r.error.message, 'danger'); return false }  // U2：确认框内失败留框
     accept(r.data, before)
     const notes = []
@@ -80,7 +113,15 @@ function save() {
   const n1 = Number(draft.maxFileMiB), n2 = Number(draft.clamavIdleMinutes)
   if (!Number.isInteger(n1) || n1 < 1 || n1 > 4096) return toast('单文件上限需为 1–4096 的整数')
   if (!Number.isInteger(n2) || n2 < 0 || n2 > 1440) return toast('空闲回收需为 0–1440 的整数')
-  if (kvrtTurningOn.value) {
+  if (kvrtConsentNeeded.value) {
+    // 开了 Kaspersky 但未同意三协议：先弹协议（优先于「关闭其他引擎」提示）。同意 → 开关 + 同意一起提交；
+    // 拒绝 → 不保存、开关弹回已保存状态
+    confirm({
+      title: '同意 Kaspersky 三份协议', confirmLabel: '同意三份协议并开启', cancelLabel: '不同意',
+      body: kvrtConsentBody(),
+      onConfirm: () => { draft.kvrtConsent = true; doSave(false) },
+    })
+  } else if (kvrtTurningOn.value) {
     // 开启卡巴斯基 = 其他引擎自动关闭（m05936 用户确认）：保存前说清楚，包含部署中的回退行为
     confirm({
       title: '开启Kaspersky Anti-Virus？', confirmLabel: '开启并关闭其他引擎',
@@ -107,6 +148,8 @@ function save() {
       <section class="panel adm-panel">
         <div class="panel-head"><div><h2>检测引擎</h2><p>进行中的扫描沿用启动时的配置，新任务使用保存后的设置。</p></div></div>
         <label class="adm-line"><span><strong>Kaspersky Anti-Virus</strong><small>检测能力最强，适合作为主引擎。首次开启需下载约 165 MB。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.kaspersky" :disabled="loading || saving"></label>
+        <div v-if="kvrtConsentNeeded" class="ops-note adm-warn kvrt-consent-row"><Ic k="alert" :n="16" /><span>Kaspersky 需要你同意 End User License Agreement、Privacy Policy 与 KSN Statement 后才会实际扫描（KSN 会将检测到的对象信息发送给 Kaspersky）。<a href="#" @click.prevent="kvrtAgree()">立即确认</a>（也可修改任意设置后保存）</span></div>
+        <div v-else-if="draft.kaspersky && draft.kvrtConsent" class="ops-note kvrt-consent-row"><Ic k="shield" :n="16" /><span>已同意 Kaspersky 三份协议。<a href="#" @click.prevent="revokeConsent">撤回同意</a>（撤回后 Kaspersky 不再扫描，直到重新同意）</span></div>
         <label class="adm-line"><span><strong>ClamAV</strong><small>基于病毒特征库检测已知威胁。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.clamav" :disabled="loading || saving"></label>
         <label class="adm-line adm-line-last"><span><strong>YARA-X</strong><small>使用规则匹配可疑文件。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.yaraX" :disabled="loading || saving"></label>
         <div v-if="allOff" class="ops-note adm-warn"><Ic k="alert" :n="16" /><span>所有检测引擎均已关闭。保存后将进入无引擎模式，新扫描无法启动，目录检测将停用。</span></div>

@@ -59,6 +59,12 @@
 .adm-tag {font-size:12px;color:var(--sub);border:1px solid var(--line);padding:2px 8px;border-radius:3px;white-space:nowrap}
 .adm-sha {max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
 .adm-line-last {border-top:1px solid var(--line);margin-top:4px;padding-top:12px}
+/* KVRT 三协议同意行（EULA / 隐私政策 / KSN）：紧贴开关下方，警示态与已同意态同一位置 */
+.kvrt-consent-row {padding:0 0 12px;font-size:12.5px;line-height:1.6}
+.kvrt-consent-row a {color:var(--accent,inherit);text-decoration:underline;text-underline-offset:2px}
+.adm-terms {margin:10px 0 0;padding-left:1.4em;display:grid;gap:8px;font-size:13px;line-height:1.6}
+.adm-terms li strong {display:block}
+.adm-terms code {font-size:12px;padding:1px 5px;border:1px solid var(--line);border-radius:3px;background:var(--bg2,transparent)}
 
 /* ===== 列表页固定头 + 内部滚动（用户 m07970 四张截图 → m08614 真机截图：:has() 在飞牛 WebView 不生效，列表只剥 2 行）=====
    高度链：html.embedded .window(100svh flex-col) → main.page → .wb-page.is-fixscroll → .adm-panel → .adm-fixscroll。

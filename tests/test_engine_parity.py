@@ -115,7 +115,8 @@ class PutSettingsWithKaspersky(unittest.TestCase):
 class ScanOptsCarryKaspersky(unittest.TestCase):
     def test_opts_for_all_modes_when_deployed(self):
         s = {"engine_av": False, "engine_yara": False, "engine_kvrt": True}
-        with mock.patch.object(server.engine_kvrt, "available", return_value=True):
+        with mock.patch.object(server.engine_kvrt, "available", return_value=True), \
+             mock.patch.object(server.engine_kvrt, "consent_granted", return_value=True):
             for mode in ("quick", "custom", "full"):
                 o = server._opts_for(mode, s)
                 self.assertIs(o["use_kvrt"], True, "卡巴斯基不该只在全盘档生效：%s" % mode)
@@ -131,7 +132,8 @@ class ScanOptsCarryKaspersky(unittest.TestCase):
 
     def test_watch_opts_carry_kaspersky(self):
         """目录保护（落地监控）也要能拿到卡巴斯基（m05894 ②）"""
-        with mock.patch.object(server.engine_kvrt, "available", return_value=True):
+        with mock.patch.object(server.engine_kvrt, "available", return_value=True), \
+             mock.patch.object(server.engine_kvrt, "consent_granted", return_value=True):
             o = server._watch_opts({"engine_av": False, "engine_yara": False, "engine_kvrt": True})
         self.assertIs(o["use_kvrt"], True)
         self.assertIs(o["use_av"], False)
@@ -145,7 +147,8 @@ class EngineGate(unittest.TestCase):
         self.assertIsNone(server._engine_gate({"engine_av": False, "engine_yara": False, "engine_kvrt": False}))
 
     def test_kaspersky_alone_deployed_passes(self):
-        with mock.patch.object(server.engine_kvrt, "available", return_value=True):
+        with mock.patch.object(server.engine_kvrt, "available", return_value=True), \
+             mock.patch.object(server.engine_kvrt, "consent_granted", return_value=True):
             self.assertIsNone(server._engine_gate({"engine_av": False, "engine_yara": False, "engine_kvrt": True}))
 
     def test_kaspersky_alone_not_deployed_rejected_with_reason(self):

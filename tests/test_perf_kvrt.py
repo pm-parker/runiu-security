@@ -23,6 +23,7 @@ class DirectoryPlan(unittest.TestCase):
         self.popen = Mock(return_value=self.proc)
         for ctx in (patch.dict(os.environ, RUNIU_KVRT_DIR_PLAN='1', DEFEND_KVRT_DIR=self.root),
                     patch.object(k, 'available', return_value=True),
+                    patch.object(k, 'consent_granted', return_value=True),
                     patch.object(subprocess, 'Popen', self.popen)):
             ctx.start()
             self.addCleanup(ctx.stop)

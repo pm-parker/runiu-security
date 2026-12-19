@@ -175,6 +175,29 @@ def available():
         return False
 
 
+# ---- KVRT 三协议同意（EULA / 隐私政策 / KSN 声明） ----
+# 官方命令行文档（support.kaspersky.com/kvrt-for-linux/2026/269475）：
+#   -accepteula  Automatically accept the End User License Agreement, the Privacy Policy, and the KSN Statement.
+#   silent 模式必须带 -accepteula，三个协议绑定在一起无法拆开拒绝。
+# KSN 参与者会把「用户电脑上检测到的对象信息」发给卡巴斯基做分析和信誉库（同站 269465）。
+# 所以：未经用户明确同意，本模块不得 fork kvrt。闸放在 scan_paths 入口（单点覆盖手动扫描 / 落地监控补扫 / 任何未来入口）。
+# 同意状态由 server 注入（本模块不 import server），避免循环依赖。
+_consent_fn = None
+
+
+def set_consent_fn(fn):
+    """注入「是否已同意三协议」的查询函数（返回 bool）。传 None 清除。"""
+    global _consent_fn
+    _consent_fn = fn
+
+
+def consent_granted():
+    return bool(_consent_fn()) if _consent_fn is not None else False
+
+
+CONSENT_REQUIRED = "尚未同意 Kaspersky 最终用户许可协议、隐私政策与 KSN 声明"
+
+
 def version():
     """本地包版本（如 26.0.7.0）。优先 meta.json（部署时记录）；旧 meta 没有时从 kvrt.run 头部 grep：
     Makeself 包的头部是一段 POSIX shell，里面引用 product 目录名（含版本号）；读前 64 KB 不执行、不解包。"""
@@ -452,6 +475,10 @@ def scan_paths(paths, on_process=None, on_log=None, workroot=None, *, stats=None
         return {}, ""
     if not available():
         return {}, "Kaspersky 未部署"
+    if not consent_granted():
+        # 未同意就不 fork：-accepteula 会替用户接受 KSN（上传检测对象信息），不能默认代签。
+        # 放在 available() 之后：未部署时先报部署问题（部署本身不需要同意，只下载不上传）
+        return {}, CONSENT_REQUIRED
     hits = {}
     with _scan_lock:
         try:
