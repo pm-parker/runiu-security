@@ -57,7 +57,9 @@ def scan(SB, root):
     if not lst:
         # CI 排障：扫完 0 检出时把引擎计数和 av/yara 可用性一起打出来（av_checked=0 → AV 段没跑）
         st, ov = call(SB, "GET", "/api/overview")
-        print("overview.av:", ov.get("av"), "yara:", ov.get("yara"))
+        h = ov.get("health"), ov.get("healthReason")
+        eg = ov.get("engines")
+        print("overview.health:", h, "engines:", json.dumps(eg, ensure_ascii=False)[:400] if eg else None)
         raise AssertionError("扫描没检出（engine_stats 见上方 scan/status / overview）")
     assert lst, "扫描没检出"
     p = [x["path"] for x in lst if x["path"].endswith("11.exe")][0]
