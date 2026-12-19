@@ -12,6 +12,21 @@ import Ic from '../components/Ic.vue'
 
 const saved = ref({ clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 15, enhanced: true, detectPUA: true, kaspersky: false, heuristic: true, kvrtConsent: false })
 const draft = reactive({ clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 15, enhanced: true, detectPUA: true, kaspersky: false, heuristic: true, kvrtConsent: false })
+
+// UX②：参数按用户心智而非底层技术定义 —— 档位选择，后端 API 字段不变
+const SIZE_TIERS = [
+  { v: 4,    label: '仅小文件',   hint: '超过 4 MB 的文件不扫，速度最快' },
+  { v: 50,   label: '均衡',       hint: '超过 50 MB 的文件不扫，推荐' },
+  { v: 200,  label: '更彻底',     hint: '超过 200 MB 的文件不扫' },
+  { v: 4096, label: '尽量都扫',   hint: '几乎不跳过文件，大文件多时明显变慢' },
+]
+const IDLE_TIERS = [
+  { v: 5,    label: '用完就退',   hint: '空闲 5 分钟后退出病毒查杀进程，最省资源' },
+  { v: 15,   label: '推荐',       hint: '空闲 15 分钟后退出，兼顾响应速度' },
+  { v: 60,   label: '常驻更久',   hint: '空闲 1 小时后才退出' },
+  { v: 0,    label: '一直常驻',   hint: '不自动退出，占用资源但实时扫描响应最快' },
+]
+const tierLabel = (tiers, v) => (tiers.find(t => t.v === Number(v)) || {}).label || '自定义'
 const loading = ref(true), err = ref(''), saving = ref(false)
 const installed = ref([])        // [{id,installed,sigs,updated}] 已落盘状态，只用于副标题显示「已安装 N 条签名」
 const loadDraft = () => Object.assign(draft, saved.value)
@@ -170,8 +185,12 @@ function save() {
 
       <section class="panel adm-panel">
         <div class="panel-head"><div><h2>资源限制</h2><p>按 NAS 负载调整扫描范围和引擎驻留时间。</p></div></div>
-        <label class="adm-line"><span><strong>单文件扫描上限</strong><small>允许 1–4096 MiB 的整数，超过上限的文件将跳过。</small></span><span class="adm-number"><input type="number" :disabled="loading || saving" required step="1" min="1" max="4096" v-model.number="draft.maxFileMiB"><span>MiB</span></span></label>
-        <label class="adm-line"><span><strong>ClamAV 空闲回收</strong><small>允许 0–1440 分钟的整数；0 表示不自动回收。</small></span><span class="adm-number"><input type="number" :disabled="loading || saving" required step="1" min="0" max="1440" v-model.number="draft.clamavIdleMinutes"><span>分钟</span></span></label>
+        <label class="adm-line"><span><strong>大文件处理</strong><small>{{ SIZE_TIERS.find(t => t.v === Number(draft.maxFileMiB))?.hint || '超过上限的文件将跳过' }}</small></span><span class="adm-tiers" role="radiogroup" aria-label="大文件处理">
+          <button v-for="t in SIZE_TIERS" :key="t.v" type="button" class="tier-btn" :class="{ on: Number(draft.maxFileMiB) === t.v }" :disabled="loading || saving" :aria-pressed="Number(draft.maxFileMiB) === t.v" @click="draft.maxFileMiB = t.v">{{ t.label }}</button>
+        </span></label>
+        <label class="adm-line"><span><strong>病毒查杀引擎驻留</strong><small>{{ IDLE_TIERS.find(t => t.v === Number(draft.clamavIdleMinutes))?.hint || '空闲一段时间后自动退出' }}</small></span><span class="adm-tiers" role="radiogroup" aria-label="病毒查杀引擎驻留">
+          <button v-for="t in IDLE_TIERS" :key="t.v" type="button" class="tier-btn" :class="{ on: Number(draft.clamavIdleMinutes) === t.v }" :disabled="loading || saving" :aria-pressed="Number(draft.clamavIdleMinutes) === t.v" @click="draft.clamavIdleMinutes = t.v">{{ t.label }}</button>
+        </span></label>
       </section>
       <div class="adm-footer">
         <span id="adm-dirty" role="status">{{ dirty ? '有未保存的更改' : '与已保存设置一致' }}</span>

@@ -294,13 +294,13 @@ async function ignoreMany(ids, scope = '本页') {
       <div v-else class="table-wrap adm-scroll adm-fixscroll"><table class="adm-table"><thead><tr>        <th class="adm-chk"><input type="checkbox" aria-label="全选当前列表中的待处置项" :checked="rows.filter(isOpen).length > 0 && selectedRows.length === rows.filter(isOpen).length" @change="toggleAll"></th>
         <th>文件 / 原路径</th><th>检出名 / 方式</th><th>来源</th><th>检出时间</th><th>处置</th><th>操作</th></tr></thead>
         <tbody><tr v-for="t in rows" :key="t.id" :class="{ 'is-open': isOpen(t), 'is-dim': !isOpen(t) }">
-          <td class="adm-chk"><input v-if="isOpen(t)" type="checkbox" :aria-label="`选择 ${t.fileName}`" :checked="selected.has(t.id)" @change="toggle(t.id)"></td>
-          <td><div class="adm-file"><span class="adm-glyph"><Ic k="file" :n="16" /></span><div><strong>{{ t.fileName }}</strong><small class="adm-path" :title="t.displayPath">{{ t.displayPath || '（路径不可见）' }}</small></div></div></td>
-          <td><span class="adm-sign" :title="signatureLabel(t.signature)">{{ signatureLabel(t.signature) }}</span><small>{{ methodLine(t) }}</small></td>
-          <td>{{ SOURCE[t.source] || t.source }}</td>
-          <td class="mono">{{ fmt(t.detectedAt) }}</td>
-          <td><Badge :tone="tone(t.status)">{{ DISPOSITION_LABEL[t.status] || t.status }}</Badge><small v-if="t.quarantineError" class="adm-err">{{ t.quarantineError.message }}</small></td>
-          <td>
+          <td class="adm-chk" data-l="选择"><input v-if="isOpen(t)" type="checkbox" :aria-label="`选择 ${t.fileName}`" :checked="selected.has(t.id)" @change="toggle(t.id)"></td>
+          <td data-l="文件"><div class="adm-file"><span class="adm-glyph"><Ic k="file" :n="16" /></span><div><strong>{{ t.fileName }}</strong><small class="adm-path" :title="t.displayPath">{{ t.displayPath || '（路径不可见）' }}</small></div></div></td>
+          <td data-l="检出名"><span class="adm-sign" :title="signatureLabel(t.signature)">{{ signatureLabel(t.signature) }}</span><small>{{ methodLine(t) }}</small></td>
+          <td data-l="来源">{{ SOURCE[t.source] || t.source }}</td>
+          <td class="mono" data-l="检出时间">{{ fmt(t.detectedAt) }}</td>
+          <td data-l="处置"><Badge :tone="tone(t.status)">{{ DISPOSITION_LABEL[t.status] || t.status }}</Badge><small v-if="t.quarantineError" class="adm-err">{{ t.quarantineError.message }}</small></td>
+          <td data-l="操作">
             <div v-if="isOpen(t)" class="adm-actions">
               <button type="button" class="btn primary sm" :disabled="!!busy" @click="quarantineOne(t)"><Ic k="vault" :n="14" />{{ busy === t.id ? '处理中…' : '隔离' }}</button>
               <button type="button" class="btn quiet sm" :disabled="!!busy" @click="ignoreOne(t)">忽略</button>

@@ -138,7 +138,9 @@ test('设置页：第三方签名库不逐库暴露，统一为「增强防护�
   // 4.1.1 曾渲染 9 个逐库 checkbox（用户反馈太工程化，m03258 截图）。锁定：不再有 .adm-sig / 逐库勾选，
   // 只有一个 enhanced 开关 + PUA 开关 + 副标题显示已安装签名总数
   const installed = [{ id: 'jurlbla', installed: true, sigs: 677 }, { id: 'foxhole', installed: true, sigs: 101 }]
+  const TIERS = { SIZE_TIERS: [{ v: 4, label: '仅小文件', hint: 'x' }, { v: 50, label: '均衡', hint: 'y' }], IDLE_TIERS: [{ v: 5, label: '用完就退', hint: 'x' }, { v: 15, label: '推荐', hint: 'y' }] }
   const html = await renderPage('Settings', {
+    ...TIERS,
     installed, loading: false, saving: false, dirty: false, upToDate: false, checking: false,
     draft: { clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 30, enhanced: true, detectPUA: true },
     saved: { clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 30, enhanced: true, detectPUA: true },
