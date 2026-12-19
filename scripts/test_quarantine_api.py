@@ -62,14 +62,24 @@ def scan(SB, root):
         lst = items(f)
     print("findings", len(lst), [(x["path"].rsplit("/", 1)[-1], x.get("signature"), x.get("engine")) for x in lst[:4]])
     if not lst:
-        # CI 排障：扫完 0 检出时把引擎计数、可用性和 server.log 一起打出来
+        # CI 排障：扫完 0 检出时把引擎计数、可用性、clamd 版本与日志、server.log 一起打出来
         st, s2 = call(SB, "GET", "/api/scan/status")
         print("scan/status full:", json.dumps(s2, ensure_ascii=False)[:1200])
+        try:
+            cv = subprocess.run([os.path.join(SB, "cav", "clamd"), "--version"], capture_output=True, text=True, timeout=15)
+            print("clamd --version:", (cv.stdout or cv.stderr).strip()[:200])
+        except Exception as e:
+            print("clamd --version fail:", e)
         try:
             log = open(os.path.join(SB, "server.log"), "rb").read().decode("utf-8", "replace")
             print("server.log tail:\n", "\n".join(log.splitlines()[-40:]))
         except OSError as e:
             print("server.log read fail:", e)
+        try:
+            cout = open(os.path.join(SB, "data", "appdata", "cav", "run", "clamd.out"), "rb").read().decode("utf-8", "replace")
+            print("clamd.out tail:\n", "\n".join(cout.splitlines()[-25:]))
+        except OSError as e:
+            print("clamd.out read fail:", e)
         raise AssertionError("扫描没检出（engine_stats/server.log 见上方）")
     assert lst, "扫描没检出"
     p = [x["path"] for x in lst if x["path"].endswith("11.exe")][0]
