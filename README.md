@@ -75,12 +75,19 @@
 
 ## 界面一览
 
-| | |
-|---|---|
-| <img src="docs/screenshots/scan.png" alt="扫描中心" width="400"> | <img src="docs/screenshots/threats.png" alt="威胁记录" width="400"> |
-| **扫描中心**：快速/全盘/指定目录/定时，真实进度与逐文件发现 | **威胁记录**：检出明细、风险分级、隔离/忽略/信任，翻页与批量操作明确作用范围 |
-| <img src="docs/screenshots/update.png" alt="更新" width="400"> | <img src="docs/screenshots/plans.png" alt="定时计划" width="400"> |
-| **更新**：引擎与病毒库版本状态，一个按钮全部检查更新 | **定时计划**：每日/每周自动扫描 |
+**扫描中心** — 一键扫描，真实进度，逐文件发现：
+
+<img src="docs/screenshots/demo-scan.gif" alt="扫描中心：发起快速扫描到完成" width="880">
+
+**威胁记录** — 检出即隔离，全程留痕：
+
+<img src="docs/screenshots/demo-quarantine.gif" alt="威胁记录：勾选检出文件批量隔离，状态流转为已隔离" width="880">
+
+**更新** — 引擎与病毒库版本状态，一个按钮全部检查更新：
+
+<img src="docs/screenshots/demo-update.gif" alt="更新页：一个按钮检查并更新引擎与病毒库" width="880">
+
+更多静态截图（总览、定时计划、目录防护、设置）：[docs/screenshots/](docs/screenshots/)
 
 九个页面：总览、扫描中心、定时计划、目录防护、威胁记录、隔离区、设置、更新、关于。响应式布局覆盖桌面到手机（5 档断点），嵌入飞牛桌面时自动切换原生直角风格。
 
