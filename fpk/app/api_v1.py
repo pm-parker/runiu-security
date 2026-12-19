@@ -908,6 +908,10 @@ def get_settings(srv, uid):
         "enhanced": bool(srv.clamd.thirdparty_selected()),
         # 第三引擎（卡巴斯基反病毒引擎，方案 P1）：默认关闭；开启后后端后台拉取部署，设置接口不阻塞
         "kaspersky": bool(s.get("engine_kvrt", False)),
+        # KVRT 三协议同意（EULA / 隐私政策 / KSN 声明）。-accepteula 会替用户接受 KSN（上传检测对象信息），
+        # 未同意时后端拒绝 fork kvrt，开关开了也不会扫。UI 用 kvrtConsentNeeded 驱动二次确认弹窗。
+        "kvrtConsent": bool(s.get("kvrt_consent", False)),
+        "kvrtConsentNeeded": bool(s.get("engine_kvrt", False)) and not s.get("kvrt_consent", False),
         # 内置启发式（8 条 NAS 场景规则）。用户 m06438 ①：关掉 YARA 后仍见「内置规则」命中，分不清来源；现可单独关
         "heuristic": bool(s.get("engine_heuri", True)),
     }
@@ -976,6 +980,18 @@ def _resolve_engine_patch(cur, body, patch):
     return new["clamav"], new["yaraX"], new["kaspersky"]
 
 
+def _kvrt_consent_guard(cur, body, patch):
+    """三协议同意与开关的关系（官方文档：silent 模式必须 -accepteula，三个协议绑定不可拆）。
+    - 开关与同意解耦：开启 Kaspersky 允许先部署引擎（下载 165MB 不上传任何数据），但未同意前 engine_kvrt.scan_paths 拒绝 fork，
+      不会实际扫描。UI 用 kvrtConsentNeeded 驱动二次确认弹窗。
+    - 撤回同意（kvrtConsent=false）不自动关开关：用户可能只是想重读协议；底层闸保证不会扫。"""
+    if "kvrtConsent" in body:
+        if not isinstance(body["kvrtConsent"], bool):
+            err("VALIDATION", "kvrtConsent 必须是布尔值", 422, kvrtConsent=body["kvrtConsent"])
+        patch["kvrt_consent"] = body["kvrtConsent"]
+    return patch.get("kvrt_consent", cur.get("kvrtConsent", False))
+
+
 def put_settings(srv, uid, body):
     cur = get_settings(srv, uid)
     patch = {}
@@ -1007,6 +1023,7 @@ def put_settings(srv, uid, body):
         if type(v) is not int or not 0 <= v <= 1440:
             err("VALIDATION", "clamavIdleMinutes 范围 0–1440", 422, clamavIdleMinutes=body["clamavIdleMinutes"])
         patch["av_idle_stop_min"] = v
+    _kvrt_consent_guard(cur, body, patch)
     clamav_on, yara_on, kvrt_on = _resolve_engine_patch(cur, body, patch)
     heuri_on = "heuristic" in body and body["heuristic"] or ("heuristic" not in body and cur.get("heuristic", True))
     # 契约：全部引擎（含卡巴斯基、启发式）都关才需要 confirmDisableAll，否则 409

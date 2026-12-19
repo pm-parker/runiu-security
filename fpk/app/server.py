@@ -110,6 +110,7 @@ DEFAULTS = {
     "engine_heuri": True,               # 内置启发式（8 条 NAS 场景规则：双扩展名/勒索信/Windows 可执行落地等）
     # 卡巴斯基反病毒引擎（第三引擎，方案 P1）：默认关闭——不随包分发、开启时才从官方直链拉取部署
     "engine_kvrt": False,
+    "kvrt_consent": False,              # KVRT 三协议同意（EULA/隐私政策/KSN）；-accepteula 会代签 KSN，必须用户明确同意
     "yara_auto_update": True,           # YARA 规则每日自动更新（仅访问 github.com/YARAHQ）
     "yara_update_time": "03:45",
     "realtime_protect": True,
@@ -193,7 +194,7 @@ def settings():
 def save_settings(patch):
     with _lock:
         cur = settings()
-        for k in ("realtime_protect", "watch_enabled", "engine_av", "engine_yara", "engine_heuri", "engine_kvrt", "av_auto_update", "yara_auto_update", "av_pua"):
+        for k in ("realtime_protect", "watch_enabled", "engine_av", "engine_yara", "engine_heuri", "engine_kvrt", "kvrt_consent", "av_auto_update", "yara_auto_update", "av_pua"):
             if k in patch:
                 cur[k] = bool(patch[k])
         if "av_thirdparty" in patch:
@@ -360,8 +361,16 @@ def _any_engine_on(s):
 
 
 def _kvrt_usable(s):
-    """卡巴斯基实际可用 = 开关开 && 已部署。未部署时调用方自动回退到 ClamAV/YARA，不出现无引擎状态。"""
-    return bool(s.get("engine_kvrt", False)) and engine_kvrt.available()
+    """卡巴斯基实际可用 = 开关开 && 已部署 && 已同意三协议。未部署时调用方自动回退到 ClamAV/YARA，不出现无引擎状态。"""
+    return bool(s.get("engine_kvrt", False)) and engine_kvrt.available() and engine_kvrt.consent_granted()
+
+
+def _kvrt_consent_ok(s=None):
+    """注入给 engine_kvrt 的同意查询。未同意时 scan_paths 直接拒绝 fork（底层单点闸）。"""
+    return bool((settings() if s is None else s).get("kvrt_consent", False))
+
+
+engine_kvrt.set_consent_fn(_kvrt_consent_ok)
 
 
 def _engine_gate(s):
@@ -373,6 +382,8 @@ def _engine_gate(s):
         return "所有检测引擎均已关闭，请在「设置」里至少开启一个"
     if s.get("engine_kvrt", False) and not engine_kvrt.available() and not s.get("engine_av", True) and not s.get("engine_yara", True):
         return "Kaspersky 尚未部署完成，暂不能单独承担扫描；请等待部署完成或先开启 ClamAV / YARA-X"
+    if s.get("engine_kvrt", False) and engine_kvrt.available() and not engine_kvrt.consent_granted() and not s.get("engine_av", True) and not s.get("engine_yara", True):
+        return "Kaspersky 需先同意最终用户许可协议、隐私政策与 KSN 声明（设置 → Kaspersky Anti-Virus）"
     return None
 
 
