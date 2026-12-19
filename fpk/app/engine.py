@@ -21,6 +21,7 @@ from typing import Callable, Optional
 import clamd
 import engine_yara
 import engine_kvrt
+import scan_cache
 import allowlist
 import quarantine
 from threadname import NamedThread
@@ -28,6 +29,8 @@ import verdict as V
 
 # 全盘遍历不进入的目录（快照/回收站/临时区）；隔离区目录名单独从 quarantine 取，保持单一来源
 _SKIP_DIRNAMES = {"#recycle", ".snapshot", "@tmp", ".runiu-quarantine"} | set(quarantine.QUARANTINE_DIRNAMES)
+# 引擎自身状态文件：出现在扫描根里时直接跳过（scan-cache.json/.tmp、scan-cache.meta）
+_ENGINE_STATE_FILES = frozenset({"scan-cache.json", "scan-cache.json.tmp", "scan-cache.meta"})
 
 try:
     import ctypes
@@ -401,6 +404,46 @@ class Engine:
         self.lock = threading.Lock()
         self.av_unavailable = ""   # ClamAV 不可用原因（展示给用户，不夸大）
         self.yara_unavailable = ""  # YARA-X 不可用原因
+        # 持久缓存（m11723：已扫过的文件重扫加速）。设计：docs/2026-12-19-scan-cache.md
+        # 只存清洁结论；病毒库/规则更新时全清；文件身份 key 含 dev/ino/size/mtime_ns/ctime_ns/x位
+        self.scan_cache = scan_cache.ScanCache(os.path.join(data_dir, "scan-cache.json"), loader=self._cache_settings)
+        self._cache_meta = scan_cache._Meta(os.path.join(data_dir, "scan-cache.meta"))
+        self._cache_meta_path = os.path.join(data_dir, "scan-cache.meta")
+        self._sync_cache_meta(force=True)
+        self._keepalive = None  # 懒创建（start 时启动，_run finally 停）
+
+    def _cache_settings(self):
+        return {}
+
+    def _sync_cache_meta(self, force=False):
+        """病毒库/规则指纹比对：变了就全清缓存（旧结论对新库不再成立）。
+        force=True（启动时）：meta 文件丢了/损坏也重建，不误清。"""
+        try:
+            fp = self._cache_meta.fingerprint()
+        except Exception:  # noqa: BLE001 - 指纹失败时保守不清（下次再试）
+            return
+        try:
+            old = open(self._cache_meta_path).read() if os.path.exists(self._cache_meta_path) else None
+        except OSError:
+            old = None
+        if old is not None and self._cache_meta.changed(old, fp):
+            self.scan_cache.clear()
+        if force or old != fp:
+            try:
+                os.makedirs(os.path.dirname(self._cache_meta_path), exist_ok=True)
+                with open(self._cache_meta_path, "w") as f:
+                    f.write(fp)
+            except OSError:
+                pass
+
+    def cache_invalidate(self):
+        """病毒库/规则更新后调（api_v1.check_definitions / update_all 路径接线）。"""
+        self.scan_cache.clear()
+        try:
+            os.remove(self._cache_meta_path)
+        except OSError:
+            pass
+        self._sync_cache_meta(force=True)
 
     def ensure_av(self):
         """扫描前确认 clamd 就绪。返回 (ok, 原因)。不可用不阻塞扫描（降级到启发式+哈希）。"""
@@ -437,6 +480,8 @@ class Engine:
                 return None
             ctl = Control(roots, opts, on_progress, on_finding, engine=self, scan_id=scan_id)
             self.active = ctl
+        self._keepalive = scan_cache.ClamdKeepalive()
+        self._keepalive.start()
         NamedThread(target=self._run, args=(ctl,), daemon=True, name="scan").start()
         return ctl
 
@@ -453,6 +498,7 @@ class Engine:
                 _, ctl.yara_unavailable = self.ensure_yara()
                 ctl.check()
             ctl.phase = "scanning"
+            self._sync_cache_meta()   # 开扫前比对病毒库指纹：变了先清旧缓存
             files_all = self._scan(ctl)
             # 收尾：把剩余不足一批的文件也扫掉
             if ctl._yara_pending:
@@ -488,6 +534,10 @@ class Engine:
             ctl.phase = "done"
             ctl.current = ""
             ctl.finished = time.time()
+            if self._keepalive is not None:
+                self._keepalive.stop()
+                self._keepalive = None
+            self.scan_cache.save()   # 扫描收尾：新增清洁结论落盘（中途 maybe_save 增量）
             if ctl.on_progress:
                 try:
                     ctl.on_progress(ctl.snapshot())
@@ -523,6 +573,9 @@ class Engine:
                     if depth >= int(opts["max_depth"]):
                         dirnames[:] = []
                 for fn in filenames:
+                    # 引擎自身状态文件（扫描缓存/病毒库指纹）不算用户文件，绝不能扫（m11893 真机回归）
+                    if fn in _ENGINE_STATE_FILES:
+                        continue
                     n += 1
                     if n % 64 == 0:
                         ctl.check()
@@ -690,8 +743,36 @@ class Engine:
     def _inspect(self, p, st, bucket, opts, ctl):
         ctx = {"shared": "/共享" in p or "shared" in p.lower() or bool(opts.get("treat_as_shared"))}
         use_av = bool(opts.get("use_av", True)) and not ctl.av_error
+        # 0) 持久缓存（m11723）：上次清洁结论 + 文件身份未变 → 跳过 ClamAV/启发/YARA，只留哈希黑名单。
+        #    命中也计入 files_scanned（进度口径一致）。实时/重扫路径同样走缓存（scan_cache opts 可关）。
+        cache_enabled = bool(opts.get("scan_cache", True)) and ctl.engine is not None
+        if cache_enabled:
+            ctl.cache_checked += 1
+            verdict_c, _why = ctl.engine.scan_cache.lookup(p, st)
+            if verdict_c == "hit":
+                ctl.cache_hits += 1
+                ctl.av_skipped += 1
+                ctl.yara_skipped += 1
+                if self.rules.hashes and _ext(p) in (EXE_EXT | DOC_EXT | ARCHIVE_EXT | MAC_EXT | LINUX_EXT | SCRIPT_EXT):
+                    digest = None if st.st_size > HASH_MAX_SIZE else verified_digest(p, st, bucket, ctl._digests)
+                    if st.st_size > HASH_MAX_SIZE:
+                        ctl.hash_skipped += 1
+                    elif not digest:
+                        ctl.identity_failed(p)
+                        return None
+                    elif digest in self.rules.hashes:
+                        hit = self._finding(p, st, digest, "hash_blocklist", self.rules.hashes[digest], "high")
+                        self._adjudicate_finding(hit, [V.ev_hash_blocklist(detail=self.rules.hashes[digest])], None)
+                        return hit
+                ctl.files_scanned += 1
+                ctl.check()
+                return None
+            ctl.cache_misses += 1
         # 1) ClamAV（权威：Elastic Defend 同款引擎，3.6M 签名 + 勒索/蠕虫/木马家族 + 压缩包内部）
-        av_live = use_av and clamd.ping()
+        # 保活共享判定（m11723）：批量扫描用 Engine 级 2s 心跳的缓存结果，不再每文件 ping 一次；
+        # 无保活（实时路径/单文件）仍直连 ping，首判定语义不变。
+        ka = ctl.engine._keepalive if ctl.engine is not None else None
+        av_live = (use_av and ka.is_live()) if (use_av and ka is not None) else (use_av and clamd.ping())
         if not opts.get("use_av", True):
             ctl.av_skipped += 1
         elif not av_live:
@@ -735,8 +816,11 @@ class Engine:
                 self._adjudicate_finding(hit, [ev] + ([tev] if tev else []), allow)
                 # 双引擎时也让 YARA 看一眼（家族归属 / 更细规则），但不再重复上报同一条：
                 # 把 hit 暂存到 pending 批次的附加上下文，由 _flush_yara 合并 engine 标签。
+                ctl._av_clean.discard(p)   # AV 检出：永不缓存
                 self._queue_yara(p, st, ctl, hit)
                 return hit
+            if verdict == "clean" and cache_enabled and ctl.engine is not None:
+                ctl._av_clean.add(p)   # AV 权威判清；等启发/YARA 全走完再入持久缓存（防 YARA 才能抓的文件被记 clean）
             ctl.check()
         # 2) 启发式（便宜，对 ClamAV 覆盖弱的 NAS 场景：勒索信 / 脚本下载器 / 双扩展名）
         #    开关 engine_heuri（用户 m06438 ①：关掉 YARA 后仍见「内置规则」命中，分不清来源；现可单独关）
@@ -754,6 +838,7 @@ class Engine:
                     ctl.identity_failed(p)
                     return None
                 ctl.yara_skipped += 1
+                ctl._av_clean.discard(p)   # 启发式命中：不缓存（下次仍要全流水线复核）
                 sev = "high" if rule in HIGH_RULES else "low" if rule in LOW_RULES else "medium"
                 hit = self._finding(p, st, digest, rule.__name__, res[1], sev)
                 tev, allow = self._trust_of(p, digest, st)
@@ -850,6 +935,11 @@ class Engine:
             rules = hits.get(path)
             if not rules:
                 ctl.yara_checked += 1
+                # 全流水线走完且 AV 判清 → 入持久缓存（m11723）。maybe_save 节流 30s。
+                if path in ctl._av_clean and ctl.engine is not None and ctl.opts.get("scan_cache", True):
+                    ctl._av_clean.discard(path)
+                    ctl.engine.scan_cache.record(path, st, "clean")
+                    ctl.engine.scan_cache.maybe_save()
                 continue
             # 一个文件可能命中多条规则；只报最严重的一条，其余写进 desc
             rules.sort(key=lambda r: ({"high": 0, "medium": 1, "low": 2}[r["sev"]], r["rule"]))
@@ -1003,6 +1093,8 @@ class Control:
         self.kvrt_coverage = "not_requested"
         self.kvrt_errors = 0
         self.kvrt_error = ""
+        self.cache_checked = self.cache_hits = self.cache_misses = 0   # m11723 持久缓存计数
+        self._av_clean = set()        # AV 判清、等待全流水线走完再入持久缓存的路径
         self._kvrt_process = None
 
     def identity_failed(self, path, av=False):
@@ -1124,6 +1216,7 @@ class Control:
             "kvrt_requested": self.kvrt_requested, "kvrt_attempted": self.kvrt_attempted,
             "kvrt_unknown": self.kvrt_unknown, "kvrt_coverage": self.kvrt_coverage, "kvrt_skipped": self.kvrt_skipped,
             "kvrt_checked": self.kvrt_checked, "kvrt_errors": self.kvrt_errors, "kvrt_error": self.kvrt_error,
+            "cache_checked": self.cache_checked, "cache_hits": self.cache_hits, "cache_misses": self.cache_misses,
             "elapsed": int((self.finished or time.time()) - self.started), "error": self.error,
             "roots": self.roots,
         }
