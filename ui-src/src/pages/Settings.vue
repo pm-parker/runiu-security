@@ -120,7 +120,28 @@ async function kvTrack() {
   kvTimer = setInterval(tick, 3000)
   tick()
 }
-onMounted(load)
+const cacheEntries = ref(0)
+const cacheOn = ref(true)
+async function loadCache() {
+  try {
+    const r = await get('/cache')
+    cacheEntries.value = (r.cache && r.cache.entries) || 0
+    cacheOn.value = cacheEntries.value > 0 || !!r.meta
+  } catch { cacheEntries.value = 0 }
+}
+function clearCache() {
+  confirm({
+    title: '清除扫描缓存？',
+    body: '<div class="ops-note"><span>已缓存的清洁结论将被删除，下次全量扫描将重新检测所有文件。</span></div>',
+    confirmLabel: '清除', danger: true,
+    onConfirm: async () => {
+      await post('/cache/clear', {})
+      toast('缓存已清除')
+      loadCache()
+    },
+  })
+}
+onMounted(() => { load(); loadCache() })
 onUnmounted(() => { if (kvTimer) clearInterval(kvTimer) })
 function save() {
   if (saving.value || loading.value) return
@@ -167,6 +188,7 @@ function save() {
         <div v-else-if="draft.kaspersky && draft.kvrtConsent" class="ops-note kvrt-consent-row"><Ic k="shield" :n="16" /><span>已同意 Kaspersky 三份协议。<a href="#" @click.prevent="revokeConsent">撤回同意</a>（撤回后 Kaspersky 不再扫描，直到重新同意）</span></div>
         <label class="adm-line"><span><strong>ClamAV</strong><small>基于病毒特征库检测已知威胁。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.clamav" :disabled="loading || saving"></label>
         <label class="adm-line adm-line-last"><span><strong>YARA-X</strong><small>使用规则匹配可疑文件。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.yaraX" :disabled="loading || saving"></label>
+        <div class="adm-line adm-line-last"><span><strong>扫描结果缓存</strong><small>已检文件的清洁结论会被缓存，下次扫描跳过以提速降载（文件变化或病毒库更新后自动失效）。当前缓存 {{ cacheEntries.toLocaleString('zh-CN') }} 条。<a href="#" @click.prevent="clearCache">清除缓存</a></small></span><span class="adm-cache-chip">{{ cacheOn ? '生效中' : '已关闭' }}</span></div>
         <div v-if="allOff" class="ops-note adm-warn"><Ic k="alert" :n="16" /><span>所有检测引擎均已关闭。保存后将进入无引擎模式，新扫描无法启动，目录检测将停用。</span></div>
       </section>
 

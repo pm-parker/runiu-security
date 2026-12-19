@@ -121,6 +121,7 @@ DEFAULTS = {
     "av_auto_update": True,              # 病毒库每日自动更新（仅访问 database.clamav.net）
     "av_update_time": "03:30",           # 自动更新时间 HH:MM
     "av_idle_stop_min": 30,              # clamd 空闲 N 分钟后退出释放内存（0 = 常驻）
+    "scan_cache": True,                  # m11723 持久缓存：清洁结论跨扫描复用（病毒库/规则更新自动失效）
     # 第三方签名库（SaneSecurity，免费免账号；方案 P0）：勾选的库 id 列表，None = 默认子集
     "av_thirdparty": list(clamd.THIRD_PARTY_DEFAULT),
     "av_pua": True,                      # DetectPUA：PUA 命中记可疑不记恶意
@@ -194,7 +195,7 @@ def settings():
 def save_settings(patch):
     with _lock:
         cur = settings()
-        for k in ("realtime_protect", "watch_enabled", "engine_av", "engine_yara", "engine_heuri", "engine_kvrt", "kvrt_consent", "av_auto_update", "yara_auto_update", "av_pua"):
+        for k in ("realtime_protect", "watch_enabled", "engine_av", "engine_yara", "engine_heuri", "engine_kvrt", "kvrt_consent", "av_auto_update", "yara_auto_update", "av_pua", "scan_cache"):
             if k in patch:
                 cur[k] = bool(patch[k])
         if "av_thirdparty" in patch:
@@ -392,7 +393,8 @@ def _opts_for(mode, s, extra=None):
          "use_av": bool(s.get("engine_av", True)), "use_yara": bool(s.get("engine_yara", True)),
          "use_heuri": bool(s.get("engine_heuri", True)),
          # 卡巴斯基引擎（方案 P1）：与 ClamAV / YARA-X 同等地位，参与所有扫描模式；未部署时自动为 False
-         "use_kvrt": _kvrt_usable(s)}
+         "use_kvrt": _kvrt_usable(s),
+         "scan_cache": bool(s.get("scan_cache", True))}
     if mode == "quick":
         o["max_depth"] = int(s.get("quick_depth", 6))
     if extra:
@@ -430,7 +432,8 @@ def _on_progress(snap):
     stats = {k: snap[k] for k in ("identity_errors", "av_checked", "av_errors", "av_skipped", "av_error",
                                   "yara_checked", "yara_errors", "yara_skipped", "yara_error",
                                   "kvrt_checked", "kvrt_errors", "kvrt_error", "kvrt_requested", "kvrt_attempted",
-                                  "kvrt_unknown", "kvrt_coverage", "kvrt_skipped") if k in snap}
+                                  "kvrt_unknown", "kvrt_coverage", "kvrt_skipped",
+                                  "cache_checked", "cache_hits", "cache_misses") if k in snap}
     # 同步扫描任务（契约 /scans）：运行期计数每 0.5s 落一次；终态由 finish() 一次性写入
     tid = snap.get("scan_id") or _current_task_id()
     if tid:
@@ -1273,13 +1276,13 @@ def _watch_opts(s):
     卡巴斯基与扫描路径同等对待：开关开且已部署才传 True（消费方攒批后整体跑 KVRT）。"""
     return {"max_read_bps": 0, "use_av": bool(s.get("engine_av", True)), "use_yara": bool(s.get("engine_yara", True)),
             "use_heuri": bool(s.get("engine_heuri", True)),
-            "use_kvrt": _kvrt_usable(s)}
+            "use_kvrt": _kvrt_usable(s), "scan_cache": bool(s.get("scan_cache", True))}
 
 
 class _NullCtl(engine.Control):
     """实时批次拥有独立扫描状态，失败清单只保留到本次 ack。"""
     def __init__(self, opts=None, scan_id=None):
-        super().__init__([], opts, None, None, scan_id=scan_id)
+        super().__init__([], opts, None, None, engine=_engine, scan_id=scan_id)
         self.failed_paths = []
         self.av_identity_errors = 0
 
@@ -1548,6 +1551,12 @@ def update_all(source="manual"):
                              "results": results, "summary": summary, "secs": int(time.time()) - int(_upd_state.get("started") or time.time())})
         except Exception:  # noqa: BLE001 - 记录失败不影响更新本身
             traceback.print_exc()
+        if "clamav" in upd or "yara" in upd:
+            # 病毒库/规则变了：旧缓存结论对新库不再成立，全清（scan_cache.invalidate_engine 全清 + 指纹重建）
+            try:
+                _engine.cache_invalidate()
+            except Exception:  # noqa: BLE001 - 清理失败不影响更新结果
+                traceback.print_exc()
         _upd_set(running=False, finished=int(time.time()), stage="done", summary=summary)
 
     def run_guarded():
@@ -2068,6 +2077,9 @@ class Handler(BaseHTTPRequestHandler):
                     "log": [{k: event[k] for k in ("ts", "action", "path", "reason", "rolled_back") if k in event}
                             for event in quarantine.log_tail(DATA_DIR, 100) if vis(event.get("path"))],
                 })
+            if path == "/api/cache":
+                return self._json({"ok": True, "cache": _engine.scan_cache.stats(),
+                                   "meta": _engine._cache_meta.fingerprint() if _engine._cache_meta else ""})
             if path == "/api/update/status":
                 return self._json(update_all_status())
             return self._json({"error": "unknown"}, HTTPStatus.NOT_FOUND)
@@ -2135,6 +2147,11 @@ class Handler(BaseHTTPRequestHandler):
                 saved = save_settings(body or {})
                 # 已开始的任务仍持有启动时的引擎配置；交给统一闲置回收。
                 return self._json({"ok": True, "settings": saved, "engines": engines_status()})
+            if path == "/api/cache/clear":
+                _engine.scan_cache.clear()
+                _engine.cache_invalidate()
+                _append_history({"kind": "settings", "action": "cache_clear"})
+                return self._json({"ok": True, "cache": _engine.scan_cache.stats()})
             if path == "/api/rules/import":
                 text = body.get("text") or ""
                 n = _engine.rules.import_list(text)
