@@ -53,6 +53,13 @@ def scan(SB, root):
     assert st == 200 and s.get("state") == "done", s
     st, f = call(SB, "GET", "/api/findings")
     lst = items(f)
+    # clamd 冷启动时检出文件会走 _av_rescan 异步补扫（#61），主扫描先置 done。
+    # 给补扫留最多 60s 窗口，避免「done 但检出还没插入」的竞态误报（CI flake 真踩两次）。
+    deadline = time.time() + 60
+    while not lst and time.time() < deadline:
+        time.sleep(2)
+        st, f = call(SB, "GET", "/api/findings")
+        lst = items(f)
     print("findings", len(lst), [(x["path"].rsplit("/", 1)[-1], x.get("signature"), x.get("engine")) for x in lst[:4]])
     if not lst:
         # CI 排障：扫完 0 检出时把引擎计数和 av/yara 可用性一起打出来（av_checked=0 → AV 段没跑）
