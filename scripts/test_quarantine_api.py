@@ -54,6 +54,11 @@ def scan(SB, root):
     st, f = call(SB, "GET", "/api/findings")
     lst = items(f)
     print("findings", len(lst), [(x["path"].rsplit("/", 1)[-1], x.get("signature"), x.get("engine")) for x in lst[:4]])
+    if not lst:
+        # CI 排障：扫完 0 检出时把引擎计数和 av/yara 可用性一起打出来（av_checked=0 → AV 段没跑）
+        st, ov = call(SB, "GET", "/api/overview")
+        print("overview.av:", ov.get("av"), "yara:", ov.get("yara"))
+        raise AssertionError("扫描没检出（engine_stats 见上方 scan/status / overview）")
     assert lst, "扫描没检出"
     p = [x["path"] for x in lst if x["path"].endswith("11.exe")][0]
     return p
