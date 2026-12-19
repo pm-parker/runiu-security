@@ -407,13 +407,24 @@ class Engine:
         # 持久缓存（m11723：已扫过的文件重扫加速）。设计：docs/2026-12-19-scan-cache.md
         # 只存清洁结论；病毒库/规则更新时全清；文件身份 key 含 dev/ino/size/mtime_ns/ctime_ns/x位
         self.scan_cache = scan_cache.ScanCache(os.path.join(data_dir, "scan-cache.json"), loader=self._cache_settings)
-        self._cache_meta = scan_cache._Meta(os.path.join(data_dir, "scan-cache.meta"))
+        # B1（对抗审查①）：_Meta 指纹纳入检测能力开关位。settings_loader 延迟绑定：
+        # Engine 在 server 模块导入期构造，此时 server.settings 尚未定义，运行期按需回调。
+        self._cache_meta = scan_cache._Meta(os.path.join(data_dir, "scan-cache.meta"), settings_loader=self._cache_capability_settings)
         self._cache_meta_path = os.path.join(data_dir, "scan-cache.meta")
         self._sync_cache_meta(force=True)
         self._keepalive = None  # 懒创建（start 时启动，_run finally 停）
 
     def _cache_settings(self):
         return {}
+
+    def _cache_capability_settings(self):
+        """B1：检测能力相关设置快照（_Meta 指纹用）。engine 模块不 import server（循环依赖），
+        运行期从 sys.modules 取；server 未就绪/单测环境返回空 → 指纹无设置段（行为同旧版）。"""
+        mod = __import__("sys").modules.get("server")
+        try:
+            return mod.settings() if mod is not None else {}
+        except Exception:  # noqa: BLE001 - 取不到设置不阻断指纹
+            return {}
 
     def _sync_cache_meta(self, force=False):
         """病毒库/规则指纹比对：变了就全清缓存（旧结论对新库不再成立）。
@@ -753,6 +764,7 @@ class Engine:
                 ctl.cache_hits += 1
                 ctl.av_skipped += 1
                 ctl.yara_skipped += 1
+                ctl.cache_hit_paths.add(p)   # B1-⑭：命中文件 KVRT 阶段照扫（独立引擎不省），但 realtime 队列可剔除省固定开销
                 if self.rules.hashes and _ext(p) in (EXE_EXT | DOC_EXT | ARCHIVE_EXT | MAC_EXT | LINUX_EXT | SCRIPT_EXT):
                     digest = None if st.st_size > HASH_MAX_SIZE else verified_digest(p, st, bucket, ctl._digests)
                     if st.st_size > HASH_MAX_SIZE:
@@ -936,10 +948,17 @@ class Engine:
             if not rules:
                 ctl.yara_checked += 1
                 # 全流水线走完且 AV 判清 → 入持久缓存（m11723）。maybe_save 节流 30s。
+                # B1-⑬：realtime 路径 mtime 距 now < skip_fresh 秒 = 可能仍在写入，只扫不缓存
+                # （扫描时 stat 与此刻的 stat 一致不代表写入者不会紧接着再写同长度内容）。
                 if path in ctl._av_clean and ctl.engine is not None and ctl.opts.get("scan_cache", True):
-                    ctl._av_clean.discard(path)
-                    ctl.engine.scan_cache.record(path, st, "clean")
-                    ctl.engine.scan_cache.maybe_save()
+                    skip_fresh = ctl.opts.get("cache_skip_fresh_sec", 0) or 0
+                    fresh = skip_fresh > 0 and (time.time() - st.st_mtime) < skip_fresh
+                    if fresh:
+                        ctl._av_clean.discard(path)   # 不 record：等写入稳定后由后续扫描入库
+                    else:
+                        ctl._av_clean.discard(path)
+                        ctl.engine.scan_cache.record(path, st, "clean")
+                        ctl.engine.scan_cache.maybe_save()
                 continue
             # 一个文件可能命中多条规则；只报最严重的一条，其余写进 desc
             rules.sort(key=lambda r: ({"high": 0, "medium": 1, "low": 2}[r["sev"]], r["rule"]))
@@ -1094,6 +1113,7 @@ class Control:
         self.kvrt_errors = 0
         self.kvrt_error = ""
         self.cache_checked = self.cache_hits = self.cache_misses = 0   # m11723 持久缓存计数
+        self.cache_hit_paths = set()   # B1-⑭：命中缓存的路径（KVRT realtime 队列剔除用）
         self._av_clean = set()        # AV 判清、等待全流水线走完再入持久缓存的路径
         self._kvrt_process = None
 

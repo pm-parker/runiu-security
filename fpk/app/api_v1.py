@@ -1036,6 +1036,12 @@ def put_settings(srv, uid, body):
         if removed:
             patch["_removed_thirdparty"] = removed
     srv.save_settings({k: v for k, v in patch.items() if not k.startswith("_")})
+    # B1：检测能力开关（PUA/第三方签名库/heuri/上限/深度）变了 → 缓存指纹含设置位，
+    # 立即比对清缓存，不等下次启动（否则保存后到重启前旧 clean 结论仍在被命中 = 漏检窗口）。
+    try:
+        srv._engine._sync_cache_meta()
+    except Exception:  # noqa: BLE001 - 同步失败不影响设置保存
+        pass
     # 不在设置请求中停止 clamd：并发任务可能仍在使用旧快照。例外：DetectPUA 是 clamd.conf 级配置，RELOAD 不生效，
     # 不重启会一直沿用旧值（用户 m06438 ①：取消勾选 PUA 后扫描仍见 PUA 命中）。
     if "av_pua" in patch:
