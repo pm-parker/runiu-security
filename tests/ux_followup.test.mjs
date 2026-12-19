@@ -150,7 +150,7 @@ test('设置页：第三方签名库不逐库暴露，统一为「增强防护�
   assert.doesNotMatch(html, /adm-sig/, '不得再渲染逐库勾选行')
   assert.match(html, /增强防护/)
   assert.match(html, /已安装 778 条签名/)
-  assert.match(html, /检测潜在有害程序（PUA）/, 'PUA 开关保留为独立开关')
+  assert.match(html, /PUA 检测/, 'PUA 开关保留为独立开关')
   assert.doesNotMatch(html, /目录尚未加载/)
 })
 
