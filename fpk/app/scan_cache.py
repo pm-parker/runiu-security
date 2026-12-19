@@ -153,8 +153,9 @@ class _Meta:
     def fingerprint(self):
         parts = []
         try:
-            line = clamd.daily_version_line()
-            parts.append(line.strip())
+            # daily.cvd 序号（CVD 文件头解析，clamd.py 自带）：病毒库更新 → 序号变化 → 缓存全清
+            v = clamd.db_version()
+            parts.append("clamav:%s" % (v["daily"] if v else "unknown"))
         except Exception:  # noqa: BLE001
             parts.append("clamav:unknown")
         try:
