@@ -17,6 +17,23 @@
 .ops-command {display:grid;grid-template-columns:22px minmax(0,1fr) minmax(0,1fr) auto;align-items:center;gap:16px;padding:13px 0}
 .ops-command + .ops-command,.adm-line + .adm-line {border-top:1px solid var(--line)}
 .ops-icon,.adm-emblem,.adm-glyph {display:inline-flex;align-items:center;color:var(--sub);flex:none}
+/* ── 设置页分组卡片：组头(层级1) → 组内行(层级2)，飞牛原生直角卡片 ──
+   用户 m11551：全平铺看不出分组层级与主次。卡片用 --surface 底 + 细边 + 直角，
+   组头加重、组内弱化；页脚常驻吸底（毛玻璃底 + 上边线）*/
+.adm-stack {display:grid;gap:14px}
+.adm-stack > .panel.adm-panel {background:var(--surface);border:1px solid var(--line);border-radius:3px;padding:0 18px}
+.adm-stack > .panel.adm-panel > .panel-head {padding:16px 0 6px;border:0}
+.adm-stack > .panel.adm-panel > .panel-head h2 {font-size:16px;font-weight:650;letter-spacing:.01em}
+.adm-stack > .panel.adm-panel > .panel-head p {font-size:12.5px;margin-top:3px;max-width:62em}
+.adm-stack .adm-line {padding:11px 0;min-height:44px}
+.adm-stack .adm-line strong {font-weight:520;font-size:13.5px}
+.adm-stack .adm-line small {font-size:12px;color:var(--sub);margin-top:2px;max-width:56em}
+.adm-stack .ops-note {margin:2px 0 10px}
+.adm-stack .kvrt-consent-row {margin-inline:-18px;padding-inline:18px;border-radius:0}
+/* 检测引擎是关键组：用字重+字号表达主次，不加彩色 */
+.adm-stack > .panel.adm-panel.adm-primary > .panel-head h2 {font-weight:700;font-size:17px}
+.adm-page .adm-footer {position:sticky;bottom:0;z-index:5;margin:2px 0 0;padding:12px 0;background:color-mix(in srgb, var(--bg) 88%, transparent);backdrop-filter:blur(8px);border-top:1px solid var(--line)}
+
 .ops-actions,.adm-buttons,.ops-dir,.ops-counts,.ops-line,.adm-file,.adm-toolbar,.adm-number,.adm-search {display:flex;align-items:center;gap:8px}
 .ops-actions,.adm-buttons,.ops-counts,.adm-toolbar {flex-wrap:wrap}
 .ops-actions .btn,.adm-buttons .btn,.ops-command .btn {white-space:nowrap}
@@ -90,7 +107,7 @@ html:not(.embedded) .wb-page.is-fixscroll > :is(.ops-panel, .adm-panel):last-chi
 .adm-jump { display: inline-flex; gap: 4px; margin-left: 6px }
 .adm-jump input { width: 64px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 2px; font: inherit; text-align: center }
 .adm-jump input:focus { outline: 2px solid var(--accent, #2563eb); outline-offset: -1px }
-@media (max-width: 650px) { .adm-pager { width: 100%; justify-content: flex-start; margin-left: 0 } }
+@media (max-width: 650px) { .adm-pager { width: 100%; justify-content: flex-start; margin-left: 0 } .adm-stack > .panel.adm-panel {padding:0 14px} .adm-stack {gap:10px} .adm-stack .adm-line {flex-wrap:wrap} .adm-stack .adm-line .adm-tiers {flex-basis:100%;justify-content:flex-start} }
 
 /* 未授权引导横幅（m09292）：全页顶部常驻，直到飞牛授权目录（overview 轮询自动消失）*/
 .auth-banner { display: flex; align-items: center; gap: 12px; padding: 10px var(--inset); font-size: 13px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line) }

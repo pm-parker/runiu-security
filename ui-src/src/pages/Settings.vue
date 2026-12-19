@@ -160,7 +160,7 @@ function save() {
     <div class="page-heading"><div><h1>设置</h1><p>配置检测引擎与资源限制。更改仅在保存后生效。</p></div></div>
     <div v-if="err" class="ops-note"><Ic k="alert" :n="16" /><span>{{ err }}</span></div>
     <form id="adm-settings" class="adm-stack" @submit.prevent="save">
-      <section class="panel adm-panel">
+      <section class="panel adm-panel adm-primary">
         <div class="panel-head"><div><h2>检测引擎</h2><p>进行中的扫描沿用启动时的配置，新任务使用保存后的设置。</p></div></div>
         <label class="adm-line"><span><strong>Kaspersky Anti-Virus</strong><small>检测能力最强，适合作为主引擎。首次开启需下载约 165 MB。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.kaspersky" :disabled="loading || saving"></label>
         <div v-if="kvrtConsentNeeded" class="ops-note adm-warn kvrt-consent-row"><Ic k="alert" :n="16" /><span>Kaspersky 需要你同意 End User License Agreement、Privacy Policy 与 KSN Statement 后才会实际扫描（KSN 会将检测到的对象信息发送给 Kaspersky）。<a href="#" @click.prevent="kvrtAgree()">立即确认</a>（也可修改任意设置后保存）</span></div>
@@ -179,8 +179,8 @@ function save() {
         <div class="panel-head">
           <div><h2>增强防护</h2><p>在 ClamAV 官方病毒库之外，叠加第三方签名库：恶意脚本、钓鱼链接、恶意宏等。更新随「检查并更新」一起进行；命中记为「可疑」，不单独定恶意。{{ sigInstalled ? `已安装 ${sigInstalled.toLocaleString('zh-CN')} 条签名。` : '开启后将在下次「检查并更新」时下载。' }}</p></div>
         </div>
-        <label class="adm-line adm-line-last"><span><strong>增强防护</strong><small>使用推荐的签名库组合，覆盖恶意脚本、钓鱼链接、恶意宏等 ClamAV 官方库未收录的威胁；关闭后不再加载。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.enhanced" :disabled="loading || saving"></label>
-        <label class="adm-line adm-line-last"><span><strong>检测潜在有害程序（PUA）</strong><small>打包器/远程工具等「不是病毒但常被滥用」的程序记为「可疑」；已排除安装包、Java 等误报多的类别。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.detectPUA" :disabled="loading || saving || !draft.clamav"></label>
+        <label class="adm-line adm-line-last"><span><strong>第三方签名库</strong><small>使用推荐的签名库组合，覆盖恶意脚本、钓鱼链接、恶意宏等 ClamAV 官方库未收录的威胁；关闭后不再加载。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.enhanced" :disabled="loading || saving"></label>
+        <label class="adm-line adm-line-last"><span><strong>PUA 检测</strong><small>打包器/远程工具等「不是病毒但常被滥用」的程序记为「可疑」；已排除安装包、Java 等误报多的类别。</small></span><input class="adm-switch" type="checkbox" role="switch" v-model="draft.detectPUA" :disabled="loading || saving || !draft.clamav"></label>
       </section>
 
       <section class="panel adm-panel">
