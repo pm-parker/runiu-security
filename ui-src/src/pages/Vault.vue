@@ -75,13 +75,13 @@ function dispose(q, restore) {
       <Empty v-else-if="!list.items.length" title="隔离区为空" body="没有待处置的隔离文件。历史处置可在威胁记录中查看。" />
       <div v-else class="table-wrap adm-scroll capped-scroll"><table class="adm-table"><thead><tr><th>文件 / 原路径</th><th>检出名</th><th>大小</th><th>隔离时间</th><th>操作</th></tr></thead>
         <tbody><tr v-for="q in list.items" :key="q.id">
-          <td><div class="adm-file"><span class="adm-glyph"><Ic k="file" :n="16" /></span><div><strong>{{ q.fileName }}</strong><small class="adm-path" :title="q.displayPath">{{ q.displayPath }}</small></div></div></td>
-          <td><span class="adm-sign">{{ signatureLabel(q.signature) }}</span></td>
-          <td class="mono">{{ fmtSize(q.sizeBytes) }}</td>
-          <td class="mono">{{ fmt(q.quarantinedAt) }}</td>
-          <td><div class="adm-buttons">
-            <button type="button" class="btn" @click="dispose(q, true)"><Ic k="restore" :n="14" />恢复</button>
-            <button type="button" class="btn danger" @click="dispose(q, false)"><Ic k="trash" :n="14" />永久删除</button>
+          <td data-l="文件"><div class="adm-file"><span class="adm-glyph"><Ic k="file" :n="16" /></span><div><strong>{{ q.fileName }}</strong><small class="adm-path" :title="q.displayPath">{{ q.displayPath }}</small></div></div></td>
+          <td data-l="检出名"><span class="adm-sign">{{ signatureLabel(q.signature) }}</span></td>
+          <td class="mono" data-l="大小">{{ fmtSize(q.sizeBytes) }}</td>
+          <td class="mono" data-l="隔离时间">{{ fmt(q.quarantinedAt) }}</td>
+          <td data-l="操作"><div class="adm-buttons">
+            <button type="button" class="icon-btn" title="恢复到原路径" aria-label="恢复到原路径" @click="dispose(q, true)"><Ic k="restore" :n="15" /></button>
+            <button type="button" class="icon-btn icon-btn-danger" title="永久删除" aria-label="永久删除" @click="dispose(q, false)"><Ic k="trash" :n="15" /></button>
           </div></td>
         </tr></tbody></table></div>
     </section>
@@ -94,10 +94,10 @@ function dispose(q, restore) {
       <Empty v-else-if="!trust.items.length" title="暂无用户信任项" body="在威胁记录中对误报文件点「信任」，同内容文件不再告警。" />
       <div v-else class="table-wrap adm-scroll capped-scroll"><table class="adm-table"><thead><tr><th>文件 / 路径</th><th>SHA-256</th><th>信任时间</th><th></th></tr></thead>
         <tbody><tr v-for="it in trust.items" :key="it.sha256">
-          <td><div class="adm-file"><span class="adm-glyph"><Ic k="shield" :n="16" /></span><div><strong>{{ it.path.split('/').pop() || it.path }}</strong><small class="adm-path" :title="it.path">{{ it.path }}</small><small v-if="it.note" class="muted">{{ it.note }}</small></div></div></td>
-          <td class="mono adm-sha">{{ it.sha256 }}</td>
-          <td class="mono">{{ fmt(it.ts) }}</td>
-          <td><div class="adm-buttons"><button type="button" class="btn danger sm" @click="removeTrust(it)"><Ic k="trash" :n="14" />移除</button></div></td>
+          <td data-l="文件"><div class="adm-file"><span class="adm-glyph"><Ic k="shield" :n="16" /></span><div><strong>{{ it.path.split('/').pop() || it.path }}</strong><small class="adm-path" :title="it.path">{{ it.path }}</small><small v-if="it.note" class="muted">{{ it.note }}</small></div></div></td>
+          <td class="mono adm-sha" data-l="SHA-256">{{ it.sha256 }}</td>
+          <td class="mono" data-l="信任时间">{{ fmt(it.ts) }}</td>
+          <td data-l="操作"><div class="adm-buttons"><button type="button" class="icon-btn icon-btn-danger" title="移除信任" aria-label="移除信任" @click="removeTrust(it)"><Ic k="trash" :n="15" /></button></div></td>
         </tr></tbody></table></div>
     </section>
   </div>

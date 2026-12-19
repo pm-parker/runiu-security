@@ -51,7 +51,9 @@
 .adm-search {flex:0 1 310px;padding:0 8px}.adm-search input {min-width:0;width:100%;color:inherit;border:0;background:transparent;font:inherit;padding:7px 0}.adm-search:focus-within {outline:2px solid var(--ink);outline-offset:1px}.adm-search input:focus {outline:none}
 .adm-toolbar {padding:4px 0 14px}.adm-count,.adm-footer>span {color:var(--sub);font-size:13px}.adm-count {padding:10px 0;border-top:1px solid var(--line)}
 .adm-line,.adm-footer {display:flex;align-items:center;gap:14px;padding:12px 0}.adm-footer {border-top:1px solid var(--line);flex-wrap:wrap}.adm-block {justify-items:start;padding:0 0 16px}.adm-block>.adm-note {padding:0 0 6px}
-.about-brand{display:block;flex:0 0 auto;line-height:0}.about-brand .app-icon-mark{display:block;width:58px;height:58px}.adm-product.panel{padding-block:20px}.adm-release h2 {font-size:21px}.adm-release p {font-size:13px}.adm-number {white-space:nowrap;color:var(--sub)}.adm-number input {width:78px}.adm-switch {width:17px;height:17px;flex:none;accent-color:var(--good)}
+.about-brand{display:block;flex:0 0 auto;line-height:0}.about-brand .app-icon-mark{display:block;width:58px;height:58px}.adm-product.panel{padding-block:20px}.adm-release h2 {font-size:21px}.adm-release p {font-size:13px}.adm-number {white-space:nowrap;color:var(--sub)}.adm-number input {width:78px}
+/* UX②：档位选择（用户心智参数）*/
+.adm-tiers {display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}.tier-btn {border:1px solid var(--line);background:#fff;border-radius:3px;padding:5px 11px;font-size:12px;color:var(--ink);min-height:28px}.tier-btn:hover {background:#e8edef}.tier-btn.on {background:var(--ink);color:#fff;border-color:var(--ink)}.adm-switch {width:17px;height:17px;flex:none;accent-color:var(--good)}
 /* 标签列 6.5em：容得下 6 汉字标签（如「处置失败原因」），原 5em 会折行 */
 .adm-detail {margin:0}.adm-detail>div {display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:12px;padding:9px 0;border-bottom:1px solid var(--line)}.adm-detail dt {color:var(--sub)}.adm-detail dd {margin:0}.adm-notes {padding-inline-start:1.5em;line-height:1.8}
 .adm-sigs {display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:0 24px}
@@ -120,4 +122,19 @@ html:not(.embedded) .wb-page.is-fixscroll > :is(.ops-panel, .adm-panel):last-chi
 @media(max-width:650px){
  .ops-command {grid-template-columns:20px minmax(0,1fr) auto;gap:3px 10px}.ops-icon {grid-column:1}.ops-command .btn {grid-column:3;grid-row:1/3}.ops-range {grid-column:2;font-size:12px}.ops-range small {display:inline;margin-inline-start:5px}
  .wb-page .panel-head {padding-top:14px}.adm-search {flex-basis:100%}.adm-file,.adm-table .mono {min-width:0}.adm-path {max-width:160px}.adm-number input {width:67px}
+ /* UX⑤：窄屏表格卡片化 —— 禁止横向滑动。thead 隐藏，tr 变卡片，td 用 data-l 显示列名 */
+ .table-wrap {overflow-x:visible}
+ .adm-table, .ops-table {display:block}
+ .adm-table thead, .ops-table thead {display:none}
+ .adm-table tbody, .ops-table tbody {display:block}
+ .adm-table tr, .ops-table tr {display:block;border:1px solid var(--line);border-radius:6px;background:#fff;padding:10px 12px;margin-bottom:8px}
+ .adm-table td, .ops-table td {display:flex;align-items:baseline;gap:10px;padding:3px 0;border:0;text-align:left}
+ .adm-table td.adm-chk {min-height:22px}
+ .adm-table td::before, .ops-table td::before {content:attr(data-l);flex:0 0 5.2em;color:var(--sub);font-size:12px}
+ .adm-table td[data-l="文件"], .ops-table td[data-l="扫描范围"] {display:block}
+ .adm-table td[data-l="文件"]::before, .ops-table td[data-l="扫描范围"]::before {display:none}
+ .adm-table td[data-l="操作"], .ops-table td[data-l="检出"] {flex-wrap:wrap}
+ .adm-buttons {flex-wrap:wrap}
+ .adm-table td .btn, .ops-table td .btn {white-space:nowrap}
+ .adm-sha {word-break:break-all}
 }

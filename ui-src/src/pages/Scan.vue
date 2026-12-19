@@ -121,12 +121,12 @@ watch(() => picker.open, (v) => {
       <Empty v-else-if="!history.items.length" title="暂无扫描记录" body="启动扫描后，完成或停止的任务会显示在这里。" />
       <div v-else class="table-wrap capped-scroll"><table class="ops-table"><thead><tr><th>完成时间</th><th>扫描范围</th><th>引擎</th><th>结果</th><th>已扫 / 跳过</th><th>检出</th></tr></thead>
         <tbody><tr v-for="s in history.items" :key="s.id">
-          <td class="mono">{{ fmt(s.finishedAt) }}</td>
-          <td><strong>{{ MODE_LABEL[s.mode] }}</strong><small :title="s.mode === 'custom' ? (s.resolvedDisplayPaths || []).join('、') : (s.mode === 'full' ? '授权数据卷' : '授权目录 · 可执行文件')">{{ s.mode === 'custom' ? (s.resolvedDisplayPaths || []).join('、') : (s.mode === 'full' ? '授权数据卷' : '授权目录 · 可执行文件') }}</small></td>
-          <td>{{ enginesOf(s) }}</td>
-          <td class="ops-result"><Badge :tone="coverageNotice(s) ? 'warn' : s.state === 'completed' ? 'ok' : 'neutral'">{{ SCAN_STATE_LABEL[s.state] || s.state }}</Badge><small v-if="coverageNotice(s)" class="adm-warn ops-cover" :title="coverageNotice(s)">{{ coverageShort(s) }}</small></td>
-          <td class="mono">{{ num(s.scannedFiles) }} / {{ num(s.skippedFiles) }}</td>
-          <td>{{ s.detectedFiles }} <button v-if="s.detectedFiles" type="button" class="btn quiet" @click="goto('threats', { scanId: s.id })">查看威胁</button></td>
+          <td class="mono" data-l="完成时间">{{ fmt(s.finishedAt) }}</td>
+          <td data-l="扫描范围"><strong>{{ MODE_LABEL[s.mode] }}</strong><small :title="s.mode === 'custom' ? (s.resolvedDisplayPaths || []).join('、') : (s.mode === 'full' ? '授权数据卷' : '授权目录 · 可执行文件')">{{ s.mode === 'custom' ? (s.resolvedDisplayPaths || []).join('、') : (s.mode === 'full' ? '授权数据卷' : '授权目录 · 可执行文件') }}</small></td>
+          <td data-l="引擎">{{ enginesOf(s) }}</td>
+          <td class="ops-result" data-l="结果"><Badge :tone="coverageNotice(s) ? 'warn' : s.state === 'completed' ? 'ok' : 'neutral'">{{ SCAN_STATE_LABEL[s.state] || s.state }}</Badge><small v-if="coverageNotice(s)" class="adm-warn ops-cover" :title="coverageNotice(s)">{{ coverageShort(s) }}</small></td>
+          <td class="mono" data-l="已扫 / 跳过">{{ num(s.scannedFiles) }} / {{ num(s.skippedFiles) }}</td>
+          <td data-l="检出">{{ s.detectedFiles }} <button v-if="s.detectedFiles" type="button" class="btn quiet" @click="goto('threats', { scanId: s.id })">查看威胁</button></td>
         </tr></tbody></table></div>
     </section>
 
