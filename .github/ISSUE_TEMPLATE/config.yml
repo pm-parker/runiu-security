@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 使用疑问 / 交流
+    url: https://github.com/pm-parker/runiu-security/discussions
+    about: 安装、授权、日常使用问题请到 Discussions，Issue 只收 bug 和功能建议
+  - name: 安全漏洞（私密报告）
+    url: https://github.com/pm-parker/runiu-security/security/advisories/new
+    about: 提权/隔离区逃逸/扫描绕过/隐私泄露等安全问题请务必走私密渠道，勿公开披露

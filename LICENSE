@@ -19,16 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-Third-party components bundled or downloaded at runtime remain under their own
-licenses, which this license does not cover:
-
-- ClamAV (libclamav, freshclam) — GPL-3.0 — https://github.com/Cisco-Talos/clamav
-- YARA-X (yr) — BSD-3-Clause — https://github.com/VirusTotal/yara-x
-- YARA-Forge rule sets — GPL-3.0 — https://github.com/YARAHQ/yara-forge
-- SaneSecurity third-party signature databases — respective upstream licenses
-- Kaspersky KVRT — Kaspersky Freeware License; NOT distributed with this
-  package, downloaded from the official source only when the user enables the
-  engine and accepts the Kaspersky EULA, Privacy Policy and KSN Statement.
