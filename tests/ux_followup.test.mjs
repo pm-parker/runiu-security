@@ -131,6 +131,10 @@ test('更新页：一个「检查并更新」按钮；引擎与病毒库两块�
   assert.doesNotMatch(html, /1\.2\.1/, '第三条旧日志不渲染')
   assert.match(html, /<h1>更新<\/h1>/)
   assert.match(readFileSync(new URL('../ui-src/src/App.vue', import.meta.url), 'utf8'), /updates: \['更新', 'mg'\]/, '导航文案同步')
+  // 布局锁定（用户 2026-12-20 截图：两列方框卡右半空白、每个引擎一个小框、框内上下叠字间距大）：
+  // 引擎/库行必须用 adm-line 行列表（与设置页同套），不得再出现 .upd-grid / .upd-card 方框卡
+  assert.doesNotMatch(html, /upd-grid|upd-card/, '引擎/病毒库不再用方框卡片，行间细线即可')
+  assert.equal((html.match(/class="adm-line upd-row/g) || []).length, 6, '引擎 2 行 + 库 2 行 + 日志 2 行，全部是行列表')
 })
 
 
