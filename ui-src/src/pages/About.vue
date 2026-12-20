@@ -47,7 +47,7 @@ const buildDate = () => {
       <Empty v-else-if="comps.loading" title="加载中" />
       <Empty v-else-if="!comps.items.length" title="未读取到组件信息" />
       <div v-else class="table-wrap"><table class="adm-table"><thead><tr><th>组件</th><th>版本</th><th>状态</th><th>上游协议</th><th>授权</th></tr></thead>
-        <tbody><tr v-for="(c, i) in comps.items" :key="i"><td><strong>{{ c.name }}</strong></td><td class="mono">{{ c.version }}</td><td>{{ stateLabel[c.runtimeState] || c.runtimeState }}</td><td>{{ c.licenseName }}</td><td><button type="button" class="btn quiet" @click="license(c)"><Ic k="eye" :n="14" />查看授权</button></td></tr></tbody></table></div>
+        <tbody><tr v-for="(c, i) in comps.items" :key="i"><td data-l="组件"><strong>{{ c.name }}</strong></td><td class="mono" data-l="版本">{{ c.version }}</td><td data-l="状态">{{ stateLabel[c.runtimeState] || c.runtimeState }}</td><td data-l="上游协议">{{ c.licenseName }}</td><td data-l="授权"><button type="button" class="btn quiet" @click="license(c)"><Ic k="eye" :n="14" />查看授权</button></td></tr></tbody></table></div>
     </section>
   </div>
 </template>

@@ -153,6 +153,12 @@ html.embedded main.page>.wb-page.upd-page>:last-child { flex: none }
  /* UX⑤：窄屏表格卡片化 —— 禁止横向滑动。thead 隐藏，tr 变卡片，td 用 data-l 显示列名 */
  .table-wrap {overflow-x:visible}
  .adm-table, .ops-table {display:block}
+ /* 4.2.23 根因：table 自身的 min-width:590px（第 59 行）没在这里清掉——卡片化把 table/tbody/tr 全改 block 后
+    590px 仍挂在 table 元素上，390px 手机上比视口宽 200px；.table-wrap 又被改成 visible 没人兜住 → 整页横向溢出
+    → footer 的 space-between 被撑开 → 左下角 R 推出视口外（用户截图）。卡片化后宽度必须由容器决定。 */
+ .adm-table, .ops-table {min-width:0;max-width:100%}
+ .adm-table tr, .ops-table tr {box-sizing:border-box;max-width:100%}
+ .adm-table td, .ops-table td {min-width:0}
  .adm-table thead, .ops-table thead {display:none}
  .adm-table tbody, .ops-table tbody {display:block}
  .adm-table tr, .ops-table tr {display:block;border:1px solid var(--line);border-radius:6px;background:#fff;padding:10px 12px;margin-bottom:8px}

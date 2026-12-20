@@ -57,7 +57,9 @@ html.embedded .mast-tab{font-size:15px}
 html.embedded .subnav{min-height:38px}
 html.embedded .page:not([data-view="home"]){padding:22px var(--inset) 26px;min-height:0}
 /* 唯一滚动容器：正文区 flex:1 + 自身滚动；内容不足一屏时内部 flex 列把 wb-page 撑满（页脚贴底） */
-html.embedded main.page{flex:1;min-height:0;display:flex;flex-direction:column;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+html.embedded main.page{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scrollbar-gutter:stable}
+/* overflow-x 兜底（4.2.23）：任何漏网的宽内容不得撑开整页——.window 是 overflow:clip，撑开后右侧被切且滚不到，
+   footer 的 space-between 跟着被撑开把左下角 R 推出视口。真正的宽度修复在 workbench.css 表格卡片化处，这里是最后一道闸。 */
 html.embedded main.page>*{flex:none}
 html.embedded main.page>.wb-page{flex:1;display:flex;flex-direction:column}
 html.embedded main.page>.wb-page>*{flex:none}
