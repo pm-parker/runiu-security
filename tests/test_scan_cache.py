@@ -244,3 +244,47 @@ class KeepaliveFreshnessTest(unittest.TestCase):
             eng._run(ctl)
         self.assertFalse(ctl.error, f"_run 不应出错：{ctl.error}")
         self.assertEqual(seen, [True], "ensure_av 成功后 _scan 开始时 keepalive 必须已是 True（旧 False 窗口已被 refresh 覆盖）")
+
+
+class EngineRunErrorLoggingTest(unittest.TestCase):
+    """_run 的 except Exception 不能只存 repr(e)：用户看到 \"KeyError('x')\" 定位不到行，堆栈必须进 stderr（飞牛 app 日志）。
+    4.2.22 回归测试被这里吞掉 AssertionError 才静默失真，是本测试的直接起因。"""
+
+    def _run_with_scan_raising(self, exc):
+        import io
+        import contextlib
+        import engine
+        eng = engine.Engine.__new__(engine.Engine)
+        eng.lock = threading.Lock()
+        eng.active = None
+        eng.av_unavailable = ""
+        eng.scan_cache = scan_cache.ScanCache(os.path.join(tempfile.mkdtemp(), "c.json"))
+        eng._keepalive = None
+        eng._sync_cache_meta = lambda: {}
+        eng.ensure_av = lambda: (True, "")
+        eng.ensure_yara = lambda: (True, "")
+
+        def boom(ctl):
+            raise exc
+        eng._scan = boom
+        err = io.StringIO()
+        with mock.patch.object(engine, "set_io_idle"), mock.patch.object(eng, "_report"), \
+             contextlib.redirect_stderr(err):
+            ctl = engine.Control([], {"use_av": True, "use_yara": True}, None, None, engine=eng, scan_id="scan_t1")
+            eng._run(ctl)
+        return ctl, err.getvalue()
+
+    def test_internal_error_writes_traceback_to_stderr(self):
+        ctl, err = self._run_with_scan_raising(RuntimeError("boom-in-scan"))
+        self.assertEqual(ctl.error, "RuntimeError('boom-in-scan')", "用户可见的 ctl.error 语义不变")
+        self.assertIn("scan_t1", err, "stderr 必须带 scan_id")
+        self.assertIn("boom-in-scan", err)
+        self.assertIn("Traceback (most recent call last)", err, "必须有堆栈，不能只有 repr(e)")
+        self.assertIn("in _run", err, "堆栈应包含出错路径")
+
+    def test_scan_abort_is_not_logged_as_error(self):
+        import engine
+        ctl, err = self._run_with_scan_raising(engine.ScanAbort())
+        self.assertTrue(ctl.aborted)
+        self.assertIsNone(ctl.error)
+        self.assertEqual(err, "", "用户取消不是错误，不应污染日志")

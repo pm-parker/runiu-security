@@ -14,8 +14,10 @@ import json
 import os
 import re
 import stat
+import sys
 import threading
 import time
+import traceback
 from typing import Callable, Optional
 
 import clamd
@@ -527,7 +529,12 @@ class Engine:
         except ScanAbort:
             ctl.aborted = True
         except Exception as e:  # 引擎内部错误不能让线程死掉
+            # repr(e) 只给用户看（"KeyError('x')" 对排查没用）；堆栈必须另走 stderr（飞牛收进 app 日志）。
+            # 4.2.22 回归测试正是被这里吞掉 AssertionError 才静默失真——没有堆栈根本看不出哪行出的错。
             ctl.error = repr(e)
+            print("engine: scan %s 内部错误（phase=%s current=%r）：%s" % (ctl.scan_id, ctl.phase, ctl.current, e),
+                  file=sys.stderr)
+            traceback.print_exc()
         finally:
             ctl._yara_pending.clear()
             # 流水线：ScanAbort / 异常 / 取消时可能还有 yr 在飞，不能让它扫完 2048 个文件才退出
