@@ -31,6 +31,10 @@ class SinglePingTests(unittest.TestCase):
         self.factory = sockets.start()
         self.addCleanup(sockets.stop)
         self.sock = self.factory.return_value.__enter__.return_value
+        # scan_file 瞬断重试（4.2.21）内置 sleep(1.0/0.5)，测试不等真实时间
+        sleeps = patch.object(clamd.time, 'sleep')
+        sleeps.start()
+        self.addCleanup(sleeps.stop)
 
     def inspect(self, flag, pings, response=b'stream: OK', av_error=''):
         if flag is not None:
@@ -47,12 +51,12 @@ class SinglePingTests(unittest.TestCase):
         return hit, ctl
 
     def test_stream_and_verdict(self):
+        # 不可重试的 reply：单次 INSTREAM 即出终态（b'' → 空响应文案非空、"failed" 无关键字 → 不重试）
         for flag in (None, '0', 'true', '1'):
             for reply, checked, infected in ((b'stream: OK', 1, False),
                                              (b'stream: Fixture FOUND', 1, True),
                                              (b'stream: failed ERROR', 0, False),
-                                             (b'', 0, False),
-                                             (clamd.socket.timeout(), 0, False)):
+                                             (b'', 0, False)):
                 with self.subTest(flag=flag, reply=reply):
                     hit, ctl = self.inspect(flag, [True] * (1 if flag == '1' else 2), reply)
                     self.sock.connect.assert_called_once_with(clamd.SOCK)
@@ -64,6 +68,13 @@ class SinglePingTests(unittest.TestCase):
                     self.assertEqual(hit is not None, infected)
                     if infected:
                         self.assertEqual(hit['signature'], 'Fixture')
+        # socket.timeout（「超时」可重试）：scan_file 路径每次尝试都先 ping → 外层 + 2 轮 = 3 次；
+        # RUNIU_SINGLE_PING=1 直连 _scan_file_after_ping，无重试层 → 1 次 ping、单次即终态
+        for flag, pings in ((None, [True] * 3), ('1', [True])):
+            with self.subTest(flag=flag, reply='timeout'):
+                hit, ctl = self.inspect(flag, pings, clamd.socket.timeout())
+                self.assertEqual((ctl.av_checked, ctl.av_errors, ctl.av_pending), (0, 1, []))
+                self.assertIsNone(hit)
 
     def test_cold_start_and_permanent_failure(self):
         for flag in (None, '1'):
@@ -75,10 +86,12 @@ class SinglePingTests(unittest.TestCase):
                 self.assertEqual(ctl.av_pending, [] if error else [str(self.path)])
 
     def test_daemon_lost_after_outer_ping(self):
+        # connect 每次都拒 → 每轮 INSTREAM 落 (error, "…refused")（可重试）；
+        # flag=None 走 scan_file 重试一次（共 2 次 connect）；single-ping 无重试层 → 1 次
         self.sock.connect.side_effect = ConnectionRefusedError()
-        for flag, pings in ((None, [True, False]), (None, [True, True]), ('1', [True])):
+        for flag, pings, attempts in ((None, [True] * 3, 2), ('1', [True], 1)):
             hit, ctl = self.inspect(flag, pings)
-            self.assertEqual(self.sock.connect.call_count, int(pings[-1]))
+            self.assertEqual(self.sock.connect.call_count, attempts)
             self.sock.sendall.assert_not_called()
             self.assertIsNone(hit)
             self.assertEqual((ctl.av_checked, ctl.av_errors, ctl.av_pending), (0, 1, []))
@@ -97,13 +110,15 @@ class SinglePingTests(unittest.TestCase):
 
     def test_standalone_keeps_ping(self):
         os.environ['RUNIU_SINGLE_PING'] = '1'
-        with patch.object(clamd, 'ping', side_effect=[False, True]) as ping:
+        # 首调 ping False→False → 重试后仍失败 → unavailable（不碰 INSTREAM）；
+        # 次调 ping True → INSTREAM 拿到 clean。共 3 次 ping。
+        self.sock.recv.side_effect = iter([b'stream: OK', b''])
+        with patch.object(clamd, 'ping', side_effect=[False, False, True]) as ping:
             self.assertEqual(clamd.scan_file(str(self.path)), ('unavailable', ''))
             self.factory.assert_not_called()
-            self.sock.recv.side_effect = [b'stream: OK', b'']
             self.assertEqual(clamd.scan_file(str(self.path), timeout=7), ('clean', ''))
             self.sock.settimeout.assert_called_once_with(7)
-            self.assertEqual(ping.call_count, 2)
+            self.assertEqual(ping.call_count, 3)
 
 
 if __name__ == '__main__':

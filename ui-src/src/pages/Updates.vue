@@ -117,7 +117,7 @@ function showLog(l) {
 </script>
 
 <template>
-  <div class="wb-page adm-page">
+  <div class="wb-page adm-page adm-stack upd-page">
     <div class="page-heading"><div><h1>更新</h1><p>检查并更新扫描引擎与病毒库（Kaspersky 的库也在这里一起更新）。</p></div>
       <button type="button" class="btn primary" :disabled="checking || !!job" @click="updateAll">
         <Ic k="refresh" :n="15" />{{ job ? '更新中…' : (checking ? '正在检查…' : '检查并更新') }}
@@ -128,13 +128,13 @@ function showLog(l) {
 
     <Empty v-if="!defs && loading" title="加载中" />
     <template v-else>
-      <section class="panel adm-panel">
+      <!-- 分组卡片（与设置页同一套 adm-stack）：组头 → 组内行，行与行之间细线，不再给每一项画方框 -->
+      <section class="panel adm-panel adm-primary">
         <div class="panel-head"><div><h2>引擎</h2><p>扫描程序本体。随应用一起更新，这里展示当前版本与上游状态。</p></div>
-          <span v-if="check" class="muted">最近检查 {{ fmt(check.checkedAt) }}</span></div>
-        <div class="upd-grid">
-          <div v-for="e in engineRows" :key="e.key" class="upd-card">
-            <div class="upd-name">{{ e.label }}</div>
-            <div class="upd-ver mono">{{ e.current || '—' }}</div>
+          <span v-if="check" class="adm-meta">最近检查 {{ fmt(check.checkedAt) }}</span></div>
+        <div class="upd-rows">
+          <div v-for="e in engineRows" :key="e.key" class="adm-line upd-row">
+            <span class="upd-text"><strong>{{ e.label }}</strong><small class="mono">{{ e.current || '—' }}</small></span>
             <Badge v-if="e.updateAvailable === true" tone="warn">有更新</Badge>
             <Badge v-else-if="e.updateAvailable === false" tone="ok">最新</Badge>
             <Badge v-else tone="muted">未检查</Badge>
@@ -142,11 +142,11 @@ function showLog(l) {
         </div>
       </section>
       <section class="panel adm-panel">
-        <div class="panel-head"><div><h2>病毒库</h2><p>特征库版本。ClamAV 的 main/daily 与 Kaspersky 反病毒库都在这里更新。</p></div></div>
-        <div class="upd-grid">
-          <div v-for="r in dbRows" :key="r.key" class="upd-card">
-            <div class="upd-name">{{ r.label }}</div>
-            <div class="upd-ver mono">{{ r.current }}</div>
+        <div class="panel-head"><div><h2>病毒库</h2><p>特征库版本。ClamAV 的 main/daily 与 Kaspersky 反病毒库都在这里更新。</p></div>
+          <span v-if="defs?.installedAt" class="adm-meta">上次安装 {{ fmt(defs.installedAt) }}</span></div>
+        <div class="upd-rows">
+          <div v-for="r in dbRows" :key="r.key" class="adm-line upd-row">
+            <span class="upd-text"><strong>{{ r.label }}</strong><small class="mono">{{ r.current }}</small></span>
             <Badge v-if="r.disabled" tone="muted">未开启</Badge>
             <Badge v-else-if="r.updateAvailable === true" tone="warn">有更新</Badge>
             <Badge v-else-if="r.updateAvailable === false" tone="ok">最新</Badge>
@@ -154,15 +154,14 @@ function showLog(l) {
           </div>
         </div>
         <p v-if="job" class="ops-note"><Ic k="refresh" :n="15" />更新任务 {{ job.state === 'queued' ? '排队中' : '进行中' }}…完成后自动刷新版本。</p>
-        <p v-else-if="defs?.installedAt" class="muted upd-last">上次安装 {{ fmt(defs.installedAt) }}</p>
       </section>
 
       <section class="panel adm-panel">
         <div class="panel-head"><div><h2>最近更新</h2><p>只显示最新两条；更早的记录在「活动记录」。</p></div></div>
         <Empty v-if="logs.loading" title="加载中" />
         <Empty v-else-if="!recentLogs.length" title="暂无更新记录" body="执行「检查并更新」后将在这里记录。" />
-        <div v-else class="upd-logs">
-          <div v-for="(l, i) in recentLogs" :key="i" class="adm-line"><div><strong class="mono">{{ l.version || '（版本未记录）' }}</strong><small>{{ fmt(l.installedAt) }}</small></div><button type="button" class="btn quiet" @click="showLog(l)"><Ic k="history" :n="14" />查看日志</button></div>
+        <div v-else class="upd-rows">
+          <div v-for="(l, i) in recentLogs" :key="i" class="adm-line upd-row upd-log"><div class="upd-text"><strong class="mono">{{ l.version || '（版本未记录）' }}</strong><small>{{ fmt(l.installedAt) }}</small></div><button type="button" class="btn quiet" @click="showLog(l)"><Ic k="history" :n="14" />查看日志</button></div>
         </div>
       </section>
     </template>
@@ -170,13 +169,9 @@ function showLog(l) {
 </template>
 
 <style scoped>
-.upd-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px }
-.upd-card { border: 1px solid var(--line); padding: 12px; display: flex; flex-direction: column; gap: 4px; background: #fff }
-.upd-name { font-weight: 600; font-size: 13px }
-.upd-ver { font-size: 15px; word-break: break-all }
-.upd-card .badge { align-self: flex-start }
-.upd-last { margin: 10px 2px 0 }
-.upd-logs .adm-line { border-top: 1px solid var(--line); padding-top: 10px }
-.upd-logs .adm-line:first-child { border-top: 0; padding-top: 0 }
-@media (max-width: 650px) { .upd-grid { grid-template-columns: 1fr 1fr } }
+/* 行内文字列：名称在上、版本在下；版本号用等宽字体，不用再单独画一层卡片 */
+.upd-row .upd-text { display: grid; gap: 1px; min-width: 0 }
+.upd-row .upd-text strong { font-weight: 520; font-size: 13.5px }
+.upd-row .upd-text small { font-size: 13px; margin: 0; max-width: none }
+.upd-log .upd-text strong { font-size: 13.5px }
 </style>

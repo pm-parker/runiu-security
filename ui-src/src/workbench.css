@@ -123,7 +123,17 @@ html:not(.embedded) .wb-page.is-fixscroll > :is(.ops-panel, .adm-panel):last-chi
 @media (max-width: 760px) { .auth-banner { flex-wrap: wrap } .auth-actions { width: 100%; justify-content: flex-start } }
 
 /* Scan 历史 / Updates 更新日志：只限列表容器（页面其他部分照常滚动）*/
-/* --- Updates 页：按引擎 current → available --- */
+/* --- Updates 页：分组卡片内行列表（名称 + 等宽版本号 | 状态徽章），行间细线 -------
+   原 .upd-grid 两列方框卡：容器 200px minmax 平铺后列数不定（右半空白）、每个引擎一个小方框
+   （手机上引擎 2×2 + 库 2×2 = 4 个框、8 段短线，像拼图）、卡内 名称/版本/徽章 三层文字间距大。
+   改为与设置页同一套 adm-stack 卡片 + adm-line 行，分割线只在行间，层级靠字重与顺序。 */
+.upd-rows { display: block }
+.upd-row .badge { flex: none }
+.upd-row .mono { overflow-wrap: anywhere }
+.upd-page .panel-head .adm-meta { color: var(--sub); font-size: 12.5px; white-space: nowrap }
+/* 更新页没有吸底保存栏，最后一个面板被嵌入模式 flex:1 拉伸后是大片空卡腔；卡片抱紧内容即可（与设置页视觉一致） */
+html.embedded main.page>.wb-page.upd-page>:last-child { flex: none }
+
 .engine-rows { display: flex; flex-direction: column; gap: 4px; margin: 8px 0 2px; font-size: 13px }
 .engine-row { display: grid; grid-template-columns: 96px 1fr auto; gap: 12px; align-items: baseline; padding: 4px 0; border-bottom: 1px dashed var(--line) }
 .engine-row:last-child { border-bottom: 0 }

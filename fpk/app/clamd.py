@@ -685,13 +685,32 @@ def _cmd(payload, timeout=5.0):
         raise OSError("clamd 命令失败：%s" % e) from e
 
 
-def scan_file(path, timeout=None):
+def scan_file(path, timeout=None, _retry=1):
     """INSTREAM 扫描单文件。返回 (verdict, signature)：
     verdict ∈ {'clean', 'infected', 'error', 'skipped', 'unavailable'}
-    文件内容由本进程读取后流给 clamd（clamd 不需要访问权限，也不用 fdpass）。"""
+    文件内容由本进程读取后流给 clamd（clamd 不需要访问权限，也不用 fdpass）。
+    连接级瞬断（CI runner 高负载/真机 clamd OOM 重启窗口）重试一次再报 error：
+    CI E2E 曾 3 连红 av_errors=2/2（rerun 同 commit 绿、本机 7 连绿），本机 16 核打满不复现——
+    定位为 runner 瞬时资源挤压下的连接级失败，重试自愈成本远低于误报 0 检出。"""
     if not ping():
+        # ping 失败可能恰逢 clamd 重启窗口：等 1s 再试一次，仍失败才算 unavailable
+        if _retry > 0:
+            time.sleep(1.0)
+            return scan_file(path, timeout, _retry - 1)
         return "unavailable", ""
-    return _scan_file_after_ping(path, timeout)
+    verdict, sig = _scan_file_after_ping(path, timeout)
+    if verdict == "error" and _retry > 0 and _retryable_err(sig):
+        time.sleep(0.5)
+        return scan_file(path, timeout, _retry - 1)
+    return verdict, sig
+
+
+def _retryable_err(sig):
+    """连接级/瞬时错误才重试；内容级错误（大小上限、权限）重试也没用。"""
+    if not sig:
+        return True   # 空响应 = 连接被断（_scan_fallback 也没拿到结论）
+    s = sig.lower()
+    return any(k in s for k in ("connection", "reset", "broken", "refused", "timed out", "超时", "loading"))
 
 
 def _scan_file_after_ping(path, timeout=None):
