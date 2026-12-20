@@ -74,7 +74,9 @@ build() {
   # 版本号随包：server /api/health 读 app/VERSION（飞牛不把 manifest 装进应用目录）
   printf '%s\n' "$VER" > app/VERSION
   # 运行态垃圾绝不能进包：本地沙箱跑出来的库副本/历史/日志/缓存会让包体积翻倍且泄状态
+  # app.sock：本地沙箱留下的 unix socket，fnpack 复制目录时 open 报 "no such device or address" 直接打包失败（4.2.22 踩）
   rm -rf app/var app/appdata app/__pycache__ "$FPK"/*.fpk
+  find app -xdev \( -name '*.sock' -o -name '*.pid' \) -delete
   mkdir -p wizard
   [ -f wizard/README ] || printf '# 本应用无安装向导（无需用户填写端口/路径）\n# fnpack 打包检查要求 wizard/ 目录存在，保留本文件占位。\n' > wizard/README
   chmod +x cmd/*
