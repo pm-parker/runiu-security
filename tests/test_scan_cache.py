@@ -227,18 +227,20 @@ class KeepaliveFreshnessTest(unittest.TestCase):
         eng.ensure_yara = lambda: (True, "")
 
         def fake_ensure_av():
-            # 模拟真实时序：start() 已起心跳线程并 tick 过一次 False；这里 PONG 刚到手
-            eng._keepalive._tick()
-            self.assertFalse(eng._keepalive._live, "前置：clamd 起来前心跳应为 False")
+            # 前置：此时心跳缓存仍是 clamd 起来前的旧 False（真实时序：ensure_av 阻塞到 PONG，但缓存未刷新）
+            self.assertFalse(eng._keepalive.is_live(), "前置：ensure_av 时缓存应为旧 False")
             return True, ""
         eng.ensure_av = fake_ensure_av
-        pings = iter([False, True, True, True])   # 第 1 次：心跳旧 False；之后全是 PONG
+        # 不 start() 心跳线程（线程与 _run 并发 tick 会让测试依赖时序，CI 上翻车）；
+        # 直接手动 tick 一次复现「start() 起跑期 clamd 还没起 → 缓存 False」。
         eng._keepalive = scan_cache.ClamdKeepalive(interval=0.05)
         with mock.patch.object(scan_cache.clamd, "available", return_value=True), \
-             mock.patch.object(scan_cache.clamd, "ping", side_effect=lambda: next(pings)), \
+             mock.patch.object(scan_cache.clamd, "ping", side_effect=[False, True, True]), \
              mock.patch.object(engine, "set_io_idle"), \
              mock.patch.object(eng, "_report"):
-            eng._keepalive.start()
+            eng._keepalive._tick()
+            self.assertFalse(eng._keepalive._live)
             ctl = engine.Control([], {"use_av": True, "use_yara": True}, None, None, engine=eng)
             eng._run(ctl)
+        self.assertFalse(ctl.error, f"_run 不应出错：{ctl.error}")
         self.assertEqual(seen, [True], "ensure_av 成功后 _scan 开始时 keepalive 必须已是 True（旧 False 窗口已被 refresh 覆盖）")
