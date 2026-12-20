@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -180,3 +181,64 @@ class EnginePipelineCacheTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class KeepaliveFreshnessTest(unittest.TestCase):
+    """CI E2E 根因回归（4.2.1）：start() 先起心跳线程，_run 里 ensure_av 阻塞到 PONG；心跳缓存里的旧 False
+    最长还能活 3s（max_age），毫秒级首批文件全落在窗口内 → 引擎层 av_live=False → av_errors，到不了 scan_file。"""
+
+    def _keepalive_with(self, live_seq):
+        ka = scan_cache.ClamdKeepalive(interval=0.05)
+        seq = iter(live_seq)
+        with mock.patch.object(scan_cache.clamd, "available", return_value=True), \
+             mock.patch.object(scan_cache.clamd, "ping", side_effect=lambda: next(seq)):
+            ka._tick()   # 模拟心跳线程起跑：clamd 还没起 → False
+        return ka
+
+    def test_stale_false_within_window(self):
+        ka = self._keepalive_with([False])
+        self.assertFalse(ka.is_live(), "刚 tick 过且 False → 缓存返回 False（窗口内不再 ping）")
+
+    def test_refresh_overrides_stale_false(self):
+        ka = self._keepalive_with([False])
+        with mock.patch.object(scan_cache.clamd, "available", return_value=True), \
+             mock.patch.object(scan_cache.clamd, "ping", return_value=True):
+            ka.refresh()
+        self.assertTrue(ka.is_live(), "refresh 后 PONG 必须立即可见")
+        # 立刻：窗口内缓存值应已是 True（不依赖 max_age 过期）
+        self.assertTrue(ka._live)
+
+    def test_run_refreshes_keepalive_after_ensure_av(self):
+        """engine._run 在 ensure_av 成功后必须调 keepalive.refresh()：真实 Engine 跑一遍 _run（同步，不开线程），
+        桩掉 clamd 与 _scan，断言 _scan 被调时 keepalive 已是 True（而非心跳线程起跑期的旧 False）。"""
+        import engine
+        eng = engine.Engine.__new__(engine.Engine)
+        eng.lock = threading.Lock()
+        eng.active = None
+        eng.av_unavailable = ""
+        eng.scan_cache = scan_cache.ScanCache(os.path.join(tempfile.mkdtemp(), "c.json"))
+        seen = []
+
+        def fake_scan(ctl):
+            seen.append(ctl.engine._keepalive.is_live())
+            return []
+        eng._scan = fake_scan
+        eng._sync_cache_meta = lambda: {}
+        eng.ensure_yara = lambda: (True, "")
+
+        def fake_ensure_av():
+            # 模拟真实时序：start() 已起心跳线程并 tick 过一次 False；这里 PONG 刚到手
+            eng._keepalive._tick()
+            self.assertFalse(eng._keepalive._live, "前置：clamd 起来前心跳应为 False")
+            return True, ""
+        eng.ensure_av = fake_ensure_av
+        pings = iter([False, True, True, True])   # 第 1 次：心跳旧 False；之后全是 PONG
+        eng._keepalive = scan_cache.ClamdKeepalive(interval=0.05)
+        with mock.patch.object(scan_cache.clamd, "available", return_value=True), \
+             mock.patch.object(scan_cache.clamd, "ping", side_effect=lambda: next(pings)), \
+             mock.patch.object(engine, "set_io_idle"), \
+             mock.patch.object(eng, "_report"):
+            eng._keepalive.start()
+            ctl = engine.Control([], {"use_av": True, "use_yara": True}, None, None, engine=eng)
+            eng._run(ctl)
+        self.assertEqual(seen, [True], "ensure_av 成功后 _scan 开始时 keepalive 必须已是 True（旧 False 窗口已被 refresh 覆盖）")

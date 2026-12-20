@@ -236,3 +236,9 @@ class ClamdKeepalive:
         self._tick()
         with self._lock:
             return self._live
+
+    def refresh(self):
+        """ensure_av 拿到 PONG 后立即强制心跳一次。否则缓存里可能还留着 clamd 启动前的旧 False
+        （最长活 2s interval ~ 3s max_age），毫秒级首批文件会在引擎层 av_live 门口被误记 av_errors，
+        根本到不了 scan_file 的重试层。CI E2E 连环踩的就是这个窗口。"""
+        self._tick()

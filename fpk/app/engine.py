@@ -503,7 +503,9 @@ class Engine:
             self._report(ctl)
             ctl.check()
             if ctl.opts.get("use_av", True):
-                _, ctl.av_error = self.ensure_av()
+                ok, ctl.av_error = self.ensure_av()
+                if ok and self._keepalive is not None:
+                    self._keepalive.refresh()  # PONG 刚到手，立即覆盖心跳线程起跑期的旧 False 缓存
                 ctl.check()          # 引擎加载（clamd 冷启动可达 10s+）期间不接受暂停；加载完立即兑现暂停意图
             if ctl.opts.get("use_yara", True):
                 _, ctl.yara_unavailable = self.ensure_yara()
