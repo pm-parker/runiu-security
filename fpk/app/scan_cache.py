@@ -163,10 +163,6 @@ class _Meta:
             return ""
         try:
             s = self._settings_loader() or {}
-        except Exception:  # noqa: BLE001 - 读不到设置时返回空段（不阻断指纹）
-            return ""
-        try:
-            s = self._settings_loader() or {}
             tp = s.get("av_thirdparty")
             if isinstance(tp, (list, tuple)):
                 s = dict(s)
