@@ -4,7 +4,7 @@
 import { reactive } from 'vue'
 
 export const dlg = reactive({
-  open: false, title: '', eyebrow: '', body: '', footer: '', danger: false,
+  open: false, title: '', eyebrow: '', body: '', footer: '', actions: [], danger: false,
   confirmLabel: '确认', cancelLabel: '取消', busy: false, error: '',
   _onConfirm: null, _focusBack: null,
 })
@@ -17,6 +17,7 @@ export function closeModal() {
   owner++
   dlg.open = false
   dlg._onConfirm = null
+  dlg.actions = []
   dlg.busy = false
   dlg.error = ''
   const b = dlg._focusBack
@@ -29,7 +30,8 @@ function openModal(o) {
   if (!dlg.open) dlg._focusBack = focusHooks.get()
   Object.assign(dlg, {
     open: true, title: o.title || '', eyebrow: o.eyebrow || '操作确认', body: o.body || '',
-    footer: o.footer || '', danger: !!o.danger, confirmLabel: o.confirmLabel || '确认',
+    footer: o.footer || '', actions: Array.isArray(o.actions) ? o.actions : [],
+    danger: !!o.danger, confirmLabel: o.confirmLabel || '确认',
     cancelLabel: o.cancelLabel || '取消', busy: false, error: '', _onConfirm: o.onConfirm || null,
   })
 }
@@ -39,9 +41,9 @@ export function confirm({ title, body, confirmLabel, cancelLabel, onConfirm, dan
   openModal({ title, body, confirmLabel, cancelLabel, onConfirm, danger, eyebrow: eyebrow || '操作确认' })
 }
 
-/** 通用模态：body 是 HTML 字符串（调用方用 esc 转义用户数据）；footer 留空只有关闭 */
-export function modal({ title, body, footer = '', eyebrow = '操作确认' }) {
-  openModal({ title, body, footer, eyebrow, onConfirm: null })
+/** 通用模态：body 是 HTML 字符串（调用方用 esc 转义用户数据）；actions 可选 [{ label, icon?, onClick }] */
+export function modal({ title, body, footer = '', actions = [], eyebrow = '操作确认' }) {
+  openModal({ title, body, footer, actions, eyebrow, onConfirm: null })
 }
 
 export async function _dlgConfirm() {

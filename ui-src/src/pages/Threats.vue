@@ -8,6 +8,7 @@ import { fmt, fmtSize, num, SOURCE_LABEL, DISPOSITION_LABEL, onPoll, modal, conf
 import { get, post } from '../api.js'
 import { signatureLabel, detectionLabel, evidence } from '../detectionDisplay.js'
 import { useRoute, goto } from '../router.js'
+import { inHost, openParentFolder, showFileDetails, fileStillAtOriginalPath } from '../host.js'
 import Ic from '../components/Ic.vue'
 import Badge from '../components/Badge.vue'
 import Empty from '../components/Empty.vue'
@@ -130,10 +131,27 @@ const tone = (s) => {
   if (s === 'ignored' || s === 'restored' || s === 'deleted' || s === 'trusted') return 'neutral'
   return 'danger'   // not_quarantined 待处置
 }
+async function openFolder(path) {
+  const ok = await openParentFolder(path)
+  if (!ok) toast('无法打开文件管理器，请确认目录仍在授权范围内', 'warn')
+}
+async function openDetails(path) {
+  const ok = await showFileDetails(path)
+  if (!ok) toast('无法打开文件详情，文件可能已被移动或删除', 'warn')
+}
+
 function detail(t) {
   const ev = evidence(t)
+  // 宿主内且路径已授权（displayPath 非空）：提供「打开所在目录」；文件仍在原位时额外提供「文件详情」
+  const actions = []
+  if (inHost.value && t.displayPath) {
+    actions.push({ label: '打开所在目录', icon: 'folder', onClick: () => openFolder(t.displayPath) })
+    if (fileStillAtOriginalPath(t)) {
+      actions.push({ label: '文件详情', icon: 'file', onClick: () => openDetails(t.displayPath) })
+    }
+  }
   modal({
-    title: '威胁详情', eyebrow: '检出历史',
+    title: '威胁详情',
     body: `<dl class="adm-detail">
       <div><dt>文件名</dt><dd>${esc(t.fileName)}</dd></div>
       <div><dt>原始路径</dt><dd class="mono">${esc(t.displayPath)}</dd></div>
@@ -146,6 +164,7 @@ function detail(t) {
       <div><dt>当前处置</dt><dd>${esc(DISPOSITION_LABEL[t.status] || t.status)}</dd></div>
       ${t.quarantineError ? `<div><dt>处置失败原因</dt><dd>${esc(t.quarantineError.message)}</dd></div>` : ''}
     </dl>`,
+    actions,
     eyebrow: isOpen(t) || t.status === 'ignored' ? '检出历史 · 可在列表中「信任」此文件' : '检出历史',
   })
 }

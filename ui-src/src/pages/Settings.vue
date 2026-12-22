@@ -5,8 +5,8 @@
    开 → 恢复默认推荐组合（THIRD_PARTY_DEFAULT），关 → 全部不勾选；后端 enhanced 布尔同步生效
    4.2：方案 P1 — Kaspersky Anti-Virus（第三引擎）。默认关闭；开启保存后后端后台拉取部署
    （165 MB，慢链路要 10~15 分钟），本页轮询 /engines/kaspersky 显示进度，绝不阻塞保存 */
-import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
-import { toast, confirm } from '../core.js'
+import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
+import { toast, confirm, store } from '../core.js'
 import { get, put, post } from '../api.js'
 import Ic from '../components/Ic.vue'
 
@@ -39,6 +39,8 @@ function accept(data, before) {
 }
 const sig = (d) => JSON.stringify([d.clamav, d.yaraX, Number(d.maxFileMiB), Number(d.clamavIdleMinutes), d.enhanced, d.detectPUA, d.kaspersky, d.heuristic, d.kvrtConsent])
 const dirty = computed(() => sig(draft) !== sig(saved.value))
+// 向窗口外壳登记脏状态：App.vue 据此调飞牛 setExitPageTips，关闭窗口前弹确认
+watch(dirty, (d) => { store.settingsDirty = d }, { immediate: true })
 // 引擎权重对齐（m05894 ①）：卡巴斯基可以独立承担扫描/监控，所以「全关」要把它算进去
 const allOff = computed(() => !draft.clamav && !draft.yaraX && !draft.kaspersky && !draft.heuristic)
 // 本次保存是否会把卡巴斯基「从关变开」→ 后端会自动关掉 ClamAV / YARA-X，保存前要让用户知道
@@ -142,7 +144,7 @@ function clearCache() {
   })
 }
 onMounted(() => { load(); loadCache() })
-onUnmounted(() => { if (kvTimer) clearInterval(kvTimer) })
+onUnmounted(() => { if (kvTimer) clearInterval(kvTimer); store.settingsDirty = false })
 function save() {
   if (saving.value || loading.value) return
   if (!dirty.value) return toast('设置未改变')

@@ -2,9 +2,10 @@
 /* 儒牛安全 · 银雾版窗口外壳：烟灰顶栏（三项主导航）+ 二级栏 + 跨页任务条 + 页脚 + 对话框 + toast */
 import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { useRoute, goto } from './router.js'
-import { store, scanTerminal, showTaskSlot, MODE_LABEL, refreshActive, bootstrap, stopPoll, scanControl, scanCommandText, scanControlHint, modal, useToasts, dlg, closeModal, _dlgConfirm, icon, esc, fmt, fmtNext, toast } from './core.js'
+import { store, scanTerminal, showTaskSlot, MODE_LABEL, refreshActive, bootstrap, stopPoll, startedScan, scanControl, scanCommandText, scanControlHint, modal, useToasts, dlg, closeModal, _dlgConfirm, icon, esc, fmt, fmtNext, toast } from './core.js'
 import { get, post, EMBEDDED } from './api.js'
 import { takeLaunchRequest, launchFailure } from './launch.js'
+import { initHost, setTitle, setExitTips } from './host.js'
 import Ic from './components/Ic.vue'
 
 /* 嵌入模式：飞牛应用窗口内（网关前缀），去假桌面舞台；独立打开保留原型预览 */
@@ -23,6 +24,12 @@ const route = useRoute()
 const view = computed(() => route.view)
 /* 页面切换过渡时长（与 glass.css .page-leave-active 一致）：out-in 模式下离场结束后再聚焦，避免过渡中抢焦点 */
 const PAGE_LEAVE_MS = 100
+/* 窗口标题跟随页面：飞牛多窗口标题 / 浏览器标签。右键扫描等带 query 的启动态不影响。 */
+const BRAND = 'Runiu Antivirus'
+const windowTitle = computed(() => { const r = ROUTES[view.value]; return r ? `${r[0]} · ${BRAND}` : BRAND })
+watch(windowTitle, (t) => setTitle(t), { immediate: true })
+/* 离开提示：引擎设置页有未保存开关（store.settingsDirty）时，飞牛关闭窗口会弹确认；其它情况取消 */
+watch(() => !!store.settingsDirty, (dirty) => setExitTips(dirty ? { title: '有未保存的设置', content: '引擎开关尚未保存，离开后修改会丢失。' } : null), { immediate: true })
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const GROUPS = [['home', '总览', 'home'], ['av', '防病毒', 'scan'], ['mg', '设置', 'settings']]
 const ROUTES = {
@@ -135,6 +142,7 @@ async function launchFromFileScan() {
 
 let visibleHandler = null
 onMounted(() => {
+  void initHost()
   void bootstrap().then((ready) => { if (ready) return launchFromFileScan() }).catch(() => {})
   visibleHandler = () => { if (!document.hidden) refreshActive() }
   document.addEventListener('visibilitychange', visibleHandler)
@@ -244,6 +252,12 @@ onBeforeUnmount(() => { activityGeneration++; stopPoll(); if (visibleHandler) do
     <div class="dialog-footer" v-if="dlg._onConfirm">
       <button type="button" class="btn" @click="closeModal" ref="cancelBtn">{{ dlg.cancelLabel }}</button>
       <button type="button" class="btn" :class="dlg.danger ? 'danger' : 'primary'" :disabled="dlg.busy" @click="_dlgConfirm">{{ dlg.busy && dlg.confirmLabel === '停止扫描' ? '正在请求停止' : dlg.confirmLabel }}</button>
+    </div>
+    <div class="dialog-footer" v-else-if="dlg.actions && dlg.actions.length">
+      <button v-for="(a, i) in dlg.actions" :key="i" type="button" class="btn quiet" @click="a.onClick && a.onClick()">
+        <Ic v-if="a.icon" :k="a.icon" :n="14" />{{ a.label }}
+      </button>
+      <button type="button" class="btn" @click="closeModal">关闭</button>
     </div>
     <div class="dialog-footer" v-else-if="dlg.footer" v-html="dlg.footer"></div>
   </dialog>

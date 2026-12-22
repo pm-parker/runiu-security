@@ -4,6 +4,7 @@ import { ref, reactive, computed, onMounted } from 'vue'
 import { store, icon, fmt, fmtSize, num, onPoll, toast, confirm, useList } from '../core.js'
 import { get, post, del } from '../api.js'
 import { signatureLabel } from '../detectionDisplay.js'
+import { inHost, openParentFolder, showFileDetails } from '../host.js'
 import Ic from '../components/Ic.vue'
 import Empty from '../components/Empty.vue'
 
@@ -44,6 +45,14 @@ onMounted(() => { load(); loadTrust() })
 onPoll(() => { load(); loadTrust() })
 
 const esc = (s) => String(s ?? '').replace(/[&<>]/g, '')
+async function openFolder(path) {
+  const ok = await openParentFolder(path)
+  if (!ok) toast('无法打开文件管理器，请确认目录仍在授权范围内', 'warn')
+}
+async function openDetails(path) {
+  const ok = await showFileDetails(path)
+  if (!ok) toast('无法打开文件详情，文件可能已被移动或删除', 'warn')
+}
 function dispose(q, restore) {
   const label = restore ? '恢复至原路径' : '永久删除'
   confirm({
@@ -80,6 +89,7 @@ function dispose(q, restore) {
           <td class="mono" data-l="大小">{{ fmtSize(q.sizeBytes) }}</td>
           <td class="mono" data-l="隔离时间">{{ fmt(q.quarantinedAt) }}</td>
           <td data-l="操作"><div class="adm-buttons">
+            <button v-if="inHost && q.displayPath" type="button" class="icon-btn" title="打开原所在目录" aria-label="打开原所在目录" @click="openFolder(q.displayPath)"><Ic k="folder" :n="15" /></button>
             <button type="button" class="icon-btn" title="恢复到原路径" aria-label="恢复到原路径" @click="dispose(q, true)"><Ic k="restore" :n="15" /></button>
             <button type="button" class="icon-btn icon-btn-danger" title="永久删除" aria-label="永久删除" @click="dispose(q, false)"><Ic k="trash" :n="15" /></button>
           </div></td>
@@ -97,7 +107,11 @@ function dispose(q, restore) {
           <td data-l="文件"><div class="adm-file"><span class="adm-glyph"><Ic k="shield" :n="16" /></span><div><strong>{{ it.path.split('/').pop() || it.path }}</strong><small class="adm-path" :title="it.path">{{ it.path }}</small><small v-if="it.note" class="muted">{{ it.note }}</small></div></div></td>
           <td class="mono adm-sha" data-l="SHA-256">{{ it.sha256 }}</td>
           <td class="mono" data-l="信任时间">{{ fmt(it.ts) }}</td>
-          <td data-l="操作"><div class="adm-buttons"><button type="button" class="icon-btn icon-btn-danger" title="移除信任" aria-label="移除信任" @click="removeTrust(it)"><Ic k="trash" :n="15" /></button></div></td>
+          <td data-l="操作"><div class="adm-buttons">
+            <button v-if="inHost && it.path" type="button" class="icon-btn" title="打开所在目录" aria-label="打开所在目录" @click="openFolder(it.path)"><Ic k="folder" :n="15" /></button>
+            <button v-if="inHost && it.path" type="button" class="icon-btn" title="文件详情" aria-label="文件详情" @click="openDetails(it.path)"><Ic k="file" :n="15" /></button>
+            <button type="button" class="icon-btn icon-btn-danger" title="移除信任" aria-label="移除信任" @click="removeTrust(it)"><Ic k="trash" :n="15" /></button>
+          </div></td>
         </tr></tbody></table></div>
     </section>
   </div>

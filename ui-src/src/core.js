@@ -33,7 +33,7 @@ export function fmt(t) {
   const d = new Date(t)
   return Number.isNaN(+d) ? '—' : `${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`
 }
-export const modeLabel = (m) => ({ quick: '快速扫描', custom: '指定目录扫描', full: '全盘扫描' }[m] || '扫描')
+export const modeLabel = (m) => ({ quick: '快速扫描', custom: '指定目录扫描', full: '全盘扫描', file: '单文件扫描' }[m] || '扫描')
 
 /* ---------- Toast（polite 状态区） ---------- */
 const toasts = ref([])
@@ -63,6 +63,7 @@ export const store = reactive({
   active: null,          // 活动扫描（非终态）
   quarantineCount: 0,
   productVersion: '',
+  settingsDirty: false,  // 引擎设置页有未保存开关（Settings.vue 登记；App.vue 据此调 setExitPageTips）
   pollError: '',
 })
 import { createScanControls } from './scanControls.js'
