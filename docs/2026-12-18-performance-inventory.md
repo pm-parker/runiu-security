@@ -198,7 +198,9 @@ S2（`touch_av`）做了 bench 否定：clamd 空闲 30 分钟才会被 `SelfChe
 
 **4.2.9 真机验收（fnos-testbox，12-18）**：server comm=`fnos-sec`，5 线程全部命名（`watch-drain`/`kvrt-watch`/`av-housekeeping`/`scheduler`），RSS 75MB；单 LISTEN、无 defunct；overview 30-40ms（修前 51-164ms）；全盘 3035 文件 137s，av 3035 / yara 3035 / kvrt 3029，0 错误。
 
-**未做（按需）**：S3 clamd 冷启动 `av_retry`（已被 #61 的 av_pending 覆盖）、S4 YARA 容错、S5 inotify `IN_MOVE_SELF` 补 watch、P1 枚举生成器化、P6 KVRT 解包缓存、P7 HTTP/1.1 keep-alive、P9 前端 timeout/sameItems。
+**未做（按需）**：S3 clamd 冷启动 `av_retry`（已被 #61 的 av_pending 覆盖）、S5 inotify `IN_MOVE_SELF` 补 watch、P1 枚举生成器化、P6 KVRT 解包缓存、P7 HTTP/1.1 keep-alive、P9 前端 timeout/sameItems。
+
+**S4 YARA 容错 — ✅ 已完成（cab3185，12-22）**：yr 1.25 实测单个不可读/不存在文件时 rc=0、JSON 完整，只 stderr 多一行 `error: scanning "<p>": can not open ...`。旧 `collect_batch` 见 stderr 非空就整批记失败 → 2048 个批量漏检。现 `_split_stderr_errors` 只把路径在送检集合内的行识别为单文件失败，`collect_batch` 返回 `(hits, err, failed_paths)`，`_yara_settle` 只对 failed 记失败；规则/IO/panic 类 stderr 仍整批失败。回归：`tests/test_yara_batch_tolerance.py`（真 yr + seed.yarc，非 root）。
 
 **后续 UI/更新链路（4.2.10–4.2.13，PR #67–#76）**
 
