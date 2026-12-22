@@ -233,16 +233,16 @@ class LaunchCollect(unittest.TestCase):
 
     def test_scan_batch_is_launch_plus_collect(self):
         with mock.patch.object(engine_yara, "launch_batch", return_value=(("J", None), "")) as lb, \
-             mock.patch.object(engine_yara, "collect_batch", return_value=({"/a": []}, "")) as cb:
-            hits, err = engine_yara.scan_batch(["/a"])
-        self.assertEqual((hits, err), ({"/a": []}, ""))
+             mock.patch.object(engine_yara, "collect_batch", return_value=({"/a": []}, "", set())) as cb:
+            res = engine_yara.scan_batch(["/a"])
+        self.assertEqual(res, ({"/a": []}, "", set()))   # S4 起 3 元组：多一个单文件失败集合
         lb.assert_called_once()
         cb.assert_called_once_with(("J", None), ["/a"])   # job 原样透传（Popen, feeder）
 
     def test_launch_failure_short_circuits(self):
         with mock.patch.object(engine_yara, "launch_batch", return_value=(None, "nope")), \
              mock.patch.object(engine_yara, "collect_batch") as cb:
-            self.assertEqual(engine_yara.scan_batch(["/a"]), ({}, "nope"))
+            self.assertEqual(engine_yara.scan_batch(["/a"]), ({}, "nope", set()))
         cb.assert_not_called()
 
     def test_launch_rejects_newline_paths(self):

@@ -936,11 +936,14 @@ class Engine:
     def _yara_settle(self, ctl, bucket, job):
         """等 _yara_launch 发出的 yr 结束并结算（命中/失败/身份复核）。"""
         stable, prior = job["stable"], job["prior"]
-        hits, err = {}, job["err"]
+        hits, err, failed = {}, job["err"], set()
         proc = job["job"]
         if proc is not None:
             try:
-                hits, err = engine_yara.collect_batch(proc, list(stable))
+                res = engine_yara.collect_batch(proc, list(stable))
+                # 真实 collect_batch 返回 (hits, err, failed_paths)；旧 stub/分支可能仍是 2 元组
+                hits, err = res[0], res[1]
+                failed = res[2] if len(res) > 2 else set()
             except Exception as exc:  # noqa: BLE001
                 err = repr(exc)[:200]
             finally:
@@ -950,8 +953,9 @@ class Engine:
             ctl.check()
             if path not in prior:
                 ctl.files_scanned += 1
-            if err or not same_version(path, st):
-                ctl.yara_failed(path, err or "文件在扫描中已变化")
+            # S4：err 非空 = 整批失败；err 空但 path 在 failed = yr 单文件没扫成（不可读/不存在），只记这一个
+            if err or path in failed or not same_version(path, st):
+                ctl.yara_failed(path, err or ("yr 无法读取文件" if path in failed else "文件在扫描中已变化"))
                 continue
             rules = hits.get(path)
             if not rules:

@@ -229,7 +229,9 @@ def _feed(p, data):
 
 
 def collect_batch(job, paths):
-    """等 launch_batch 的 yr 结束，返回与 scan_batch 相同的 ({path: [hit]}, error_str)。
+    """等 launch_batch 的 yr 结束，返回 (hits, error_str, failed_paths)。
+    hits = {path: [hit, ...]}；error_str 非空 = 整批失败（调用方把全部 paths 记 failed）；
+    failed_paths = stderr 里识别出的单文件失败（yr rc=0 但这些文件没扫成），只有 error_str 为空时才有意义。
     不能用 communicate()：stdin 由 feeder 线程写入并关闭，communicate 会再 flush 一次已关的 stdin → ValueError（真 yr 实测 3000/3000 全错）。"""
     p, feeder = job
     if feeder is not None:
@@ -243,7 +245,7 @@ def collect_batch(job, paths):
     except subprocess.TimeoutExpired:
         p.kill()
         p.wait()
-        return {}, "YARA-X 扫描超时（%ds）" % (BATCH_TIMEOUT + 30)
+        return {}, "YARA-X 扫描超时（%ds）" % (BATCH_TIMEOUT + 30), set()
     finally:
         for f in (p.stdin, p.stdout, p.stderr):
             try:
@@ -253,14 +255,47 @@ def collect_batch(job, paths):
                 pass
     if p.returncode != 0:
         err_txt = (err or b"").decode("utf-8", "replace").strip().splitlines()
-        return {}, "yr 退出码 %d：%s" % (p.returncode, err_txt[-1][:200] if err_txt else "")
-    if (err or b"").strip():
-        return {}, "YARA-X 未确认完整扫描：" + err.decode("utf-8", "replace")[-200:]
+        return {}, "yr 退出码 %d：%s" % (p.returncode, err_txt[-1][:200] if err_txt else ""), set()
+    out_txt = (out or b"").decode("utf-8", "replace")
     try:
-        hits, _ = _parse_json((out or b"").decode("utf-8"), paths)
+        hits, _ = _parse_json(out_txt, paths)
     except ValueError as exc:
-        return {}, "YARA-X 输出无效：" + str(exc)[:200]
-    return hits, ""
+        return {}, "YARA-X 输出无效：" + str(exc)[:200], set()
+    err_txt = (err or b"").decode("utf-8", "replace")
+    failed, other = _split_stderr_errors(err_txt, paths)
+    if other:
+        # 非单文件类错误（规则/IO/内部错误）：JSON 可能不完整，不能把其余文件当已检
+        return {}, "YARA-X 未确认完整扫描：" + other[-1][:200], set()
+    if failed:
+        # S4：yr 对单个不可读/不存在的文件只在 stderr 报一行、rc 仍为 0、其余文件结果完整有效。
+        # 旧逻辑「stderr 有任何字节 → 整批 2048 个全记失败」= 一个 Permission denied 废掉一整批（批量漏检）。
+        for fp in failed:
+            hits.pop(fp, None)
+    return hits, "", failed
+
+
+# yr 1.25 实测 stderr 单文件错误行（rc=0，其余文件正常）：
+#   error: scanning "/abs/p": can not open `/abs/p`: Permission denied (os error 13)
+#   error: can't open `/abs/p`: No such file or directory (os error 2)
+# 路径两侧引号不统一（一侧双引号一侧反引号），只按引号定界抓，不假设 os error 文本
+_ERR_PATH_RE = re.compile(r'^error: (?:scanning|can\'t open|open) ["`"]([^"`"]+)["`"]', re.M)
+
+
+def _split_stderr_errors(err_txt, paths):
+    """把 yr stderr 拆成（单文件失败集合, 其他错误行）。只认 paths 里真实送检的路径，防止误抓。"""
+    if not err_txt.strip():
+        return set(), []
+    allowed = set(paths)
+    failed, other = set(), []
+    for ln in err_txt.splitlines():
+        if not ln.strip():
+            continue
+        m = _ERR_PATH_RE.match(ln)
+        if m and m.group(1) in allowed:
+            failed.add(m.group(1))
+        else:
+            other.append(ln.strip())
+    return failed, other
 
 
 def scan_batch(paths, on_spawn=None, *, on_process=None):
@@ -271,7 +306,7 @@ def scan_batch(paths, on_spawn=None, *, on_process=None):
     - -m 才输出 meta（description/score/author），-e 输出 namespace；tags 不输出。"""
     job, err = launch_batch(paths, on_spawn, on_process=on_process)
     if job is None:
-        return {}, err
+        return {}, err, set()
     return collect_batch(job, paths)
 
 def _env():
