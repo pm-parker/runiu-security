@@ -13,6 +13,33 @@
       "control": {
         "accessPerm": "readonly"
       }
+    },
+    "runiu-security.scan": {
+      "title": "用 Runiu Antivirus 扫描",
+      "desc": "在文件管理器里对单个文件进行病毒扫描",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "http",
+      "gatewayPrefix": "/app/runiu-security",
+      "gatewaySocket": "app.sock",
+      "url": "/app/runiu-security/",
+      "allUsers": true,
+      "fileTypes": [
+        "exe", "dll", "scr", "com", "bat", "cmd", "msi", "msp", "ps1", "vbs", "js", "jse", "wsf", "hta", "lnk",
+        "apk", "ipa", "deb", "rpm", "sh", "run", "bin",
+        "doc", "docx", "dot", "dotx", "docm", "xls", "xlsx", "xlsm", "xlsb", "ppt", "pptx", "ppsx", "pptm", "pdf", "rtf", "wps", "et", "dps",
+        "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "iso", "img", "dmg",
+        "jar", "class", "py", "php", "pl", "rb", "go", "c", "cpp", "h", "swift", "java",
+        "html", "htm", "xhtml", "svg", "xml", "json", "yaml", "yml", "conf", "ini", "cfg", "inf", "reg",
+        "txt", "md", "csv", "log", "eml", "msg",
+        "jpg", "jpeg", "png", "gif", "bmp", "webp", "tif", "tiff", "heic", "psd", "ai",
+        "mp3", "wav", "flac", "aac", "ogg", "m4a", "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm",
+        "torrent", "url", "desktop"
+      ],
+      "noDisplay": true,
+      "control": {
+        "accessPerm": "readonly"
+      }
     }
   }
 }

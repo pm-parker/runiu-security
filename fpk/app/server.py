@@ -102,7 +102,7 @@ WATCH_ROOTS = os.path.join(DATA_DIR, "watch-roots.json")
 WATCH_PID = os.path.join(DATA_DIR, "watcher.pid")
 _PROC_ROOT = "/proc"  # 测试时指向假 /proc 目录（test_dual_listen）
 
-SCAN_MODES = ("quick", "full", "custom")
+SCAN_MODES = ("quick", "full", "custom", "file")
 DEFAULTS = {
     # 双引擎独立开关（用户要求：能在设置里分别开关）。关掉的引擎不 fork、不下载、不占内存
     "engine_av": True,                  # ClamAV：签名库（3.6M+ 签名，压缩包内部，成熟稳定）
@@ -356,6 +356,25 @@ def path_allowed(path, uid, roots_cache):
     return False
 
 
+def file_allowed(path, uid, roots_cache):
+    """单文件版 path_allowed（文件管理器右键「用儒牛扫描」）：realpath 必须是授权根之下的常规文件。
+    与 path_allowed 同样按 realpath 防穿越/软链；授权根本身不能是文件，所以只走前缀匹配。"""
+    if not isinstance(path, str) or not path.startswith("/"):
+        return False
+    try:
+        rp = os.path.realpath(path)
+    except OSError:
+        return False
+    if not os.path.isfile(rp) or os.path.islink(path):
+        return False
+    roots = roots_cache if roots_cache is not None else (authorized_roots(uid) or [])
+    for r in roots:
+        rr = os.path.realpath(r)
+        if rp.startswith(rr.rstrip("/") + "/"):
+            return True
+    return False
+
+
 def _any_engine_on(s):
     """至少一个引擎开着（含卡巴斯基、启发式）。三个引擎平等：卡巴斯基可以独立承担扫描/监控。"""
     return bool(s.get("engine_av", True) or s.get("engine_yara", True) or s.get("engine_heuri", True) or s.get("engine_kvrt", False))
@@ -557,6 +576,14 @@ def start_scan(mode, paths=None, uid=None, source="manual", extra_opts=None, dir
             if bad:
                 return False, "以下目录不在飞牛授权给本应用的范围内：%s" % bad[0], None
             roots = list(paths)
+        elif mode == "file":
+            # 文件管理器右键「用儒牛扫描」：单文件任务。路径必须是授权目录之下的常规文件
+            if not paths or len(paths) != 1:
+                return False, "未指定要扫描的文件", None
+            roots_cache = authorized_roots(uid)
+            if not file_allowed(paths[0], uid, roots_cache):
+                return False, "该文件不在飞牛授权给本应用的目录范围内", None
+            roots = [os.path.realpath(paths[0])]
         elif mode == "full":
             roots = _full_roots(uid)
         else:

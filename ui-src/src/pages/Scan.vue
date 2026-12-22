@@ -63,7 +63,16 @@ const history = useList(() => get('/scans?limit=50'), {
 onPoll(() => { void history.load() })
 onMounted(history.load)
 const pct = computed(() => progressOf(active.value))
-const scopeLabel = (s) => s.mode === 'custom' ? (s.resolvedDisplayPaths?.[0] || '指定目录') : MODE_LABEL[s.mode]
+/* 扫描范围文案：活动面板用单行（首个路径），历史表用全量路径 */
+const scopeText = (s, all) => {
+  const paths = s.resolvedDisplayPaths || []
+  if (s.mode === 'custom') return all ? paths.join('、') : (paths[0] || '指定目录')
+  if (s.mode === 'file') return s.targetPath || paths[0] || '单个文件'
+  if (s.mode === 'full') return '授权数据卷'
+  return paths.length ? '授权目录 · 可执行文件' : MODE_LABEL[s.mode]
+}
+const scopeLabel = (s) => scopeText(s, false)
+const historyScope = (s) => scopeText(s, true)
 /* 历史行的引擎列：用任务启动时的快照，不读当前设置（用户 m06438 ③：只显示 ClamAV，卡巴斯基无处可见） */
 const enginesOf = (s) => { const sp = s.snapshot || {}; const n = [sp.kaspersky && 'Kaspersky', sp.clamav && 'ClamAV', sp.yaraX && 'YARA-X'].filter(Boolean); return n.length ? n.join(' + ') : '—' }
 

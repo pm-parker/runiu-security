@@ -41,7 +41,21 @@ class BrandNaming(unittest.TestCase):
     def test_fnos_window_title(self):
         cfg = json.loads(read("fpk/app/ui/config"))
         for key, entry in cfg[".url"].items():
+            if entry.get("noDisplay"):
+                # 文件操作入口（右键菜单）不是窗口，title 是菜单项文案：必须含主名称，且以动词开头让用户知道这是「扫描」
+                self.assertIn(MAIN, entry["title"], f"ui/config .url.{key}.title")
+                continue
             self.assertEqual(entry["title"], MAIN, f"ui/config .url.{key}.title")
+
+    def test_file_entry_is_scoped_to_gateway_and_hidden(self):
+        """右键扫描入口必须与主入口同网关（同域才能读登录态）、不在桌面显示、且只声明具体文件类型。"""
+        entry = json.loads(read("fpk/app/ui/config"))[".url"]["runiu-security.scan"]
+        self.assertTrue(entry["noDisplay"])
+        self.assertEqual(entry["gatewayPrefix"], "/app/runiu-security")
+        self.assertEqual(entry["gatewaySocket"], "app.sock")
+        self.assertEqual(entry["type"], "iframe")
+        self.assertNotIn("*", entry["fileTypes"], "fileTypes 显式白名单，不用 *（避免文件夹/无意义类型上也出现菜单）")
+        self.assertEqual(len(entry["fileTypes"]), len(set(entry["fileTypes"])), "fileTypes 不得重复")
 
     def test_index_html_title(self):
         self.assertIn(f"<title>{MAIN}</title>", read("ui-src/index.html"))

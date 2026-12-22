@@ -156,12 +156,18 @@ def _display_path(srv, uid, p):
 
 
 # ------------------------------------------------------------------ 扫描任务
-def scan_target(srv, uid, mode, target_directory_id=None):
+def scan_target(srv, uid, mode, target_directory_id=None, target_path=None):
     """mode → (roots, extra_opts)。
     quick = 授权目录 + executable_only（用户 m06032：快速扫描排除非可执行文件）
     full  = 授权目录（已挂载数据卷语义）
-    custom = targetDirectoryId 解析"""
+    custom = targetDirectoryId 解析
+    file = targetPath（文件管理器右键「用儒牛扫描」，单文件；边界由 server.start_scan 的 file_allowed 把关）"""
     extra = {}
+    if mode == "file":
+        p = (target_path or "").strip() if isinstance(target_path, str) else ""
+        if not p.startswith("/") or "\x00" in p:
+            err("VALIDATION", "请指定要扫描的文件", 422, targetPath="required")
+        return [p], extra
     if mode == "custom":
         if not target_directory_id:
             err("VALIDATION", "请选择目录", 422, targetDirectoryId="required")
@@ -189,14 +195,15 @@ def scan_snapshot(opts, av, ya):
 
 def start_scan(srv, uid, body, idem_key=None):
     mode = body.get("mode") or "quick"
-    roots, extra = scan_target(srv, uid, mode, body.get("targetDirectoryId"))
+    roots, extra = scan_target(srv, uid, mode, body.get("targetDirectoryId"), body.get("targetPath"))
     opts = dict(extra)
     scope = "scan:start:%s" % uid
     if idem_key:
         replay = srv._idem.begin(scope, idem_key, body)
         if replay is not None:
             return replay, 200
-    ok, msg, task = srv.start_scan(mode, paths=roots if mode == "custom" else None, uid=uid, source="manual",
+    single = mode in ("custom", "file")
+    ok, msg, task = srv.start_scan(mode, paths=roots if single else None, uid=uid, source="manual",
                                    extra_opts=opts, directory_id=body.get("targetDirectoryId") if mode == "custom" else None)
     if not ok:
         err("SCAN_SLOT_BUSY" if "进行中" in msg else "SCAN_REJECTED", msg, 409)
@@ -228,6 +235,8 @@ def serialize_scan(srv, t):
         "state": state,
         "mode": t.get("mode", "quick"),
         "targetDirectoryId": t.get("target_directory_id"),
+        # file 模式（右键菜单）：被扫描的单个文件；其它模式为 null
+        "targetPath": (t.get("resolved_display_paths") or [None])[0] if t.get("mode") == "file" else None,
         "source": t.get("source", "manual"),
         "scheduleId": t.get("schedule_id"),
         "createdAt": rfc3339(t.get("created_ts")),

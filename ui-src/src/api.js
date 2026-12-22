@@ -93,7 +93,7 @@ export function fmtSize(n) {
   return `${(b / 1073741824).toFixed(2)} GB`
 }
 
-export const MODE_LABEL = { quick: '快速扫描', custom: '指定目录', full: '全盘扫描' }
+export const MODE_LABEL = { quick: '快速扫描', custom: '指定目录', full: '全盘扫描', file: '单文件' }
 export const DOW = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
 export const ENGINE_LABEL = { clamav: 'ClamAV', yaraX: 'YARA-X', yara: 'YARA-X', kaspersky: 'Kaspersky', kvrt: 'Kaspersky', heuri: '启发式规则', heuristic: '启发式规则' }
 export const SOURCE_LABEL = { scan: '扫描任务', monitor: '实时监控' }

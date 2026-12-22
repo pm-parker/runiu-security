@@ -3,7 +3,8 @@
 import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { useRoute, goto } from './router.js'
 import { store, scanTerminal, showTaskSlot, MODE_LABEL, refreshActive, bootstrap, stopPoll, scanControl, scanCommandText, scanControlHint, modal, useToasts, dlg, closeModal, _dlgConfirm, icon, esc, fmt, fmtNext, toast } from './core.js'
-import { get, EMBEDDED } from './api.js'
+import { get, post, EMBEDDED } from './api.js'
+import { takeLaunchRequest, launchFailure } from './launch.js'
 import Ic from './components/Ic.vue'
 
 /* 嵌入模式：飞牛应用窗口内（网关前缀），去假桌面舞台；独立打开保留原型预览 */
@@ -114,9 +115,27 @@ watch(view, async (v, old) => {
   document.title = `${pageTitle.value} · Runiu Antivirus`
 })
 
+/* 文件管理器右键「用 Runiu Antivirus 扫描」：飞牛打开 /?path=<file>。首载 overview 就绪后发起单文件扫描并跳到扫描中心；
+   先把 path 从地址栏摘掉（刷新不重复扫）。失败按原因 toast；引擎全关则引到设置页。 */
+async function launchFromFileScan() {
+  const req = takeLaunchRequest(location)
+  if (!req) return
+  const r = await post('/scans', { mode: 'file', targetPath: req.path })
+  if (r.ok) {
+    startedScan(r.data)
+    goto('scan')
+    await refreshActive()
+    return
+  }
+  const f = launchFailure(r)
+  toast(f.text)
+  if (f.to) goto(f.to)
+  else goto('scan')
+}
+
 let visibleHandler = null
 onMounted(() => {
-  void bootstrap()
+  void bootstrap().then((ready) => { if (ready) return launchFromFileScan() }).catch(() => {})
   visibleHandler = () => { if (!document.hidden) refreshActive() }
   document.addEventListener('visibilitychange', visibleHandler)
 })

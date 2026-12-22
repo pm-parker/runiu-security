@@ -95,6 +95,29 @@ def _threat_name(rule, desc):
     return desc.split("：")[-1].rstrip("）") if "：" in desc else rule
 
 
+def _lstat_regular(p):
+    """常规文件返回 lstat；不存在 / 非普通文件（目录、设备、套接字）返回 None。"""
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return None
+    return st if stat.S_ISREG(st.st_mode) else None
+
+
+def _scan_candidate(p, st, opts):
+    """目录内文件与单文件 root（右键菜单「用儒牛扫描」）共用的入队过滤：
+    隔离区残留、软链、超过单文件上限、executable_only。"""
+    if os.path.basename(p).endswith(quarantine.SUFFIX):
+        return False
+    if stat.S_ISLNK(st.st_mode) and not opts.get("follow_symlinks", False):
+        return False
+    if st.st_size > int(opts.get("max_file_size", 256 * 1024 * 1024)):
+        return False
+    if opts.get("executable_only") and not _is_executable_candidate(p, st):
+        return False
+    return True
+
+
 def _is_executable_candidate(path, st=None):
     """快速扫描的文件过滤器：扩展名白名单 / 可执行位 / 文件头魔数 任一命中即算可执行类。"""
     if _ext(path) in EXEC_EXTS:
@@ -582,6 +605,10 @@ class Engine:
         for root in ctl.roots:
             root = os.path.realpath(root)
             if not os.path.isdir(root):
+                # 单文件 root（右键菜单「用儒牛扫描」）：不经 os.walk，直接走与目录内文件相同的过滤链
+                st = _lstat_regular(root)
+                if st is not None and _scan_candidate(root, st, opts):
+                    yield root, st
                 continue
             for dirpath, dirnames, filenames in os.walk(root, followlinks=follow):
                 ctl.check()

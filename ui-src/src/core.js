@@ -222,7 +222,7 @@ onPoll(() => { if (activeId) void readScan(activeId) })
 export { useList } from './useList.js'
 
 /* ---------- 文案常量（与后端枚举一一对应） ---------- */
-export const MODE_LABEL = { quick: '快速扫描', custom: '指定目录扫描', full: '全盘扫描', 'kvrt-rescan': 'Kaspersky 补扫' }
+export const MODE_LABEL = { quick: '快速扫描', custom: '指定目录扫描', full: '全盘扫描', 'kvrt-rescan': 'Kaspersky 补扫', file: '单文件扫描' }
 export const DOW = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
 export const ENGINE_LABEL = { clamav: 'ClamAV', yaraX: 'YARA-X' }
 export const SOURCE_LABEL = { scan: '扫描任务', monitor: '实时监控' }
