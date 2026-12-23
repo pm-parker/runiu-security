@@ -22,12 +22,9 @@ jobs:
         run: python3 -m py_compile fpk/app/*.py scripts/*.py
       - name: Python 回归
         run: python3 -B -m unittest discover -s tests -p 'test_*.py' -v
-      - name: manifest / VERSION 一致性
-        run: |
-          VER_FILE="$(cat fpk/app/VERSION | tr -d '[:space:]')"
-          VER_MAN="$(grep '^version' fpk/manifest | sed 's/.*=\s*//' | tr -d '[:space:]"')"  # 4.1.10 起值带双引号
-          echo "VERSION=$VER_FILE manifest=$VER_MAN"
-          test "$VER_FILE" = "$VER_MAN" || { echo "::error::VERSION 与 manifest 不一致"; exit 1; }
+      # 注：fpk/app/VERSION 由 deploy.sh / pack-fpk.py 构建时从 manifest 写入（发版产物），
+      # git 里的值只在发版提交时更新——前置比对会在发版间隔期误红，
+      # 一致性检查已移至「fpk 打包冒烟」job 构建之后。
       - name: 冒烟——server 可启动且 /api/health 200（无 ClamAV/YARA 二进制的降级路径）
         run: |
           mkdir -p /tmp/ci/root/docs /tmp/ci/data
@@ -144,6 +141,12 @@ jobs:
           rm -rf fpk/app/ui/assets
           cp -R .ci-vue/index.html .ci-vue/assets fpk/app/ui/
       - run: python3 scripts/pack-fpk.py
+      - name: manifest / VERSION 一致性（构建后：pack-fpk.py 已从 manifest 写入 VERSION）
+        run: |
+          VER_FILE="$(cat fpk/app/VERSION | tr -d '[:space:]')"
+          VER_MAN="$(grep '^version' fpk/manifest | sed 's/.*=\s*//' | tr -d '[:space:"]')"  # 4.1.10 起值带双引号
+          echo "VERSION=$VER_FILE manifest=$VER_MAN"
+          test "$VER_FILE" = "$VER_MAN" || { echo "::error::打包后 VERSION 与 manifest 不一致"; exit 1; }
       - name: 校验最终源码冒烟包（非分发包）
         run: python3 scripts/check_package_ui.py --mode smoke dist/*.fpk
       - uses: actions/upload-artifact@v4
