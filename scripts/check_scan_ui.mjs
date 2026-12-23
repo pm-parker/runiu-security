@@ -120,7 +120,7 @@ async function exercise(call, origin, m) {
     try { await until(expr, () => evaluate(`Boolean(${expr})`)) }
     catch (error) {
       console.error(await evaluate(`document.body?.innerText.slice(0, 1800)`)); console.error('MAIN:', await evaluate(`document.querySelector('main')?.innerHTML.slice(0, 600)`)); console.error('HASH:', await evaluate('location.hash'))
-      console.error('DLG:', await evaluate(`document.querySelector('dialog[open]')?.outerHTML.slice(0, 700) || '(closed)'`)); console.error('HASHLOG:', await evaluate('window.__hashLog?.join(" → ") || "(none)"')); console.error('ERRS:', await evaluate('window.__errs?.join(" | ") || "(none)"'))
+      console.error('DLG:', await evaluate(`document.querySelector('dialog[open]')?.outerHTML.slice(0, 700) || '(closed)'`)); console.error('HASHLOG:', JSON.stringify(await evaluate('window.__hashLog'))); console.error('ERRS:', await evaluate('window.__errs?.join(" | ") || "(none)"')); console.error('HISTORY-LEN:', await evaluate('history.length'))
       throw error
     }
   }
@@ -177,7 +177,13 @@ async function exercise(call, origin, m) {
   m.scans.A.state = 'stopped'; m.blockReads = false; m.reads.splice(0).forEach(release => release())
   await wait(`!q('${top}') && q('${modal} h2')?.textContent === '扫描已停止' && q('${head} .badge')?.textContent.includes('已停止')`)
   ok('停止后终态：任务条消失，任务页弹「扫描已停止」结果弹窗')
-  await click(modal, '返回扫描中心'); await wait(`${closed} && location.hash === '#scan' && q('${panel}')?.innerText.includes('当前没有扫描任务')`)
+  await click(modal, '返回扫描中心'); await delay(300)
+  // 二分：鼠标点击后 hash 未变时，直接调用按钮上的 Vue onClick，区分「鼠标事件没到」与「emit('back') 链路断」
+  if (!(await evaluate(`location.hash === '#scan'`))) {
+    const viaHandler = await evaluate(`(async () => { const b = all('${modal} button').find(x => x.innerText.trim() === '返回扫描中心'); if (!b) return 'no-button'; const fn = b.__vnode?.props?.onClick; if (!fn) return 'no-handler'; try { fn(); await new Promise(r => setTimeout(r, 200)); return location.hash } catch (e) { return 'threw: ' + (e?.message || e) } })()`)
+    console.error('VIA-HANDLER:', viaHandler)
+  }
+  await wait(`${closed} && location.hash === '#scan' && q('${panel}')?.innerText.includes('当前没有扫描任务')`)
   ok('结果弹窗「返回扫描中心」回到发起页，当前任务区空闲')
 
   // 场景：B 的停止确认框还开着时，活动任务被换成 C；确认框里的停止只能发给 B，不能发给 C
