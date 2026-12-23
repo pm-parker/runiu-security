@@ -24,18 +24,19 @@ const route = useRoute()
 const view = computed(() => route.view)
 /* 页面切换过渡时长（与 glass.css .page-leave-active 一致）：out-in 模式下离场结束后再聚焦，避免过渡中抢焦点 */
 const PAGE_LEAVE_MS = 100
-/* 窗口标题跟随页面：飞牛多窗口标题 / 浏览器标签。右键扫描等带 query 的启动态不影响。 */
+const GROUPS = [['home', '总览', 'home'], ['av', '防病毒', 'scan'], ['mg', '设置', 'settings']]
+const ROUTES = {
+  home: ['总览', 'home'], scan: ['扫描中心', 'av'], plans: ['定时计划', 'av'], monitor: ['目录防护', 'av'],
+  threats: ['威胁记录', 'av'], vault: ['隔离区', 'av'], settings: ['引擎设置', 'mg'], updates: ['更新', 'mg'], about: ['关于', 'mg'],
+}
+/* 窗口标题跟随页面：飞牛多窗口标题 / 浏览器标签。右键扫描等带 query 的启动态不影响。
+   注意：必须声明在 ROUTES 之后——watch immediate 会同步求值，引用 TDZ 里的 const 会让整个 setup 抛错、app 挂不上（CI E2E 抓到的就是这个）。 */
 const BRAND = 'Runiu Antivirus'
 const windowTitle = computed(() => { const r = ROUTES[view.value]; return r ? `${r[0]} · ${BRAND}` : BRAND })
 watch(windowTitle, (t) => setTitle(t), { immediate: true })
 /* 离开提示：引擎设置页有未保存开关（store.settingsDirty）时，飞牛关闭窗口会弹确认；其它情况取消 */
 watch(() => !!store.settingsDirty, (dirty) => setExitTips(dirty ? { title: '有未保存的设置', content: '引擎开关尚未保存，离开后修改会丢失。' } : null), { immediate: true })
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const GROUPS = [['home', '总览', 'home'], ['av', '防病毒', 'scan'], ['mg', '设置', 'settings']]
-const ROUTES = {
-  home: ['总览', 'home'], scan: ['扫描中心', 'av'], plans: ['定时计划', 'av'], monitor: ['目录防护', 'av'],
-  threats: ['威胁记录', 'av'], vault: ['隔离区', 'av'], settings: ['引擎设置', 'mg'], updates: ['更新', 'mg'], about: ['关于', 'mg'],
-}
 const PAGES = { home: PageHome, scan: PageScan, plans: PagePlans, monitor: PageMonitor, threats: PageThreats, vault: PageVault, settings: PageSettings, updates: PageUpdates, about: PageAbout }
 const group = computed(() => (ROUTES[view.value] || ROUTES.home)[1])
 const subTabs = computed(() => Object.entries(ROUTES).filter(([, v]) => v[1] === group.value && group.value !== 'home').map(([k, [label]]) => ({ key: k, label })))
