@@ -1,9 +1,10 @@
 <script setup>
-/* 2 · 扫描中心（发起页）：三种方式入口 + 当前任务（实时进度）+ 扫描历史。任务详情在 ScanTask.vue（#scan/<id>）。 */
+/* 2 · 扫描中心（发起页）：三种方式入口 + 扫描历史。进度 / 检出 / 控制都在任务详情页（ScanTask.vue，#scan/<id>），
+   本页只保留一条「有任务在进行」的横幅引过去，不再重复渲染当前任务区块。 */
 import { watch, ref, computed, reactive } from 'vue'
-import { store, hasEngine, icon, fmt, num, MODE_LABEL, SCAN_STATE_LABEL, scanTerminal, refreshActive, onPoll, startedScan, scanCommandText, scanControl, scanControlHint, toast } from '../core.js'
+import { store, hasEngine, icon, fmt, num, MODE_LABEL, scanTerminal, startedScan, toast } from '../core.js'
 import { get, post } from '../api.js'
-import { coverageNotice, coverageShort, progressOf } from '../scanOutcome.js'
+import { coverageNotice, coverageShort } from '../scanOutcome.js'
 import { useList } from '../useList.js'
 import { goto } from '../router.js'
 import Ic from '../components/Ic.vue'
@@ -11,7 +12,7 @@ import Badge from '../components/Badge.vue'
 import Empty from '../components/Empty.vue'
 
 const active = computed(() => (store.active && !scanTerminal(store.active) ? store.active : null))
-const disabledReason = computed(() => active.value ? '已有任务，请先完成或停止扫描。' : (!hasEngine.value ? '未启用引擎，请先前往设置。' : ''))
+const disabledReason = computed(() => active.value ? '已有扫描任务在进行。' : (!hasEngine.value ? '未启用引擎，请先前往设置。' : ''))
 
 const MODES = [
   { id: 'quick', icon: 'zap', label: '授权目录', desc: '抽样检查已授权共享目录中的可执行文件。' },
@@ -47,32 +48,22 @@ async function start(mode, dirId) {
     if (!r.ok) return toast(r.error.message || '启动失败')
     startedScan(r.data)
     goto('scan', String(r.data.id), {})
-    await refreshActive()
   } finally { starting.value = '' }
 }
-const busy = computed(() => scanCommandText(active.value))
-const taskPanel = ref(null)
-defineExpose({ focusTask() {
-  taskPanel.value?.scrollIntoView({ block: 'start' })
-  taskPanel.value?.focus({ preventScroll: true })
-} })
 
 /* 历史 */
 const history = useList(() => get('/scans?limit=50'), {
   map: d => (d.items || []).filter(scanTerminal).sort((a,b) => String(b.finishedAt).localeCompare(String(a.finishedAt))),
 })
 onPoll(() => { void history.load() })
-const pct = computed(() => progressOf(active.value))
-/* 扫描范围文案：活动面板用单行（首个路径），历史表用全量路径 */
-const scopeText = (s, all) => {
+/* 扫描范围文案：历史表用全量路径 */
+const historyScope = (s) => {
   const paths = s.resolvedDisplayPaths || []
-  if (s.mode === 'custom') return all ? paths.join('、') : (paths[0] || '指定目录')
+  if (s.mode === 'custom') return paths.join('、') || '指定目录'
   if (s.mode === 'file') return s.targetPath || paths[0] || '单个文件'
   if (s.mode === 'full') return '授权数据卷'
   return paths.length ? '授权目录 · 可执行文件' : MODE_LABEL[s.mode]
 }
-const scopeLabel = (s) => scopeText(s, false)
-const historyScope = (s) => scopeText(s, true)
 /* 历史行的引擎列：用任务启动时的快照，不读当前设置（用户 m06438 ③：只显示 ClamAV，卡巴斯基无处可见） */
 const enginesOf = (s) => { const sp = s.snapshot || {}; const n = [sp.kaspersky && 'Kaspersky', sp.clamav && 'ClamAV', sp.yaraX && 'YARA-X'].filter(Boolean); return n.length ? n.join(' + ') : '—' }
 
@@ -88,11 +79,10 @@ watch(() => picker.open, (v) => {
 
 <template>
   <div class="wb-page ops-page">
-    <div class="page-heading"><div><h1>扫描中心</h1><p>选择扫描范围，查看任务进度与检出结果。</p></div></div>
+    <div class="page-heading"><div><h1>扫描中心</h1><p>选择扫描范围发起扫描；进度、检出与结果在任务详情页查看。</p></div></div>
 
-    <section class="ops-commands" aria-label="扫描方式">
-      <div v-for="m in MODES" :key="m.id" class="ops-command">
-        <span class="ops-icon"><Ic :k="m.icon" :n="20" /></span>
+    <section id="scan-commands" tabindex="-1" style="scroll-margin-top: 6rem" class="ops-commands" aria-label="扫描方式">
+      <div v-for="m in MODES" :key="m.id" class="ops-command">        <span class="ops-icon"><Ic :k="m.icon" :n="20" /></span>
         <div><h2>{{ MODE_LABEL[m.id] }}</h2><small>{{ m.desc }}</small></div>
         <span class="ops-range">{{ m.label }}</span>
         <button type="button" class="btn" :class="m.id === 'quick' ? 'primary' : ''" :disabled="!!disabledReason || starting === m.id" @click="start(m.id)">
@@ -100,28 +90,10 @@ watch(() => picker.open, (v) => {
         </button>
       </div>
     </section>
-    <div v-if="disabledReason" class="ops-note"><Ic k="info" :n="16" /><span>{{ disabledReason }}</span></div>
+    <!-- 有任务在进行：不在这里重复渲染进度，给一条能直接跳到任务页的横幅 -->
+    <div v-if="active" class="ops-note adm-warn" role="status"><Ic k="alert" :n="16" /><span>{{ disabledReason }}</span><button type="button" class="btn quiet" @click="goto('scan', String(active.id), {})"><Ic k="expand" :n="16" />查看进度</button></div>
+    <div v-else-if="disabledReason" class="ops-note"><Ic k="info" :n="16" /><span>{{ disabledReason }}</span></div>
     <div class="ops-note"><Ic k="info" :n="16" /><span>快速扫描只检查可执行文件；全盘扫描遍历已授权的数据卷。超过单文件上限的文件将跳过。</span></div>
-
-    <section id="current-task" ref="taskPanel" tabindex="-1" aria-label="当前任务" style="scroll-margin-top: 6rem" class="panel ops-panel">
-      <div class="panel-head"><div><h2>当前任务</h2><p role="status" v-if="active">{{ busy || SCAN_STATE_LABEL[active.state] || '进行中' }}</p><p v-else>扫描队列空闲</p></div>
-        <div v-if="active" class="panel-trailing">
-          <button type="button" class="btn" :title="scanControlHint(active, active.state === 'paused' ? 'resume' : 'pause')" :disabled="!!busy" @click="scanControl(active, active.state === 'paused' ? 'resume' : 'pause')"><Ic :k="active.state === 'paused' ? 'play' : 'pause'" :n="16" />{{ active.state === 'paused' ? '继续' : '暂停' }}</button>
-          <button type="button" class="btn danger" :title="scanControlHint(active, 'stop')" :disabled="!!busy" @click="scanControl(active, 'stop')"><Ic k="square" :n="16" />停止</button>
-          <button type="button" class="btn primary" title="查看进度、检出与结果" @click="goto('scan', String(active.id), {})"><Ic k="expand" :n="16" />详情</button>
-        </div>
-      </div>
-      <div v-if="active" class="ops-live">
-        <div class="ops-line"><strong>{{ scopeLabel(active) }}<span v-if="active.mode === 'full'"> · 授权数据卷</span></strong><b>{{ active.state === 'paused' ? '已暂停 ' : '' }}{{ pct === null ? '进度未知' : pct + '%' }}</b></div>
-        <progress max="100" :value="pct ?? undefined" aria-label="扫描进度"></progress>
-        <div class="ops-file mono">{{ active.currentFilePath || (active.state === 'queued' ? '正在排队…' : '正在枚举文件…') }}</div>
-        <p v-if="coverageNotice(active)" class="ops-note adm-warn">{{ coverageNotice(active) }}</p>
-        <div class="ops-counts">已处理 <b>{{ num(active.scannedFiles) }}</b> 跳过 <b>{{ num(active.skippedFiles) }}</b> 检出 <b>{{ active.detectedFiles }}</b></div>
-        <div class="ops-counts" v-if="active.snapshot">引擎 <b>{{ [active.snapshot.kaspersky && 'Kaspersky', active.snapshot.clamav && 'ClamAV', active.snapshot.yaraX && 'YARA-X'].filter(Boolean).join(' + ') || '无' }}</b> 单文件上限 <b>{{ active.snapshot.maxFileMiB }} MiB</b></div>
-      </div>
-      <Empty v-else-if="!store.ready" title="加载中" />
-      <Empty v-else title="当前没有扫描任务" body="从上方选择一种扫描方式开始。" />
-    </section>
 
     <section class="panel ops-panel">
       <div class="panel-head"><div><h2>扫描历史</h2><p>按结束时间排列</p></div></div>

@@ -138,7 +138,7 @@ async function exercise(call, origin, m) {
     assert.ok(point.hits, `button is covered: ${text}`)
     for (const type of ['mousePressed','mouseReleased']) await page('Input.dispatchMouseEvent',{type,x:point.x,y:point.y,button:'left',clickCount:1})
   }
-  const top = '#mini-task', panel = '#current-task', modal = 'dialog[open]', head = '.scan-task-head'
+  const top = '#mini-task', modal = 'dialog[open]', head = '.scan-task-head'
   const closed = `!q('${modal}')`, focused = `document.activeElement.id === 'scan-task'`
   // 终态结果弹窗（ScanTask 本页）在停止/完成后弹出：按「返回扫描中心」关掉（回到 #scan 发起页）
   const closeResult = async () => { await wait(`q('${modal} .dialog-footer')`); await click(modal, '返回扫描中心'); await wait(`${closed} && location.hash === '#scan'`) }
@@ -182,8 +182,8 @@ async function exercise(call, origin, m) {
   await wait(`!q('${top}') && q('${modal} h2')?.textContent === '扫描已停止' && q('${head} .badge')?.textContent.includes('已停止')`)
   ok('停止后终态：任务条消失，任务页弹「扫描已停止」结果弹窗')
   await closeResult()
-  await wait(`q('${panel}')?.innerText.includes('当前没有扫描任务')`)
-  ok('结果弹窗「返回扫描中心」回到发起页，当前任务区空闲')
+  await wait(`q('#scan-commands') && !q('#current-task') && !q('.ops-note.adm-warn[role=status]')`)
+  ok('结果弹窗「返回扫描中心」回到发起页：只剩发起区 + 历史，没有当前任务区块 / 进行中横幅')
 
   // 场景：B 的停止确认框还开着时，活动任务被换成 C；确认框里的停止只能发给 B，不能发给 C
   await click(quick, '开始扫描'); await wait(`location.hash === '#scan/B' && btn('${head}','停止')`)

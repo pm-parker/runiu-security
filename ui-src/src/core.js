@@ -89,7 +89,7 @@ const commands = createScanControls({
 export function scanCommandText(scan) {
   return commandText.get(scan?.id) || (scan?.state === 'stopping' ? '正在停止' : scan?.pendingAction === 'pause' ? '正在暂停' : '')
 }
-/* PR-E：顶栏任务条与扫描页「当前任务」的暂停/继续/停止三按钮共用同一组悬浮提示。
+/* PR-E：顶栏任务条与任务详情页（ScanTask）的暂停/继续/停止按钮共用同一组悬浮提示。
    <580px 时顶栏按钮文字隐藏只剩图标，aria-label 只服务读屏，title 是唯一可见提示。 */
 export function scanControlHint(scan, op) {
   if (!scan) return ''

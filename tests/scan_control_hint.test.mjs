@@ -9,16 +9,18 @@ const { scanControlHint, scanCommandText } = core
 // 真机实测样本（4.0.12 / fnos-testbox）：custom 扫描，已扫 775 检出 0
 const scan = { id: 's1', mode: 'custom', scannedFiles: 775, detectedFiles: 0, state: 'running' }
 
-test('顶栏任务条三按钮 + 扫描页两按钮都有 title，文案与 aria-label 语义一致', () => {
+test('顶栏任务条三按钮 + 任务详情页两按钮都有 title，文案与 aria-label 语义一致', () => {
   const app = readFileSync(new URL('../ui-src/src/App.vue', import.meta.url), 'utf8')
-  const scanVue = ['ScanLaunch', 'ScanTask'].map((p) => readFileSync(new URL('../ui-src/src/pages/' + p + '.vue', import.meta.url), 'utf8')).join('\n')
+  // 扫描中心发起页（ScanLaunch）已不再渲染当前任务区块，控制按钮只在任务详情页（ScanTask）
+  const scanVue = readFileSync(new URL('../ui-src/src/pages/ScanTask.vue', import.meta.url), 'utf8')
+  assert.doesNotMatch(readFileSync(new URL('../ui-src/src/pages/ScanLaunch.vue', import.meta.url), 'utf8'), /scanControl\(/, '发起页不应再有暂停/停止控制')
   // 顶栏：暂停/继续、停止、详情
   assert.match(app, /:title="scanControlHint\(active, active\.state === 'paused' \? 'resume' : 'pause'\)"/)
   assert.match(app, /:title="scanControlHint\(active, 'stop'\)"/)
   assert.match(app, /:title="scanControlHint\(active, 'details'\)"/)
-  // 扫描页：暂停/继续、停止（无 aria-label，按钮文字可见，title 是补充）
-  assert.match(scanVue, /:title="scanControlHint\(active, active\.state === 'paused' \? 'resume' : 'pause'\)"/)
-  assert.match(scanVue, /:title="scanControlHint\(active, 'stop'\)"/)
+  // 任务详情页：暂停/继续、停止（无 aria-label，按钮文字可见，title 是补充）
+  assert.match(scanVue, /:title="scanControlHint\(live, live\.state === 'paused' \? 'resume' : 'pause'\)"/)
+  assert.match(scanVue, /:title="scanControlHint\(live, 'stop'\)"/)
 })
 
 test('暂停提示说明结果保留 + 可继续；停止提示说明保留结果但不再执行', () => {
