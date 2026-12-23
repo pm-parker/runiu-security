@@ -84,7 +84,9 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: ui-src/package-lock.json
+          cache-dependency-path: |
+            ui-src/package-lock.json
+            tests/package-lock.json
       - run: npm ci
         working-directory: ui-src
       - name: 构建本次 Vue 入口（不复用仓库内旧 index）
@@ -95,7 +97,10 @@ jobs:
           test -s ../fpk/app/ui/index.html
           test -d ../fpk/app/ui/assets
       - name: Vue 回归
-        run: node --test tests/*.test.mjs
+        run: |
+          # tests/bundle_smoke_child.mjs 在 jsdom 里挂载真实构建产物，需要 tests/ 自己的依赖
+          npm ci --prefix tests
+          node --test tests/*.test.mjs
       - name: 真实 Vue 页面 · 模拟任务与嵌入窗口交互
         env:
           CFT_VERSION: '159.0.8154.107'
