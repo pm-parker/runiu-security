@@ -410,6 +410,7 @@ def overview(srv, uid):
         "definitionsUpdatedAt": defs["installedAt"],
         "productVersion": st.get("version"),
         "productUpdatedAt": st.get("buildTime"),  # pack-fpk.py 注入 app/BUILD_TIME；旧包为 None
+        "host": srv.host_info(),  # fnOS 版本/架构/内核/语言/时区；本地开发为全 None
         "reportedAt": rfc3339(time.time()),
     }
 

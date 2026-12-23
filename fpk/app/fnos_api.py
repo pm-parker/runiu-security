@@ -10,6 +10,7 @@
 import json
 import os
 import socket
+import time
 import uuid
 
 APP_NAME = "runiu-security"
@@ -89,6 +90,27 @@ def shared_folders():
 def check_acl(uid, paths):
     """[{path,readable,writable,deletable}]"""
     return call("trim.file.checkUserACL", {"uid": int(uid), "path": list(paths)})
+
+
+_platform_cache = {"ts": 0.0, "data": None}
+_PLATFORM_TTL = 3600.0  # 系统版本/语言不会热变，1h 内不重复打 socket
+
+
+def platform_config():
+    """飞牛权威的 {systemLanguage, systemVersion}（需 api-scope trim.system.getPlatformConfig）。
+    TRIM_SYS_VERSION 环境变量要 fnOS ≥ 1.2.1200 才有；老系统靠这个补。失败返回 None（调用方降级，不报错）。"""
+    now = time.time()
+    if _platform_cache["data"] is not None and now - _platform_cache["ts"] < _PLATFORM_TTL:
+        return _platform_cache["data"]
+    try:
+        d = call("trim.system.getPlatformConfig", {}) or {}
+    except FnOsError:
+        return _platform_cache["data"]
+    out = {"language": d.get("systemLanguage") or None, "version": d.get("systemVersion") or None}
+    if out["language"] or out["version"]:
+        _platform_cache.update(ts=now, data=out)
+        return out
+    return _platform_cache["data"]  # 空结果：不缓存，有过期缓存就兜底，否则 None
 
 
 def semantic_paths(paths, language="zh-CN"):

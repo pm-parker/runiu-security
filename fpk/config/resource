@@ -3,7 +3,8 @@
     "trim.file.userAccess",
     "trim.file.sharedAccess",
     "trim.file.userAcl",
-    "trim.file.path"
+    "trim.file.path",
+    "trim.system.getPlatformConfig"
   ],
   "data-share": {
     "shares": [

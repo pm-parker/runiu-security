@@ -63,6 +63,28 @@ def _pkg_version() -> str:
         return "unknown"
 
 
+# 飞牛注入的宿主诊断信息（cmd/main 用 VAR=… nohup 启动，环境变量全部继承）。只收版本/架构/语言，
+# 不收 TRIM_SYS_MACHINE_ID（设备唯一标识，不出网关）。本地开发环境这些变量不存在 → 全部 None。
+_HOST_ENV_KEYS = ("TRIM_SYS_VERSION", "TRIM_SYS_ARCH", "TRIM_KERNEL_VERSION", "TRIM_SYS_LANGUAGE", "TRIM_SYS_TIMEZONE")
+
+
+def host_info():
+    """宿主 fnOS 版本 / 架构 / 内核 / 语言 / 时区，供 /api/health 与关于页「运行环境」。
+    版本/语言：TRIM_SYS_* 环境变量优先（零开销，但需 fnOS ≥ 1.2.1200），缺失时回退飞牛开放 API（1h 缓存）。"""
+    info = {k: (os.environ.get(k) or None) for k in _HOST_ENV_KEYS}
+    if not info["TRIM_SYS_VERSION"] or not info["TRIM_SYS_LANGUAGE"]:
+        pc = fnos_api.platform_config() if fnos_api.available() else None
+        if pc:
+            info["TRIM_SYS_VERSION"] = info["TRIM_SYS_VERSION"] or pc.get("version")
+            info["TRIM_SYS_LANGUAGE"] = info["TRIM_SYS_LANGUAGE"] or pc.get("language")
+    info["arch"] = info.pop("TRIM_SYS_ARCH")
+    info["kernel"] = info.pop("TRIM_KERNEL_VERSION")
+    info["language"] = info.pop("TRIM_SYS_LANGUAGE")
+    info["timezone"] = info.pop("TRIM_SYS_TIMEZONE")
+    info["version"] = info.pop("TRIM_SYS_VERSION")
+    return info
+
+
 def _pkg_build_time():
     """包构建时间（pack-fpk.py 写入 app/BUILD_TIME，RFC3339 UTC）；关于页产品区「构建于」数据源。
     旧包没有该文件 → None（UI 不显示该段，而不是显示占位符）。"""
@@ -2002,7 +2024,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._static(path)
             uid = self._uid()
             if path == "/api/health":
-                return self._json({"ok": True, "v": _pkg_version(), "euid": os.geteuid()})
+                return self._json({"ok": True, "v": _pkg_version(), "euid": os.geteuid(), "host": host_info()})
             if path == "/api/status":
                 return self._json(status(uid))
             if path == "/api/scan/status":
