@@ -2,7 +2,7 @@
 /* 儒牛安全 · 银雾版窗口外壳：烟灰顶栏（三项主导航）+ 二级栏 + 跨页任务条 + 页脚 + 对话框 + toast */
 import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { useRoute, goto } from './router.js'
-import { store, scanTerminal, showTaskSlot, MODE_LABEL, refreshActive, bootstrap, stopPoll, startedScan, scanControl, scanCommandText, scanControlHint, modal, useToasts, dlg, closeModal, _dlgConfirm, icon, esc, fmt, fmtNext, toast } from './core.js'
+import { store, scanTerminal, showTaskSlot, MODE_LABEL, refreshActive, bootstrap, stopPoll, startedScan, scanControl, scanCommandText, scanControlHint, modal, useToasts, dlg, closeModal, _dlgConfirm, icon, esc, fmt, fmtNext, toast, dismissToastKey, watchScanOutcome } from './core.js'
 import { get, post, EMBEDDED } from './api.js'
 import { takeLaunchRequest, launchFailure } from './launch.js'
 import { initHost, setTitle, setExitTips, inHost, pickAuthorizedDirs } from './host.js'
@@ -42,6 +42,7 @@ const group = computed(() => (ROUTES[view.value] || ROUTES.home)[1])
 const subTabs = computed(() => Object.entries(ROUTES).filter(([, v]) => v[1] === group.value && group.value !== 'home').map(([k, [label]]) => ({ key: k, label })))
 const toasts = useToasts()
 const dismissToast = (id) => { toasts.value = toasts.value.filter((t) => t.id !== id) }
+watchScanOutcome({ isTaskPage: (key) => route.view === 'scan' && route.param === key, navigate: goto })
 const active = computed(() => store.active && !scanTerminal(store.active) ? store.active : null)
 const activePct = computed(() => typeof active.value?.progressPercent === 'number' ? Math.max(0, Math.min(100, Math.round(active.value.progressPercent))) : null)
 const pageTitle = computed(() => (view.value === 'scan' && route.param) ? '扫描详情' : (ROUTES[view.value]?.[0] || '总览'))

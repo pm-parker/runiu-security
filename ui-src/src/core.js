@@ -1,5 +1,5 @@
 /* 儒牛安全 · 共享层：图标、弹窗、提示、轮询存储（Vue 3 组合式）。无外部请求。 */
-import { reactive, ref, computed, getCurrentInstance, onBeforeUnmount } from 'vue'
+import { reactive, ref, computed, getCurrentInstance, onBeforeUnmount, watch } from 'vue'
 
 export const SH = {
  grid:'<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
@@ -77,6 +77,7 @@ export const store = reactive({
 Object.defineProperty(store, 'active', { enumerable: true, get() { return store.tasks.current } })
 import { createScanControls } from './scanControls.js'
 import { get, post } from './api.js'
+import { outcomeToast, TOAST_KEY } from './scanOutcome.js'
 
 const commandText = reactive(new Map())
 const commands = createScanControls({
@@ -203,12 +204,41 @@ function selectActive(id) {
   activeRevision++
   activeId = id
   store.tasks.current = null
-  if (previous) commands.detach(previous)
+  if (previous) {
+    commands.detach(previous)
+    // 后端在任务终态后 overview 直接不再报 activeScanId。若终态恰好落在两轮轮询之间，readScan 还没读到它，
+    // 前端就会彻底丢掉这次结果（不弹窗、不 toast）——用户反馈的「扫描完成后突然就没了」正是这条路径。
+    // 丢弃 previous 时补一次单发读取，把终态快照写进 tasks.last。
+    void captureTerminal(previous)
+  }
+}
+/** 单发读取一个已从 overview 消失的任务；仅当它确实已终态时更新 tasks.last（不覆盖活动任务）。 */
+async function captureTerminal(id) {
+  const r = await get('/scans/' + encodeURIComponent(id))
+  if (!r.ok || String(r.data?.id) !== String(id) || !scanTerminal(r.data)) return
+  if (!store.tasks.last || String(store.tasks.last.id) !== String(id)) store.tasks.last = r.data
 }
 export function startedScan(scan) {
   selectActive(scan.id)
   store.tasks.current = scan
   ensurePoll(true)
+}
+/** 扫描终态跨页通知（App.vue 常驻调用一次）：任务页（ScanTask）只负责「本页 → 弹窗」，它卸载后就没有观察者了，
+ *  所以「别页 → sticky toast」必须挂在应用层。两边共用 store.tasks.seen 去重：谁先处理谁标记。
+ *  isTaskPage(key)：「当前是否停在 key 这个任务页」；navigate：跳转函数（core 不 import router——router 顶层依赖 window，
+ *  node 单测下直接 import core.js 会炸）。两者由 App.vue 注入。 */
+export function watchScanOutcome({ isTaskPage = () => false, navigate = () => {} } = {}) {
+  return watch(() => store.tasks.last, (l) => {
+    if (!l) return
+    const key = String(l.id)
+    if (isTaskPage(key)) return  // 本页任务：ScanTask 自己弹窗
+    if (store.tasks.seen.includes(key)) return
+    store.tasks.seen.push(key)
+    if (store.tasks.seen.length > 50) store.tasks.seen.shift()
+    const t = outcomeToast(l, MODE_LABEL[l.mode])
+    if (!t) return
+    toast(t.text, t.tone, { sticky: true, key: TOAST_KEY, icon: t.icon, action: { label: '查看', onClick: () => { dismissToastKey(TOAST_KEY); navigate('scan', key, {}) } } })
+  }, { immediate: true })
 }
 async function readScan(id) {
   const revision = activeRevision, generation = pollGeneration, seq = ++readSeq
