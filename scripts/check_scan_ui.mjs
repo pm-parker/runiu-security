@@ -120,12 +120,12 @@ async function exercise(call, origin, m) {
     try { await until(expr, () => evaluate(`Boolean(${expr})`)) }
     catch (error) {
       console.error(await evaluate(`document.body?.innerText.slice(0, 1800)`)); console.error('MAIN:', await evaluate(`document.querySelector('main')?.innerHTML.slice(0, 600)`)); console.error('HASH:', await evaluate('location.hash'))
-      console.error('DLG:', await evaluate(`document.querySelector('dialog[open]')?.outerHTML.slice(0, 700) || '(closed)'`)); console.error('HASHLOG:', await evaluate('window.__hashLog?.join(" → ") || "(none)"'))
+      console.error('DLG:', await evaluate(`document.querySelector('dialog[open]')?.outerHTML.slice(0, 700) || '(closed)'`)); console.error('HASHLOG:', await evaluate('window.__hashLog?.join(" → ") || "(none)"')); console.error('ERRS:', await evaluate('window.__errs?.join(" | ") || "(none)"'))
       throw error
     }
   }
   // 记录 hash 变化（失败时打印，定位「点了没导航」还是「导航后被改回」）
-  await evaluate(`(window.__hashLog = [location.hash], addEventListener('hashchange', () => window.__hashLog.push(location.hash)), true)`)
+  await evaluate(`(window.__hashLog = [location.hash], window.__errs = [], addEventListener('hashchange', () => window.__hashLog.push(location.hash)), addEventListener('error', e => window.__errs.push('error: ' + (e.message || e))), addEventListener('unhandledrejection', e => window.__errs.push('rejection: ' + (e.reason?.message || e.reason))), (() => { const ce = console.error; console.error = (...a) => { window.__errs.push('console: ' + a.map(x => x?.message || String(x)).join(' ')); ce.apply(console, a) } })(), true)`)
   const click = async (scope, text) => {
     const el = `btn(${JSON.stringify(scope)},${JSON.stringify(text)})`
     await wait(`${el}?.getClientRects().length && !${el}?.disabled`)
