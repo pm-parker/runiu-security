@@ -40,3 +40,18 @@ export function progressOf(task) {
   const p = task?.progressPercent
   return typeof p === 'number' && Number.isFinite(p) ? Math.max(0, Math.min(100, Math.round(p))) : null
 }
+
+/** 终态任务的唯一结果分类（弹窗 / toast / 历史 Badge / 详情页共用）。
+ *  - failed  ：后端标记失败，或「已停止」但带 error（异常中止，非用户主动）
+ *  - stopped ：用户主动停止
+ *  - infected：完成且有检出（按检出文件数，不按引擎计数相加）
+ *  - clean   ：完成且无检出
+ *  非终态返回 null。 */
+export function outcomeOf(s) {
+  if (!s || typeof s !== 'object') return null
+  if (s.state === 'failed') return 'failed'
+  if (s.state === 'stopped') return s.error ? 'failed' : 'stopped'
+  if (s.state !== 'completed') return null
+  return (Number(s.detectedFiles) || 0) > 0 ? 'infected' : 'clean'
+}
+export const OUTCOME_LABEL = { clean: '未发现威胁', infected: '发现威胁', stopped: '已停止', failed: '失败' }

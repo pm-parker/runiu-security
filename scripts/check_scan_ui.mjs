@@ -128,8 +128,10 @@ async function exercise(call, origin, m) {
     assert.ok(point.hits, `button is covered: ${text}`)
     for (const type of ['mousePressed','mouseReleased']) await page('Input.dispatchMouseEvent',{type,x:point.x,y:point.y,button:'left',clickCount:1})
   }
-  const top = '#mini-task', panel = '#current-task', modal = 'dialog[open]'
-  const closed = `!q('${modal}')`, focused = `document.activeElement.id === 'current-task'`
+  const top = '#mini-task', panel = '#current-task', modal = 'dialog[open]', head = '.scan-task-head'
+  const closed = `!q('${modal}')`, focused = `document.activeElement.id === 'scan-task'`
+  // 终态结果弹窗（ScanTask 本页）在停止/完成后弹出：按「返回扫描中心」关掉（回到 #scan 发起页）
+  const closeResult = async () => { await wait(`q('${modal} .dialog-footer')`); await click(modal, '返回扫描中心'); await wait(`${closed} && location.hash === '#scan'`) }
   await click('main', '前往处置')
   await wait(`location.hash.startsWith('#threats') && q('select[aria-label="按处置筛选"]')?.value === 'open' && all('tbody tr').length === 3`)
   assert.deepEqual([...new Set(m.filters)], ['open']); ok('前往处置 → threats，DOM 与列表请求均筛选待处置')
@@ -146,35 +148,56 @@ async function exercise(call, origin, m) {
   ok('三种检出来源逐条核对列表和详情；无裸 heuri')
   await click('.subnav', '扫描中心')
   const quick = '.ops-command:has(button.primary)'
-  await click(quick, '开始扫描'); await click(top, '详情'); await wait(focused)
+  await click(quick, '开始扫描'); await wait(`location.hash === '#scan/A' && q('#scan-task')`); ok('快扫启动后直达任务详情页 #scan/A')
+  await click(top, '详情'); await wait(focused)
   assert.deepEqual(m.starts, [{ mode: 'quick' }])
-  await click('.primary-nav', '总览'); await wait(`!q('${panel}') && location.hash === '#home'`)
-  await click(top, '详情'); await wait(`location.hash === '#scan' && ${focused}`)
-  ok('快扫启动；同页和跨页详情均实际聚焦 #current-task')
+  await click('.primary-nav', '总览'); await wait(`!q('#scan-task') && location.hash === '#home'`)
+  await click(top, '详情'); await wait(`location.hash === '#scan/A' && ${focused}`)
+  ok('任务页内和跨页「详情」均实际聚焦 #scan-task')
 
-  await click(panel, '暂停'); await until('pause POST in flight', () => m.held.length)
-  const controls = [`btn('${top}','暂停')`, `btn('${top}','停止')`, `btn('${panel}','暂停')`, `btn('${panel}','停止')`]
+  await click(head, '暂停'); await until('pause POST in flight', () => m.held.length)
+  const controls = [`btn('${top}','暂停')`, `btn('${top}','停止')`, `btn('${head}','暂停')`, `btn('${head}','停止')`]
   await wait(controls.map(b => `${b}?.disabled`).join(' && '))
   for (const b of controls) await evaluate(`${b}.click()`)
   m.scans.A.state = 'paused'; m.held.splice(0).forEach(release => release())
-  await wait(`[btn('${top}','继续'),btn('${panel}','继续')].every(b => b && !b.disabled)`)
+  await wait(`[btn('${top}','继续'),btn('${head}','继续')].every(b => b && !b.disabled)`)
   assert.deepEqual(m.actions, ['A:pause']); ok('慢 POST 时上下四键禁用，重复点击只发一次；paused 后两处均可继续')
 
   await click(top, '停止'); await click(modal, '停止扫描')
   await until('post-202 GET held', () => m.reads.length)
   await wait(`${closed} && q('${top}')`)
   m.scans.A.state = 'stopped'; m.blockReads = false; m.reads.splice(0).forEach(release => release())
-  await wait(`!q('${top}') && q('${panel}').innerText.includes('当前没有扫描任务')`); m.active = null
-  ok('停止 202 后详情 GET 仍挂起时确认框已关；终态移除任务条')
+  // 终态：任务条消失 + 本页弹「扫描已停止」结果弹窗（标题）+ 页头出现「重新扫描」
+  await wait(`!q('${top}') && q('${modal} h2')?.textContent === '扫描已停止' && q('${head} .badge')?.textContent.includes('已停止')`)
+  ok('停止后终态：任务条消失，任务页弹「扫描已停止」结果弹窗')
+  await click(modal, '返回扫描中心'); await wait(`${closed} && location.hash === '#scan' && q('${panel}')?.innerText.includes('当前没有扫描任务')`)
+  m.active = null
+  ok('结果弹窗「返回扫描中心」回到发起页，当前任务区空闲')
 
-  await click(quick, '开始扫描'); await click(panel, '停止'); await wait(`q('${modal}')`)
+  // 场景：B 的停止确认框还开着时，活动任务被换成 C；确认框里的停止只能发给 B，不能发给 C
+  await click(quick, '开始扫描'); await wait(`location.hash === '#scan/B' && btn('${head}','停止')`)
+  await click(head, '停止'); await wait(`q('${modal}')`)
   m.scans.B.state = 'completed'; m.start('C')
-  await wait(`q('${panel} .ops-file')?.textContent === '/mock/C'`)
+  await wait(`q('${top}')?.innerText.includes('C')`)  // overview 轮询到 activeScanId=C → 任务条切到 C
   await click(modal, '停止扫描'); await wait(closed)
   assert.deepEqual(m.actions, ['A:pause', 'A:stop']); ok('旧任务确认框跨任务切换未向新任务发送停止')
-  await click(panel, '停止'); await click(modal, '停止扫描')
+  // 跳到 C 的任务页再停止；C 已完成 → 后端 409，确认框与任务条均应消失，且本页弹「未发现威胁」结果弹窗
+  await click(top, '详情'); await wait(`location.hash === '#scan/C' && btn('${head}','停止')`)
+  await click(head, '停止'); await click(modal, '停止扫描')
   await wait(`${closed} && !q('${top}')`); assert.deepEqual(m.actions, ['A:pause', 'A:stop', 'C:stop'])
   ok('当前任务停止收到终态 409 后确认框与任务条均消失')
+  await closeResult(); ok('C 完成后本页弹「未发现威胁」，「返回扫描中心」回到发起页')
+
+  // 跨页终态通知（sticky toast）：在发起页发起 → 立刻切到总览 → 任务完成 → 总览右下出现不自动消失的 toast，点「查看」跳回任务页
+  await click(quick, '开始扫描'); await wait(`location.hash === '#scan/B'`)
+  await click('.primary-nav', '总览'); await wait(`location.hash === '#home'`)
+  m.scans.B.state = 'completed'; m.scans.B.detectedFiles = 2; m.active = null
+  await wait(`q('#toasts .toast.sticky')?.innerText.includes('发现 2 个威胁')`)
+  ok('跨页终态：总览出现 sticky toast「发现 2 个威胁」')
+  await delay(4200); assert.ok(await evaluate(`!!q('#toasts .toast.sticky')`), 'sticky toast 不应自动消失（用户选 A）')
+  await click('#toasts .toast.sticky', '查看'); await wait(`location.hash === '#scan/B' && !q('#toasts .toast.sticky')`)
+  assert.ok(!(await evaluate(`q('${modal}')`)), '从 toast 进入已完成任务页只读，不再弹结果弹窗')
+  ok('toast「查看」跳回任务页并清掉 toast；已完成任务页只读不弹窗')
 }
 
 const m = mock(), errors = []

@@ -1,7 +1,7 @@
 <script setup>
 /* 1 · 总览：健康判定（按下表取首个匹配）+ 上次扫描/下次计划折叠 + 三栏 */
 import { ref, computed } from 'vue'
-import { store, hasEngine, icon, fmt, MODE_LABEL, num, toast } from '../core.js'
+import { store, hasEngine, icon, fmt, MODE_LABEL, num, toast, startedScan, refreshActive } from '../core.js'
 import { goto } from '../router.js'
 import { post } from '../api.js'
 
@@ -62,14 +62,15 @@ const sealGlyph = computed(() => {
 })
 const quickBusy = ref(false)
 async function quick() {
-  if (store.active) return goto('scan')
+  if (store.active) return goto('scan', String(store.active.id), {})
   if (!hasEngine.value) return goto('settings')
   quickBusy.value = true
   try {
     const r = await post('/scans', { mode: 'quick' })
     if (!r.ok) return toast(r.error.message || '启动失败')
-    await import('../core.js').then((m) => m.refreshActive())
-    goto('scan')
+    startedScan(r.data)
+    await refreshActive()
+    goto('scan', String(r.data.id), {})
   } finally { quickBusy.value = false }
 }
 </script>

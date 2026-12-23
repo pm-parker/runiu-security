@@ -26,10 +26,10 @@ test('无未完成项两者都为空（不渲染 small）', () => {
   assert.equal(coverageShort(null), '')
 })
 
-test('Scan.vue 历史表结果列使用短标签 + title 全文；范围列 small 有 title', () => {
-  const vue = readFileSync(new URL('../ui-src/src/pages/Scan.vue', import.meta.url), 'utf8')
+test('ScanLaunch.vue 历史表结果列使用短标签 + title 全文；范围列 small 有 title', () => {
+  const vue = readFileSync(new URL('../ui-src/src/pages/ScanLaunch.vue', import.meta.url), 'utf8')
   assert.match(vue, /class="adm-warn ops-cover" :title="coverageNotice\(s\)">\{\{ coverageShort\(s\) \}\}/)
-  assert.match(vue, /<small :title="s\.mode === 'custom'/)
+  assert.match(vue, /<small :title="historyScope\(s\)">/)
 })
 
 test('workbench.css 对历史表 small 做 2 行截断', () => {

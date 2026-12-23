@@ -11,7 +11,7 @@ const scan = { id: 's1', mode: 'custom', scannedFiles: 775, detectedFiles: 0, st
 
 test('顶栏任务条三按钮 + 扫描页两按钮都有 title，文案与 aria-label 语义一致', () => {
   const app = readFileSync(new URL('../ui-src/src/App.vue', import.meta.url), 'utf8')
-  const scanVue = readFileSync(new URL('../ui-src/src/pages/Scan.vue', import.meta.url), 'utf8')
+  const scanVue = ['ScanLaunch', 'ScanTask'].map((p) => readFileSync(new URL('../ui-src/src/pages/' + p + '.vue', import.meta.url), 'utf8')).join('\n')
   // 顶栏：暂停/继续、停止、详情
   assert.match(app, /:title="scanControlHint\(active, active\.state === 'paused' \? 'resume' : 'pause'\)"/)
   assert.match(app, /:title="scanControlHint\(active, 'stop'\)"/)

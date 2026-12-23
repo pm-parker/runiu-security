@@ -38,12 +38,17 @@ export const modeLabel = (m) => ({ quick: '快速扫描', custom: '指定目录�
 /* ---------- Toast（polite 状态区） ---------- */
 const toasts = ref([])
 let seq = 0
-export function toast(text, tone = 'info') {
+/** toast(text, tone, opts?)。opts.sticky：不自动消失（扫描终态跨页通知），需带 opts.action 或让用户手动关；
+ *  opts.key：同 key 只保留最新一条（新任务终态替换旧通知）；opts.icon / opts.action={label,onClick}。 */
+export function toast(text, tone = 'info', opts = {}) {
   const id = ++seq
-  toasts.value.push({ id, text: String(text), tone })
+  if (opts.key) toasts.value = toasts.value.filter((t) => t.key !== opts.key)
+  toasts.value.push({ id, text: String(text), tone, icon: opts.icon, action: opts.action, key: opts.key, sticky: !!opts.sticky })
   while (toasts.value.length > 3) toasts.value.shift()
-  setTimeout(() => { toasts.value = toasts.value.filter((t) => t.id !== id) }, 3800)
+  if (!opts.sticky) setTimeout(() => { toasts.value = toasts.value.filter((t) => t.id !== id) }, 3800)
 }
+/** 按 key 清掉 sticky toast（进入对应任务页时调用） */
+export function dismissToastKey(key) { toasts.value = toasts.value.filter((t) => t.key !== key) }
 export const useToasts = () => toasts
 
 /* ---------- 对话框（原生 <dialog>）：状态机在 dialog.js，这里只接 DOM 焦点钩子并重导出 ---------- */
@@ -54,18 +59,22 @@ export const dlg = _dlg
 export const closeModal = _closeModal, confirm = _confirm, modal = _modal, _dlgConfirm = _dlgConfirmRaw
 
 /* ---------- 共享轮询存储（FRONTEND.md：有非终态任务才 2s 轮询，任务条与详情订阅同一结果） ---------- */
+/* tasks.current = 活动任务（非终态，顶栏任务条用）；tasks.last = 最近一次终态快照（任务页弹窗 / 跨页 toast 用）；
+   tasks.seen = 本次会话已提示过终态的任务 id（防重复弹，不用 sessionStorage：多窗口会串）。
+   store.active 是 tasks.current 的只读别名（11 处引用 + 4 个测试零改动）。 */
 export const store = reactive({
   ready: false,          // 首载是否已返回（之前显示「加载中」，不渲染零计数）
   failed: null,          // 首载失败文案；有值显示错误、不显示绿勾
   stale: false,          // 刷新失败时保留最后可信值并标过时
   staleAt: null,
   overview: null,
-  active: null,          // 活动扫描（非终态）
+  tasks: { current: null, last: null, seen: [] },
   quarantineCount: 0,
   productVersion: '',
   settingsDirty: false,  // 引擎设置页有未保存开关（Settings.vue 登记；App.vue 据此调 setExitPageTips）
   pollError: '',
 })
+Object.defineProperty(store, 'active', { enumerable: true, get() { return store.tasks.current } })
 import { createScanControls } from './scanControls.js'
 import { get, post } from './api.js'
 
@@ -193,12 +202,12 @@ function selectActive(id) {
   const previous = activeId
   activeRevision++
   activeId = id
-  store.active = null
+  store.tasks.current = null
   if (previous) commands.detach(previous)
 }
 export function startedScan(scan) {
   selectActive(scan.id)
-  store.active = scan
+  store.tasks.current = scan
   ensurePoll(true)
 }
 async function readScan(id) {
@@ -208,8 +217,12 @@ async function readScan(id) {
   if (generation === pollGeneration && pollTimer && revision === activeRevision && activeId === id && seq > appliedSeq) {
     appliedSeq = seq
     commands.observe(r.data)
-    if (scanTerminal(r.data)) { selectActive(null); ensurePoll(false) }
-    else store.active = r.data
+    if (scanTerminal(r.data)) {
+      // 终态：先留快照再清活动（订阅 tasks.last 的任务页 / 跨页 toast 据此弹结果；selectActive 会把 current 置空）
+      store.tasks.last = r.data
+      selectActive(null)
+      ensurePoll(false)
+    } else store.tasks.current = r.data
   }
   return r.data
 }

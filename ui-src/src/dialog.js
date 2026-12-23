@@ -5,7 +5,7 @@ import { reactive } from 'vue'
 
 export const dlg = reactive({
   open: false, title: '', eyebrow: '', body: '', footer: '', actions: [], danger: false,
-  confirmLabel: '确认', cancelLabel: '取消', busy: false, error: '',
+  confirmLabel: '确认', cancelLabel: '取消', closeLabel: '关闭', busy: false, error: '',
   _onConfirm: null, _focusBack: null,
 })
 
@@ -32,7 +32,7 @@ function openModal(o) {
     open: true, title: o.title || '', eyebrow: o.eyebrow || '操作确认', body: o.body || '',
     footer: o.footer || '', actions: Array.isArray(o.actions) ? o.actions : [],
     danger: !!o.danger, confirmLabel: o.confirmLabel || '确认',
-    cancelLabel: o.cancelLabel || '取消', busy: false, error: '', _onConfirm: o.onConfirm || null,
+    cancelLabel: o.cancelLabel || '取消', closeLabel: o.closeLabel === undefined ? '关闭' : o.closeLabel, busy: false, error: '', _onConfirm: o.onConfirm || null,
   })
 }
 
@@ -41,9 +41,10 @@ export function confirm({ title, body, confirmLabel, cancelLabel, onConfirm, dan
   openModal({ title, body, confirmLabel, cancelLabel, onConfirm, danger, eyebrow: eyebrow || '操作确认' })
 }
 
-/** 通用模态：body 是 HTML 字符串（调用方用 esc 转义用户数据）；actions 可选 [{ label, icon?, onClick }] */
-export function modal({ title, body, footer = '', actions = [], eyebrow = '操作确认' }) {
-  openModal({ title, body, footer, actions, eyebrow, onConfirm: null })
+/** 通用模态：body 是 HTML 字符串（调用方用 esc 转义用户数据）；actions 可选 [{ label, icon?, primary?, onClick }]。
+ *  closeLabel：右下角「关闭」按钮文案（默认「关闭」）；传 null/'' 则不渲染该按钮（主操作在 actions 里时用）。 */
+export function modal({ title, body, footer = '', actions = [], eyebrow = '操作确认', closeLabel = '关闭' }) {
+  openModal({ title, body, footer, actions, eyebrow, onConfirm: null, closeLabel })
 }
 
 export async function _dlgConfirm() {

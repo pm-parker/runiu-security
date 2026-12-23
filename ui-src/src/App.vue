@@ -32,7 +32,7 @@ const ROUTES = {
 /* 窗口标题跟随页面：飞牛多窗口标题 / 浏览器标签。右键扫描等带 query 的启动态不影响。
    注意：必须声明在 ROUTES 之后——watch immediate 会同步求值，引用 TDZ 里的 const 会让整个 setup 抛错、app 挂不上（CI E2E 抓到的就是这个）。 */
 const BRAND = 'Runiu Antivirus'
-const windowTitle = computed(() => { const r = ROUTES[view.value]; return r ? `${r[0]} · ${BRAND}` : BRAND })
+const windowTitle = computed(() => { const r = ROUTES[view.value]; return r ? `${route.param ? '扫描详情' : r[0]} · ${BRAND}` : BRAND })
 watch(windowTitle, (t) => setTitle(t), { immediate: true })
 /* 离开提示：引擎设置页有未保存开关（store.settingsDirty）时，飞牛关闭窗口会弹确认；其它情况取消 */
 watch(() => !!store.settingsDirty, (dirty) => setExitTips(dirty ? { title: '有未保存的设置', content: '引擎开关尚未保存，离开后修改会丢失。' } : null), { immediate: true })
@@ -41,9 +41,10 @@ const PAGES = { home: PageHome, scan: PageScan, plans: PagePlans, monitor: PageM
 const group = computed(() => (ROUTES[view.value] || ROUTES.home)[1])
 const subTabs = computed(() => Object.entries(ROUTES).filter(([, v]) => v[1] === group.value && group.value !== 'home').map(([k, [label]]) => ({ key: k, label })))
 const toasts = useToasts()
+const dismissToast = (id) => { toasts.value = toasts.value.filter((t) => t.id !== id) }
 const active = computed(() => store.active && !scanTerminal(store.active) ? store.active : null)
 const activePct = computed(() => typeof active.value?.progressPercent === 'number' ? Math.max(0, Math.min(100, Math.round(active.value.progressPercent))) : null)
-const pageTitle = computed(() => ROUTES[view.value]?.[0] || '总览')
+const pageTitle = computed(() => (view.value === 'scan' && route.param) ? '扫描详情' : (ROUTES[view.value]?.[0] || '总览'))
 /* 未授权引导横幅（m09292）：授权目录为空时全页顶部常驻，直到用户在飞牛授权（overview 轮询会自动消失）。
    飞牛没给应用内跳转「应用访问权限」的 API，只能 window.open 到应用中心 + 可复制文字指引兑底。 */
 const authBanner = computed(() => {
@@ -123,9 +124,10 @@ const mainEl = ref(null)
 const pageComponent = ref(null)
 let detailFocus = false
 function showDetails() {
-  if (view.value === 'scan') return pageComponent.value?.focusTask()
+  const id = store.active?.id
+  if (view.value === 'scan' && id && route.param === String(id)) return pageComponent.value?.focusTask()
   detailFocus = true
-  goto('scan')
+  goto('scan', id ? String(id) : '', {})
 }
 watch(view, async (v, old) => {
   activityGeneration++
@@ -143,15 +145,15 @@ watch(view, async (v, old) => {
   document.title = `${pageTitle.value} · Runiu Antivirus`
 })
 
-/* 文件管理器右键「用 Runiu Antivirus 扫描」：飞牛打开 /?path=<file>。首载 overview 就绪后发起单文件扫描并跳到扫描中心；
-   先把 path 从地址栏摘掉（刷新不重复扫）。失败按原因 toast；引擎全关则引到设置页。 */
+/* 文件管理器右键「用 Runiu Antivirus 扫描」：飞牛打开 /?path=<file>。首载 overview 就绪后发起单文件扫描并直达任务详情页（#scan/<id>，
+   终态结果在那里弹窗）；先把 path 从地址栏摘掉（刷新不重复扫）。失败按原因 toast；引擎全关则引到设置页。 */
 async function launchFromFileScan() {
   const req = takeLaunchRequest(location)
   if (!req) return
   const r = await post('/scans', { mode: 'file', targetPath: req.path })
   if (r.ok) {
     startedScan(r.data)
-    goto('scan')
+    goto('scan', String(r.data.id), {})
     await refreshActive()
     return
   }
@@ -232,7 +234,7 @@ onBeforeUnmount(() => { activityGeneration++; stopPoll(); if (visibleHandler) do
           <p style="margin-top:8px"><button type="button" class="btn" @click="bootstrap()">重试</button></p>
         </div>
         <Transition v-else name="page" mode="out-in">
-          <component ref="pageComponent" :is="PAGES[view] || PageHome" :key="view" />
+          <component ref="pageComponent" :is="PAGES[view] || PageHome" :key="view + (route.param ? '/' + route.param : '')" />
         </Transition>
       </main>
 
@@ -276,15 +278,20 @@ onBeforeUnmount(() => { activityGeneration++; stopPoll(); if (visibleHandler) do
       <button type="button" class="btn" :class="dlg.danger ? 'danger' : 'primary'" :disabled="dlg.busy" @click="_dlgConfirm">{{ dlg.busy && dlg.confirmLabel === '停止扫描' ? '正在请求停止' : dlg.confirmLabel }}</button>
     </div>
     <div class="dialog-footer" v-else-if="dlg.actions && dlg.actions.length">
-      <button v-for="(a, i) in dlg.actions" :key="i" type="button" class="btn quiet" @click="a.onClick && a.onClick()">
+      <button v-for="(a, i) in dlg.actions" :key="i" type="button" class="btn" :class="a.primary ? 'primary' : 'quiet'" @click="a.onClick && a.onClick()">
         <Ic v-if="a.icon" :k="a.icon" :n="14" />{{ a.label }}
       </button>
-      <button type="button" class="btn" @click="closeModal">关闭</button>
+      <button v-if="dlg.closeLabel" type="button" class="btn" @click="closeModal">{{ dlg.closeLabel }}</button>
     </div>
     <div class="dialog-footer" v-else-if="dlg.footer" v-html="dlg.footer"></div>
   </dialog>
 
   <div class="toasts" id="toasts" role="status" aria-live="polite">
-    <div v-for="t in toasts" :key="t.id" class="toast"><span v-html="icon('info', 17)"></span>{{ t.text }}</div>
+    <!-- 普通 toast 3.8s 自动消失；t.sticky 的（扫描终态跨页通知）不自动消失，带「查看」跳转 + 手动关闭，用户选 A（m01313） -->
+    <div v-for="t in toasts" :key="t.id" class="toast" :class="{ sticky: t.sticky }">
+      <span v-html="icon(t.icon || 'info', 17)"></span><span class="toast-text">{{ t.text }}</span>
+      <button v-if="t.action" type="button" class="btn quiet small" @click="t.action.onClick()">{{ t.action.label }}</button>
+      <button v-if="t.sticky" type="button" class="icon-btn small" aria-label="关闭提示" @click="dismissToast(t.id)"><Ic k="x" :n="13" /></button>
+    </div>
   </div>
 </template>

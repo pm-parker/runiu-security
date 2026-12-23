@@ -221,7 +221,7 @@ test('关于页：旧包无构建时间时不显示「构建于」段（不显�
 test('页面切换有过渡（Transition out-in + key + CSS 类）', () => {
   const app = src('App.vue')
   assert.match(app, /<Transition[^>]*name="page"[^>]*mode="out-in"/, 'App.vue 必须用 <Transition name="page" mode="out-in"> 包页面组件')
-  assert.match(app, /<component[^>]*:key="view"/, '页面组件必须带 :key="view"，否则同类型组件切换不触发过渡')
+  assert.match(app, /<component[^>]*:key="view \+ \(route\.param \? '\/' \+ route\.param : ''\)"/, '页面组件必须带 :key="view…"（含子页 param，#scan → #scan/42 同 view 也要重建），否则同类型组件切换不触发过渡')
   const css = src('glass.css')
   for (const cls of ['.page-enter-active', '.page-leave-active', '.page-enter-from', '.page-leave-to']) {
     assert.ok(css.includes(cls), `glass.css 缺少 ${cls}`)

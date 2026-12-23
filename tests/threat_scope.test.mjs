@@ -21,7 +21,7 @@ function click(page, label, env) {
 }
 test('历史入口编码任务 ID、刷新还原；总览 CTA 替换范围', () => {
   const r = router(), id = 'A & B'
-  click('Scan', '查看威胁', { goto: r.goto, s: { id } })
+  click('ScanLaunch', '查看威胁', { goto: r.goto, s: { id } })
   const refreshed = router(r.location.hash)
   assert.equal(refreshed.useRoute().query.scanId, id)
   refreshed.goto('home')
