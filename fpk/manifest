@@ -1,5 +1,5 @@
 appname               = runiu-security
-version = "4.2.26"
+version = "4.2.27"
 display_name          = Runiu Antivirus
 desc                  = Runiu Antivirus 儒牛安全：本地文件安全扫描与实时监控工具。集成 ClamAV 病毒引擎、YARA-X 规则引擎与 Kaspersky 引擎（可选启用）三重检测，内置启发式扫描；支持快速扫描、全盘扫描、指定目录扫描与定时任务；仅在用户授权的目录范围内工作，非 root 权限运行，不开放网络端口，不修改系统配置
 maintainer            = pm-parker
@@ -13,4 +13,4 @@ desktop_uidir         = ui
 desktop_applaunchname = runiu-security.main
 micro_app             = true
 ctl_stop              = true
-changelog             = V4.2.26: 文件管理器右键「用 Runiu Antivirus 扫描」扩展到 68 种常见格式（新增 .fpk 安装包、WPS 文档、torrent/邮件等）；V4.2.25: 新增文件管理器右键「用 Runiu Antivirus 扫描」，单个文件一键检测；威胁详情与隔离区可「打开所在目录」「文件详情」；窗口标题随页面切换，设置未保存离开时提示；关于页可查看 fnOS 系统版本
+changelog             = V4.2.27: 修复右键扫描误报「不在授权范围内」：现在遵循飞牛对单个文件的自动授权，无需预先授权目录即可右键扫描；文件不在 NAS 上时会给出明确提示；V4.2.26: 右键扫描扩展到 68 种常见格式（新增 .fpk、WPS 文档、torrent/邮件等）

@@ -379,22 +379,32 @@ def path_allowed(path, uid, roots_cache):
 
 
 def file_allowed(path, uid, roots_cache):
-    """单文件版 path_allowed（文件管理器右键「用儒牛扫描」）：realpath 必须是授权根之下的常规文件。
-    与 path_allowed 同样按 realpath 防穿越/软链；授权根本身不能是文件，所以只走前缀匹配。"""
+    """单文件版 path_allowed（文件管理器右键「用儒牛扫描」）。
+    飞牛文档承诺：用户经右键入口打开文件时系统自动完成对该文件的**个人授权**（文件级，不是目录级），
+    所以不能只查 getUserAccessibleFolders 的目录前缀——那样自动授权永远查不到。改用飞牛权威的
+    checkUserACL(uid,[path]).readable 判定；开放 API 不可用时才退回目录前缀匹配（老行为）。
+    realpath 防穿越/软链；授权根本身不能是文件，所以只走前缀匹配。"""
     if not isinstance(path, str) or not path.startswith("/"):
-        return False
+        return False, "invalid"
     try:
         rp = os.path.realpath(path)
     except OSError:
-        return False
-    if not os.path.isfile(rp) or os.path.islink(path):
-        return False
+        return False, "invalid"
+    if os.path.islink(path) or not os.path.isfile(rp):
+        return False, "missing"
+    if fnos_api.available() and uid:
+        try:
+            acl = fnos_api.check_acl(uid, [rp]) or []
+            if acl and isinstance(acl[0], dict):
+                return bool(acl[0].get("readable")), ("ok" if acl[0].get("readable") else "forbidden")
+        except fnos_api.FnOsError:
+            pass  # RPC 失败退回目录前缀匹配
     roots = roots_cache if roots_cache is not None else (authorized_roots(uid) or [])
     for r in roots:
         rr = os.path.realpath(r)
         if rp.startswith(rr.rstrip("/") + "/"):
-            return True
-    return False
+            return True, "ok"
+    return False, "forbidden"
 
 
 def _any_engine_on(s):
@@ -599,12 +609,18 @@ def start_scan(mode, paths=None, uid=None, source="manual", extra_opts=None, dir
                 return False, "以下目录不在飞牛授权给本应用的范围内：%s" % bad[0], None
             roots = list(paths)
         elif mode == "file":
-            # 文件管理器右键「用儒牛扫描」：单文件任务。路径必须是授权目录之下的常规文件
+            # 文件管理器右键「用儒牛扫描」：单文件任务。飞牛右键自动授权是文件级的，走 checkUserACL 而非目录前缀
             if not paths or len(paths) != 1:
                 return False, "未指定要扫描的文件", None
             roots_cache = authorized_roots(uid)
-            if not file_allowed(paths[0], uid, roots_cache):
-                return False, "该文件不在飞牛授权给本应用的目录范围内", None
+            ok, why = file_allowed(paths[0], uid, roots_cache)
+            if not ok:
+                msg = {"missing": "该文件在 NAS 上不存在（文件管理器传来的是本机路径？）",
+                       "invalid": "文件路径无效",
+                       "forbidden": "该文件不在飞牛授权给本应用的目录范围内"}.get(why, "无法扫描该文件")
+                _append_history({"kind": "file_scan_rejected", "path": paths[0], "why": why, "uid": uid,
+                                 "roots": (roots_cache or [])[:4], "api": fnos_api.available()})
+                return False, msg, None
             roots = [os.path.realpath(paths[0])]
         elif mode == "full":
             roots = _full_roots(uid)
