@@ -2,7 +2,7 @@
 /* 2 · 扫描中心（发起页）：三种方式入口 + 扫描历史。进度 / 检出 / 控制都在任务详情页（ScanTask.vue，#scan/<id>），
    本页只保留一条「有任务在进行」的横幅引过去，不再重复渲染当前任务区块。 */
 import { watch, ref, computed, reactive } from 'vue'
-import { store, hasEngine, icon, fmt, num, MODE_LABEL, scanTerminal, startedScan, toast } from '../core.js'
+import { store, hasEngine, icon, fmt, num, MODE_LABEL, SCAN_STATE_LABEL, scanTerminal, onPoll, startedScan, toast } from '../core.js'
 import { get, post } from '../api.js'
 import { coverageNotice, coverageShort } from '../scanOutcome.js'
 import { useList } from '../useList.js'
