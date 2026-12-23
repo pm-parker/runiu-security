@@ -26,7 +26,9 @@ with tarfile.open(fileobj=buf, mode="w:gz") as t:
     for base, dirs, files in os.walk(os.path.join(SRC, "app")):
         dirs[:] = [d for d in dirs if d not in skip_dirs]
         for f in files:
-            if f.endswith((".sock", ".pid", ".pyc")):
+            # BUILD_TIME 由下方 addfile 注入当前时间；源码目录里可能残留上次打包的旧文件（.gitignore 了但 os.walk 会扫到），
+            # 不排除会出现同名双条目，解压工具取到哪个看实现 → 关于页「构建于」显示旧时间
+            if f == "BUILD_TIME" or f.endswith((".sock", ".pid", ".pyc")):
                 continue
             full = os.path.join(base, f)
             arc = os.path.relpath(full, os.path.join(SRC, "app"))

@@ -73,6 +73,9 @@ build() {
   [ -f app/ui/index.html ] && [ -d app/ui/assets ] || { echo "app/ui 缺 Vue 构建产物（先 cd ui-src && npm run build）" >&2; exit 1; }
   # 版本号随包：server /api/health 读 app/VERSION（飞牛不把 manifest 装进应用目录）
   printf '%s\n' "$VER" > app/VERSION
+  # 构建时间随包：关于页「构建于」读 app/BUILD_TIME。fnpack build 原样打 app/ 目录，不会像 pack-fpk.py 那样注入，
+  # 必须在这里写当前时间，否则 .gitignore 了但残留的旧文件会被带进包（4.2.25 实测带到 12-17 的旧值）
+  date -u +%Y-%m-%dT%H:%M:%SZ > app/BUILD_TIME
   # 运行态垃圾绝不能进包：本地沙箱跑出来的库副本/历史/日志/缓存会让包体积翻倍且泄状态
   # app.sock：本地沙箱留下的 unix socket，fnpack 复制目录时 open 报 "no such device or address" 直接打包失败（4.2.22 踩）
   rm -rf app/var app/appdata app/__pycache__ "$FPK"/*.fpk
