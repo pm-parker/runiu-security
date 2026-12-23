@@ -77,7 +77,8 @@ const openCount = computed(() => detections.items.filter((d) => d.status === 'no
 /* 顶栏任务条 / 历史表的操作按钮在本页同样可用 */
 function control(op) { if (live.value) scanControl(live.value, op) }
 
-/* ---- 终态通知（弹窗 / sticky toast 分流，见文件头） ---- */
+/* 终态到达且是本页任务 → 弹窗。别页的 sticky toast 由 App.vue 常驻 watch 负责（本组件卸载后它仍在）。
+   seen 去重：谁先处理谁标记；对方看到已标记就跳过。 */
 const panelEl = ref(null)
 function focusTask() { panelEl.value?.scrollIntoView({ block: 'start' }); panelEl.value?.focus({ preventScroll: true }) }
 defineExpose({ focusTask })
@@ -127,6 +128,10 @@ watch(() => store.tasks.last, (l) => {
   if (!l || String(l.id) !== props.id || store.tasks.seen.includes(props.id)) return
   store.tasks.seen.push(props.id)
   if (store.tasks.seen.length > 50) store.tasks.seen.shift()
+  // 页面本体与弹窗同帧切换：core 在终态把 current 置 null，页面自取的下一拍才到，
+  // 用户会看到「弹窗说完成了，下面还在转」。弹窗先到的终态快照直接赋给本页 task。
+  task.value = l
+  loading.value = false; notFound.value = false; loadErr.value = ''
   dismissToastKey(TOAST_KEY)
   // 不等确认框空闲：任务已终态，未决的「停止」确认框已无意义，结果弹窗直接取代它（openModal 覆盖 + owner 守卫，
 // 确认框在飞的 onConfirm 收尾时 closeModal 不会关掉新弹窗）。只在弹窗前再确认一次 last 仍是本任务。
@@ -157,7 +162,6 @@ onMounted(() => { dismissToastKey(TOAST_KEY); void nextTick(() => focusTask()) }
         <button type="button" class="btn danger" :title="scanControlHint(live, 'stop')" :disabled="!!busy" @click="control('stop')"><Ic k="square" :n="16" />停止</button>
       </div>
       <div v-else-if="task" class="panel-trailing">
-        <Badge :tone="outcome === 'clean' ? 'ok' : outcome === 'infected' ? 'danger' : outcome === 'failed' ? 'warn' : 'neutral'">{{ busy || OUTCOME_LABEL[outcome] || SCAN_STATE_LABEL[task.state] }}</Badge>
         <button v-if="hasEngine" type="button" class="btn primary" @click="rescan(task)"><Ic k="refresh" :n="16" />重新扫描</button>
       </div>
     </div>

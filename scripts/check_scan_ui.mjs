@@ -179,8 +179,8 @@ async function exercise(call, origin, m) {
   // 终态：任务条消失 + 本页弹「扫描已停止」结果弹窗（标题）+ 页头出现「重新扫描」（与进行中的暂停/停止同一位置；面板内不再有独立动作行）
   m.active = null  // 后端在终态后 overview 不再报 activeScanId
   m.scans.A.state = 'stopped'; m.blockReads = false; m.reads.splice(0).forEach(release => release())
-  await wait(`!q('${top}') && q('${modal} h2')?.textContent === '扫描已停止' && q('${head} .badge')?.textContent.includes('已停止') && btn('${head}','重新扫描') && !q('#scan-task .btn.primary')`)
-  ok('停止后终态：任务条消失，任务页弹「扫描已停止」结果弹窗，「重新扫描」在页头（与暂停/停止同位）')
+  await wait(`!q('${top}') && q('${modal} h2')?.textContent === '扫描已停止' && q('#scan-task .ops-line strong')?.textContent === '已停止' && btn('${head}','重新扫描') && !q('#scan-task .btn.primary')`)
+  ok('停止后终态：任务条消失，任务页弹「扫描已停止」结果弹窗；页头只剩「重新扫描」（与暂停/停止同位，无重复结果徽章），进度区状态与弹窗同帧切换')
   await closeResult()
   await wait(`q('#scan-commands') && !q('#current-task') && !q('.ops-note.adm-warn[role=status]')`)
   ok('结果弹窗「返回扫描中心」回到发起页：只剩发起区 + 历史，没有当前任务区块 / 进行中横幅')
