@@ -86,6 +86,30 @@ class AuthorizedRootsCache(unittest.TestCase):
         self.assertFalse(vis("/vol1/1000/u/../other/a.txt"), "realpath 防穿越")
         self.assertEqual(self.sf.call_count, 1)
 
+    def test_overview_refresh_bypasses_cache(self):
+        """应用内授权（pickUserFile）刚完成 → 前端拉 /overview?refresh=1：必须绕过 30s 缓存重走 RPC，
+        否则拿到授权前的空列表，横幅不消失（实机 m01159 复现）。"""
+        import api_v1
+        st = {"version": "t", "buildTime": None, "watch": {}, "av": {}, "yara": {}, "settings": {}}
+        self.uf.return_value = []          # 授权前：空
+        self.sf.return_value = []
+        with mock.patch.object(server, "status", return_value=st):
+            before = api_v1.overview(server, 1)
+            self.assertFalse(before["authorization"]["authorized"])
+            self.assertEqual(self.uf.call_count, 1, "首次走 RPC")
+
+            self.uf.return_value = ["/vol1/1000/safe-test"]   # 用户刚授权
+            cached = api_v1.overview(server, 1)
+            self.assertFalse(cached["authorization"]["authorized"], "不带 refresh 拿到的是 30s 缓存旧值")
+            self.assertEqual(self.uf.call_count, 1, "缓存命中不打 RPC")
+
+            fresh = api_v1.overview(server, 1, refresh=True)
+            self.assertTrue(fresh["authorization"]["authorized"], "refresh=True 必须看到新授权")
+            self.assertEqual(fresh["configuredDirectoryCount"], 1)
+            self.assertEqual(self.uf.call_count, 2, "refresh 重走 RPC")
+            # refresh 后缓存被新值覆盖，后续普通轮询立即一致
+            self.assertTrue(api_v1.overview(server, 1)["authorization"]["authorized"])
+
 
 class VisRealpathOnce(unittest.TestCase):
     def test_root_realpath_computed_once_per_builder(self):

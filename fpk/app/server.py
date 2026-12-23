@@ -1897,7 +1897,8 @@ class Handler(BaseHTTPRequestHandler):
         r1 = seg[1] if len(seg) > 1 else ""
         r2 = seg[2] if len(seg) > 2 else ""
         if r0 == "overview" and method == "GET":
-            return A.overview(srv, uid)
+            # ?refresh=1：应用内授权刚完成，绕过 30s 授权缓存重走 RPC（见 api_v1.overview）
+            return A.overview(srv, uid, refresh=q.get("refresh") in ("1", "true", "yes"))
         if r0 == "engines" and r1 == "kaspersky":
             # 第三引擎（卡巴斯基反病毒引擎）：状态轮询 / 触发部署 / 只查远端不下载
             if not r2 and method == "GET":

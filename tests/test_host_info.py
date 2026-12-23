@@ -107,7 +107,7 @@ class HostInfo(unittest.TestCase):
     def test_overview_exposes_host(self):
         import api_v1
         srv = MagicMock()
-        srv.status.return_value = {"version": "4.2.28", "buildTime": None, "watch": {}, "av": {}, "yara": {}, "settings": {}}
+        srv.status.return_value = {"version": "4.2.29", "buildTime": None, "watch": {}, "av": {}, "yara": {}, "settings": {}}
         srv.authorized_roots.return_value = []
         srv._tasks.active.return_value = None
         srv._tasks.latest_finished.return_value = None

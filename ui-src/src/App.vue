@@ -62,7 +62,8 @@ async function pickDirs() {
   try {
     const r = await pickAuthorizedDirs()
     if (r.ok) {
-      const res = await get('/overview')
+      // 带上 refresh=1：后端有 30s 授权缓存，不带会拿到授权前的空列表，横幅不消失（实机 m01159）
+      const res = await get('/overview?refresh=1')
       if (res.ok) store.overview = res.data
       toast(`已授权 ${r.paths.length} 个目录，监控与扫描范围已更新`)
     } else if (r.reason === 'error') {

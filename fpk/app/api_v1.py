@@ -303,12 +303,14 @@ def run_schedule(srv, uid, sid):
 
 
 # ------------------------------------------------------------------ 总览
-def overview(srv, uid):
+def overview(srv, uid, refresh=False):
     st = srv.status(uid)
     w = st.get("watch") or {}
     av, ya = st.get("av") or {}, st.get("yara") or {}
     s = st.get("settings") or {}
-    roots = st.get("authorized_roots")
+    # refresh=True：前端刚在应用内完成授权（pickUserFile）后立即拉取，必须绕过 30s 授权缓存，
+    # 否则拿到的是授权前的空列表 → 横幅不消失（实机 m01159 复现）
+    roots = srv.authorized_roots(uid, refresh=True) if refresh else st.get("authorized_roots")
     if roots is None:
         roots = srv.authorized_roots(uid) or []
     active = srv._tasks.active()

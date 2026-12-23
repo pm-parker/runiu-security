@@ -250,5 +250,5 @@ test('App.vue：未授权横幅内有「授权目录」按钮（仅宿主内渲�
   const app = read('../ui-src/src/App.vue')
   assert.match(app, /v-if="inHost" type="button" class="btn primary" :disabled="authPicking" @click="pickDirs"/)
   assert.match(app, /const r = await pickAuthorizedDirs\(\)/)
-  assert.match(app, /if \(r\.ok\) \{\s*const res = await get\('\/overview'\)/, '授权成功后立即刷新 overview，让横幅自动消失')
+  assert.match(app, /if \(r\.ok\) \{[\s\S]*?const res = await get\('\/overview\?refresh=1'\)[\s\S]*?store\.overview = res\.data/, '授权成功后带 refresh=1 绕过 30s 授权缓存并写回 store，横幅立即消失')
 })
