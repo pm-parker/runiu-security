@@ -26,7 +26,6 @@ const IDLE_TIERS = [
   { v: 60,   label: '常驻更久',   hint: '空闲 1 小时后才退出' },
   { v: 0,    label: '一直常驻',   hint: '不自动退出，占用资源但实时扫描响应最快' },
 ]
-const tierLabel = (tiers, v) => (tiers.find(t => t.v === Number(v)) || {}).label || '自定义'
 const loading = ref(true), err = ref(''), saving = ref(false)
 const installed = ref([])        // [{id,installed,sigs,updated}] 已落盘状态，只用于副标题显示「已安装 N 条签名」
 const loadDraft = () => Object.assign(draft, saved.value)
@@ -102,7 +101,7 @@ async function doSave(confirmDisableAll) {
     const autoOff = r.data?.enginesAutoDisabled
     if (autoOff?.length) notes.push(`已自动关闭 ${autoOff.join(' / ')}（Kaspersky开启时默认不使用其他引擎；如需双引擎可手动再开）`)
     if (r.data?.kasperskyDeployStarted) { notes.push('Kaspersky 后台部署中，完成后再通知'); kvTrack() }
-    toast(notes.length ? '设置已保存。' + notes.join('；') : '设置已保存')
+    toast(notes.length ? `设置已保存。${notes.join('；')}` : '设置已保存')
   } finally { saving.value = false }
 }
 

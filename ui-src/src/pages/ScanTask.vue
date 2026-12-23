@@ -158,6 +158,7 @@ onMounted(() => { dismissToastKey(TOAST_KEY); void nextTick(() => focusTask()) }
       </div>
       <div v-else-if="task" class="panel-trailing">
         <Badge :tone="outcome === 'clean' ? 'ok' : outcome === 'infected' ? 'danger' : outcome === 'failed' ? 'warn' : 'neutral'">{{ busy || OUTCOME_LABEL[outcome] || SCAN_STATE_LABEL[task.state] }}</Badge>
+        <button v-if="hasEngine" type="button" class="btn primary" @click="rescan(task)"><Ic k="refresh" :n="16" />重新扫描</button>
       </div>
     </div>
 
@@ -178,16 +179,12 @@ onMounted(() => { dismissToastKey(TOAST_KEY); void nextTick(() => focusTask()) }
           <p v-if="coverageNotice(task)" class="ops-note adm-warn">{{ coverageNotice(task) }}</p>
           <p v-if="!live && task.error" class="ops-note adm-warn"><strong>原因</strong> {{ task.error }}</p>
           <div v-if="!live && !hasEngine" class="ops-note"><Ic k="info" :n="16" /><span>当前未启用引擎，重新扫描前请先到引擎设置开启。</span><button type="button" class="btn quiet" @click="goto('settings')">去设置</button></div>
-          <div v-if="!live" class="scan-result-actions">
-            <button v-if="hasEngine" type="button" class="btn primary" @click="rescan(task)"><Ic k="refresh" :n="16" />重新扫描</button>
-            <button v-if="task.detectedFiles" type="button" class="btn" @click="goto('threats', { scanId: String(task.id) })"><Ic k="bug" :n="16" />查看全部威胁</button>
-          </div>
         </div>
       </section>
 
       <section class="panel ops-panel">
         <div class="panel-head"><div><h2>本次检出的威胁</h2><p>{{ detections.loading ? '加载中' : detections.items.length ? `显示 ${detections.items.length} / ${task.detectedFiles}` : (live ? '暂无检出' : '未检出威胁') }}</p></div>
-          <button v-if="detections.items.length" type="button" class="btn quiet" @click="goto('threats', { scanId: String(task.id) })">在威胁记录中查看</button></div>
+          <button v-if="task.detectedFiles" type="button" class="btn quiet" @click="goto('threats', { scanId: String(task.id) })"><Ic k="bug" :n="16" />查看全部威胁</button></div>
         <div v-if="detections.refreshFailed" class="ops-note adm-warn">刷新失败：{{ detections.refreshFailed }}。已保留上次数据。<button type="button" class="btn quiet" @click="detections.load">重试</button></div>
         <Empty v-if="detections.err" title="加载失败" :body="detections.err" retry-label="重试" @retry="detections.load" />
         <div v-else-if="detections.items.length" class="table-wrap capped-scroll"><table class="ops-table"><thead><tr><th>文件</th><th>威胁名</th><th>引擎</th><th>状态</th><th><span class="sr-only">操作</span></th></tr></thead>

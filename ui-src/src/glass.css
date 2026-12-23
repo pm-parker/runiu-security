@@ -95,7 +95,7 @@ html.embedded .toasts{bottom:52px}
 .adm-kv-note{margin:0;font-size:12px;color:var(--muted,#86909c);line-height:1.6}
 /* 4.2.30 扫描详情页 + 终态通知（ScanTask.vue / sticky toast / 结果弹窗） */
 .scan-task-head{align-items:flex-start}.scan-task-head>div:first-child{min-width:0}.scan-back{margin:0 0 6px -6px;padding:2px 8px 2px 4px;color:var(--sub)}.scan-back .ic{display:inline-flex;transform:scaleX(-1)}.scan-scope{margin-top:4px!important;overflow-wrap:anywhere}.scan-dur{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;color:var(--sub);font-variant-numeric:tabular-nums}
-.scan-task-panel .ops-live{padding-top:14px}.scan-result-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.scan-task-panel .ops-live{padding-top:14px}
 .scan-result-list{list-style:none;margin:10px 0 0;padding:0;border:1px solid var(--line);border-radius:4px;overflow:hidden}.scan-result-list li{display:flex;flex-direction:column;gap:2px;padding:7px 10px;font-size:12.5px;overflow-wrap:anywhere}.scan-result-list li+li{border-top:1px solid var(--line)}.scan-result-list li small{color:var(--sub);font-size:11.5px}.scan-result-list li.muted{color:var(--sub);font-style:italic}
 .scan-kv{display:grid;grid-template-columns:5.5em 1fr;gap:8px;font-size:12.5px;margin-top:8px;color:var(--sub)}.scan-kv strong{font-weight:450;color:var(--fg);overflow-wrap:anywhere}
 .danger-text{color:var(--danger)}.ops-row-actions{text-align:right;white-space:nowrap}
@@ -104,4 +104,4 @@ html.embedded .toasts{bottom:52px}
 .toast.sticky{pointer-events:auto;gap:9px;padding:8px 10px 8px 12px;border-left:3px solid #8a9498;animation:toast-in .18s cubic-bezier(.2,.7,.3,1)}
 .toast.sticky .toast-text{flex:1}.toast.sticky.success{border-left-color:var(--good)}.toast.sticky.danger{border-left-color:var(--danger)}.toast.sticky.info{border-left-color:#4c6778}
 .toast.sticky .icon-btn.small{color:#6b757a}
-@media (max-width:580px){.scan-kv{grid-template-columns:1fr;gap:2px}.scan-result-actions .btn{flex:1 1 auto}}
+@media (max-width:580px){.scan-kv{grid-template-columns:1fr;gap:2px}}
