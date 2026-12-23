@@ -112,19 +112,25 @@ async function exercise(call, origin, m) {
     const { result, exceptionDetails } = await page('Runtime.evaluate', { expression: `(() => {
       const q = s => document.querySelector(s), all = s => [...document.querySelectorAll(s)];
       const btn = (scope, text) => all(scope + ' button').find(b => b.innerText.trim() === text);
-      return (${expr}) })()`, returnByValue: true })
+      return (${expr}) })()`, returnByValue: true, awaitPromise: true })
     if (exceptionDetails) throw Error(result.description || exceptionDetails.text)
     return result.value
   }
   const wait = async expr => {
     try { await until(expr, () => evaluate(`Boolean(${expr})`)) }
-    catch (error) { console.error(await evaluate(`document.body?.innerText.slice(0, 1800)`)); console.error('MAIN:', await evaluate(`document.querySelector('main')?.innerHTML.slice(0, 600)`)); console.error('HASH:', await evaluate('location.hash')); throw error }
+    catch (error) {
+      console.error(await evaluate(`document.body?.innerText.slice(0, 1800)`)); console.error('MAIN:', await evaluate(`document.querySelector('main')?.innerHTML.slice(0, 600)`)); console.error('HASH:', await evaluate('location.hash'))
+      console.error('DLG:', await evaluate(`document.querySelector('dialog[open]')?.outerHTML.slice(0, 700) || '(closed)'`)); console.error('HASHLOG:', await evaluate('window.__hashLog?.join(" → ") || "(none)"'))
+      throw error
+    }
   }
+  // 记录 hash 变化（失败时打印，定位「点了没导航」还是「导航后被改回」）
+  await evaluate(`window.__hashLog = [location.hash]; addEventListener('hashchange', () => window.__hashLog.push(location.hash)); true`)
   const click = async (scope, text) => {
     const el = `btn(${JSON.stringify(scope)},${JSON.stringify(text)})`
     await wait(`${el}?.getClientRects().length && !${el}?.disabled`)
     // Test the element under the pointer, not just a bound Vue callback.
-    const point = await evaluate(`(() => {const e=${el}; e.scrollIntoView({block:'center',inline:'nearest'}); const r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;return {x,y,hits:e.contains(document.elementFromPoint(x,y))}})()`)
+    const point = await evaluate(`(async () => {const e=${el}; e.scrollIntoView({block:'center',inline:'nearest'}); await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); const r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;return {x,y,hits:e.contains(document.elementFromPoint(x,y))}})()`)
     assert.ok(point.hits, `button is covered: ${text}`)
     for (const type of ['mousePressed','mouseReleased']) await page('Input.dispatchMouseEvent',{type,x:point.x,y:point.y,button:'left',clickCount:1})
   }
@@ -166,12 +172,12 @@ async function exercise(call, origin, m) {
   await click(top, '停止'); await click(modal, '停止扫描')
   await until('post-202 GET held', () => m.reads.length)
   await wait(`${closed} && q('${top}')`)
-  m.scans.A.state = 'stopped'; m.blockReads = false; m.reads.splice(0).forEach(release => release())
   // 终态：任务条消失 + 本页弹「扫描已停止」结果弹窗（标题）+ 页头出现「重新扫描」
+  m.active = null  // 后端在终态后 overview 不再报 activeScanId
+  m.scans.A.state = 'stopped'; m.blockReads = false; m.reads.splice(0).forEach(release => release())
   await wait(`!q('${top}') && q('${modal} h2')?.textContent === '扫描已停止' && q('${head} .badge')?.textContent.includes('已停止')`)
   ok('停止后终态：任务条消失，任务页弹「扫描已停止」结果弹窗')
   await click(modal, '返回扫描中心'); await wait(`${closed} && location.hash === '#scan' && q('${panel}')?.innerText.includes('当前没有扫描任务')`)
-  m.active = null
   ok('结果弹窗「返回扫描中心」回到发起页，当前任务区空闲')
 
   // 场景：B 的停止确认框还开着时，活动任务被换成 C；确认框里的停止只能发给 B，不能发给 C
