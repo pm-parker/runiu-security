@@ -125,7 +125,7 @@ async function exercise(call, origin, m) {
     }
   }
   // 记录 hash 变化（失败时打印，定位「点了没导航」还是「导航后被改回」）
-  await evaluate(`window.__hashLog = [location.hash]; addEventListener('hashchange', () => window.__hashLog.push(location.hash)); true`)
+  await evaluate(`(window.__hashLog = [location.hash], addEventListener('hashchange', () => window.__hashLog.push(location.hash)), true)`)
   const click = async (scope, text) => {
     const el = `btn(${JSON.stringify(scope)},${JSON.stringify(text)})`
     await wait(`${el}?.getClientRects().length && !${el}?.disabled`)
