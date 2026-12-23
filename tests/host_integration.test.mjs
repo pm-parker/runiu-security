@@ -4,10 +4,10 @@ import { readFileSync } from 'node:fs'
 
 // host.js 只依赖 vue（reactive/readonly）；node 直接 import，SDK 走 _resetHostForTest 注入假工厂
 const host = await import('../ui-src/src/host.js')
-const { parentDir, fileStillAtOriginalPath, setTitle, setExitTips, inHost, initHost, openInFileManager, openParentFolder, showFileDetails, _resetHostForTest } = host
+const { parentDir, fileStillAtOriginalPath, setTitle, setExitTips, inHost, initHost, openInFileManager, openParentFolder, showFileDetails, pickAuthorizedDirs, _resetHostForTest } = host
 
 /** 假飞牛宿主：记录每次调用；standalone=true 模拟「浏览器直接打开」(isStandaloneWeb) */
-function fakeHost({ standalone = false, fail = false } = {}) {
+function fakeHost({ standalone = false, fail = false, pick } = {}) {
   const calls = []
   const app = {
     isStandaloneWeb: standalone,
@@ -16,6 +16,12 @@ function fakeHost({ standalone = false, fail = false } = {}) {
     setExitPageTips: async (p) => { if (fail) throw new Error('x'); calls.push(['setExitPageTips', p]) },
     openFileManager: async (p) => { if (fail) throw new Error('x'); calls.push(['openFileManager', p]) },
     showFileDetails: async (paths, o) => { if (fail) throw new Error('x'); calls.push(['showFileDetails', paths, o]) },
+    // pickUserFile：pick 为函数时用它（可返回/抛错），否则默认返回成功授权一个目录
+    pickUserFile: async (params) => {
+      calls.push(['pickUserFile', params])
+      if (typeof pick === 'function') return pick(params)
+      return { code: 0, msg: '', data: ['/vol1/1000/Documents'] }
+    },
   }
   function Ctor() { return app }
   return { Ctor, calls }
@@ -122,7 +128,7 @@ const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8')
 
 test('App.vue：onMounted 启动宿主握手；标题随页面；脏状态驱动离开提示', () => {
   const app = read('../ui-src/src/App.vue')
-  assert.match(app, /import \{ initHost, setTitle, setExitTips \} from '\.\/host\.js'/)
+  assert.match(app, /import \{ initHost, setTitle, setExitTips, inHost, pickAuthorizedDirs \} from '\.\/host\.js'/)
   assert.match(app, /void initHost\(\)/)
   assert.match(app, /watch\(windowTitle, \(t\) => setTitle\(t\), \{ immediate: true \}\)/)
   assert.match(app, /setExitTips\(dirty \? \{ title: '有未保存的设置'/)
@@ -164,4 +170,85 @@ test('manifest：micro_app=true（JS SDK 前置）；package.json 锁定 SDK 版
   assert.match(manifest, /^micro_app\s*=\s*true$/m)
   const pkg = JSON.parse(read('../ui-src/package.json'))
   assert.equal(pkg.dependencies['@trimjs/web-app'], '0.7.0', '精确锁定，避免飞牛侧 SDK 升级引入未验证行为')
+})
+
+/* ---------- 应用内授权目录（pickUserFile） ---------- */
+
+test('pickAuthorizedDirs：成功返回目录列表，且只保留绝对路径', async () => {
+  _resetHostForTest()
+  globalThis.window = globalThis
+  const { Ctor, calls } = fakeHost({ pick: async () => ({ code: 0, msg: '', data: ['/vol1/1000/Documents', 'relative/x', '', '/vol1/1000/Downloads'] }) })
+  _resetHostForTest(async () => Ctor)
+  await initHost()
+  const r = await pickAuthorizedDirs()
+  assert.equal(r.ok, true)
+  assert.deepEqual(r.paths, ['/vol1/1000/Documents', '/vol1/1000/Downloads'])
+  const call = calls.find((c) => c[0] === 'pickUserFile')
+  assert.equal(call[1].directory, true, '必须是选目录')
+  assert.equal(call[1].multiple, true, '允许多选，一次授权多个目录')
+  delete globalThis.window
+})
+
+test('pickAuthorizedDirs：用户取消 / 空选择 → cancel，不算错误', async () => {
+  _resetHostForTest()
+  globalThis.window = globalThis
+  for (const ret of [undefined, { code: 0, msg: '', data: [] }]) {
+    const { Ctor } = fakeHost({ pick: async () => ret })
+    _resetHostForTest(async () => Ctor)
+    await initHost()
+    const r = await pickAuthorizedDirs()
+    assert.equal(r.ok, false)
+    assert.equal(r.reason, 'cancel')
+    assert.deepEqual(r.paths, [])
+  }
+  // 桥接直接抛 cancel
+  const { Ctor } = fakeHost({ pick: async () => { throw new Error('cancel') } })
+  _resetHostForTest(async () => Ctor)
+  await initHost()
+  assert.equal((await pickAuthorizedDirs()).reason, 'cancel')
+  delete globalThis.window
+})
+
+test('pickAuthorizedDirs：桥接报错 / code!=0 → error 带原文', async () => {
+  _resetHostForTest()
+  globalThis.window = globalThis
+  const boom = fakeHost({ pick: async () => { throw new Error('bridge down') } })
+  _resetHostForTest(async () => boom.Ctor)
+  await initHost()
+  let r = await pickAuthorizedDirs()
+  assert.equal(r.reason, 'error')
+  assert.match(r.message, /bridge down/)
+  const denied = fakeHost({ pick: async () => ({ code: 403, msg: 'access_denied', data: [] }) })
+  _resetHostForTest(async () => denied.Ctor)
+  await initHost()
+  r = await pickAuthorizedDirs()
+  assert.equal(r.reason, 'error')
+  assert.match(r.message, /access_denied/)
+  delete globalThis.window
+})
+
+test('pickAuthorizedDirs：非宿主 / 宿主无 pickUserFile → no-host，且不调宿主', async () => {
+  _resetHostForTest()
+  globalThis.window = globalThis
+  const { Ctor, calls } = fakeHost({ standalone: true })
+  _resetHostForTest(async () => Ctor)
+  assert.equal(await initHost(), null)
+  const r = await pickAuthorizedDirs()
+  assert.equal(r.ok, false)
+  assert.equal(r.reason, 'no-host')
+  assert.deepEqual(calls, [], '独立浏览器下不得调用任何宿主方法')
+
+  // 老版本宿主没有 pickUserFile
+  const legacy = { isStandaloneWeb: false, ready: async () => {}, setTitle: async () => {}, setExitPageTips: async () => {} }
+  _resetHostForTest(async () => function Ctor() { return legacy })
+  await initHost()
+  assert.equal((await pickAuthorizedDirs()).reason, 'no-host')
+  delete globalThis.window
+})
+
+test('App.vue：未授权横幅内有「授权目录」按钮（仅宿主内渲染），成功后刷新 overview', () => {
+  const app = read('../ui-src/src/App.vue')
+  assert.match(app, /v-if="inHost" type="button" class="btn primary" :disabled="authPicking" @click="pickDirs"/)
+  assert.match(app, /const r = await pickAuthorizedDirs\(\)/)
+  assert.match(app, /if \(r\.ok\) \{\s*const res = await get\('\/overview'\)/, '授权成功后立即刷新 overview，让横幅自动消失')
 })

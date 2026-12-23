@@ -128,3 +128,31 @@ export async function showFileDetails(filePath, admin = false) {
     return false
   }
 }
+
+/** 让用户在飞牛文件选择器里选目录，并**由飞牛完成对本应用的授权**（pickUserFile 语义即「选择并授权」）。
+    取代「只能去应用中心手动授权」的旧引导。返回 { ok, paths, reason, message }：
+    - no-host：不在飞牛宿主内（或宿主版本无 pickUserFile）→ 降级回文字指引
+    - cancel  ：用户取消 / 没选任何目录
+    - error   ：桥接报错（message 为原文）
+    成功时 paths 只保留以 / 开头的绝对路径。 */
+export async function pickAuthorizedDirs() {
+  const h = await hostReady()
+  if (!h || typeof h.pickUserFile !== 'function') return { ok: false, paths: [], reason: 'no-host' }
+  try {
+    const res = await h.pickUserFile({
+      directory: true,
+      multiple: true,
+      sidebarGroup: ['myFiles', 'otherShare', 'external', 'favorites', 'storage'],
+    })
+    if (!res) return { ok: false, paths: [], reason: 'cancel' }
+    if (!Array.isArray(res) && res.code !== 0) {
+      return { ok: false, paths: [], reason: 'error', message: res.msg || `code ${res.code}` }
+    }
+    const raw = Array.isArray(res) ? res : res.data
+    const paths = (Array.isArray(raw) ? raw : []).filter((p) => typeof p === 'string' && p.startsWith('/'))
+    return paths.length ? { ok: true, paths } : { ok: false, paths: [], reason: 'cancel' }
+  } catch (e) {
+    const message = String(e?.message || e)
+    return { ok: false, paths: [], reason: /cancel/i.test(message) ? 'cancel' : 'error', message }
+  }
+}

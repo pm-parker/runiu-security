@@ -5,7 +5,7 @@ import { useRoute, goto } from './router.js'
 import { store, scanTerminal, showTaskSlot, MODE_LABEL, refreshActive, bootstrap, stopPoll, startedScan, scanControl, scanCommandText, scanControlHint, modal, useToasts, dlg, closeModal, _dlgConfirm, icon, esc, fmt, fmtNext, toast } from './core.js'
 import { get, post, EMBEDDED } from './api.js'
 import { takeLaunchRequest, launchFailure } from './launch.js'
-import { initHost, setTitle, setExitTips } from './host.js'
+import { initHost, setTitle, setExitTips, inHost, pickAuthorizedDirs } from './host.js'
 import Ic from './components/Ic.vue'
 
 /* 嵌入模式：飞牛应用窗口内（网关前缀），去假桌面舞台；独立打开保留原型预览 */
@@ -53,6 +53,25 @@ const authBanner = computed(() => {
   return { tone: 'off', title: '监控未生效：尚未授权目录', lead: '授权后落地监控、扫描和隔离才会工作。', dismissible: true }
 })
 const authDismissed = ref(false)
+/* 应用内授权目录：pickUserFile 选完目录即由飞牛完成对本应用的授权，成功后立即拉一次 /overview，
+   授权生效后横幅自动消失（overview 轮询也会收敛）。cancel / 非宿主不打扰。 */
+const authPicking = ref(false)
+async function pickDirs() {
+  if (authPicking.value) return
+  authPicking.value = true
+  try {
+    const r = await pickAuthorizedDirs()
+    if (r.ok) {
+      const res = await get('/overview')
+      if (res.ok) store.overview = res.data
+      toast(`已授权 ${r.paths.length} 个目录，监控与扫描范围已更新`)
+    } else if (r.reason === 'error') {
+      toast(`授权失败：${r.message || '飞牛未返回结果'}，可到应用中心手动授权`)
+    }
+  } finally {
+    authPicking.value = false
+  }
+}
 const nodeInfo = computed(() => {
   const o = store.overview
   return {
@@ -180,6 +199,7 @@ onBeforeUnmount(() => { activityGeneration++; stopPoll(); if (visibleHandler) do
         <Ic k="alert" :n="18" />
         <div class="auth-copy"><strong>{{ authBanner.title }}</strong><p>{{ authBanner.lead }}</p></div>
         <div v-if="authBanner.dismissible" class="auth-actions">
+          <button v-if="inHost" type="button" class="btn primary" :disabled="authPicking" @click="pickDirs">{{ authPicking ? '授权中…' : '授权目录' }}</button>
           <button type="button" class="btn quiet" aria-label="暂不提醒" @click="authDismissed = true">暂不提醒</button>
         </div>
       </div>
