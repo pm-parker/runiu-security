@@ -25,12 +25,13 @@
       "url": "/app/runiu-security/",
       "allUsers": true,
       "fileTypes": [
-        "exe", "dll", "scr", "com", "bat", "cmd", "msi", "msp", "ps1", "vbs", "js", "jse", "wsf", "hta", "lnk",
-        "apk", "ipa", "deb", "rpm", "sh", "run", "bin",
-        "doc", "docx", "dotm", "docm", "xls", "xlsx", "xlsm", "pptx", "ppsx", "pptm", "pdf", "rtf",
-        "zip", "rar", "7z", "tar", "gz", "iso", "img", "dmg",
-        "jar", "py", "php", "pl", "rb", "html", "htm", "svg", "xml",
-        "eml", "msg", "torrent", "url", "desktop"
+        "fpk", "exe", "dll", "scr", "com", "msi", "bat", "cmd", "ps1", "vbs", "js", "jse", "wsf", "hta",
+        "lnk", "apk", "deb", "rpm", "jar", "bin", "sh", "run", "ipa",
+        "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pdf", "docm", "xlsm", "pptm", "dotm", "xlsb", "ppsx",
+        "rtf", "wps", "et", "dps", "zip", "rar", "7z", "tar", "gz", "tgz",
+        "bz2", "xz", "iso", "img", "dmg", "cab", "html", "htm",
+        "xml", "svg", "url", "torrent", "desktop", "eml", "msg",
+        "py", "php", "pl", "rb", "go", "c", "h"
       ],
       "noDisplay": true,
       "control": {
