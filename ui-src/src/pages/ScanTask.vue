@@ -8,8 +8,7 @@
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { store, hasEngine, num, fmt, fmtDur, MODE_LABEL, SCAN_STATE_LABEL, ENGINE_LABEL, SOURCE_LABEL, DISPOSITION_LABEL, scanTerminal, refreshActive, onPoll, startedScan, scanCommandText, scanControl, scanControlHint, modal, closeModal, toast, dismissToastKey, esc } from '../core.js'
 import { get, post } from '../api.js'
-import { whenDialogIdle } from '../dialog.js'
-import { coverageNotice, progressOf, outcomeOf, OUTCOME_LABEL } from '../scanOutcome.js'
+import { coverageNotice, progressOf, outcomeOf, OUTCOME_LABEL, TOAST_KEY } from '../scanOutcome.js'
 import { useList } from '../useList.js'
 import { goto } from '../router.js'
 import Ic from '../components/Ic.vue'
@@ -18,7 +17,6 @@ import Empty from '../components/Empty.vue'
 
 const props = defineProps({ id: { type: String, required: true } })
 const emit = defineEmits(['back'])
-const TOAST_KEY = 'scan-done'
 
 /* 任务本体：进行中任务直接用 store.tasks.current（轮询已在 core 维护），否则自取 */
 const task = ref(null), loading = ref(true), notFound = ref(false), loadErr = ref('')
@@ -123,24 +121,16 @@ async function rescan(scan) {
   goto('scan', String(r.data.id), {})
   await refreshActive()
 }
-/* 终态到达：在本页 → 弹窗；在别页 → sticky toast（进入本页时清掉）。seen 去重。 */
+/* 终态到达且是本页任务 → 弹窗。别页的 sticky toast 由 App.vue 常驻 watch 负责（本组件卸载后它仍在）。
+   seen 去重：谁先处理谁标记；对方看到已标记就跳过。 */
 watch(() => store.tasks.last, (l) => {
-  if (!l) return
-  const key = String(l.id)
-  if (store.tasks.seen.includes(key)) return
-  store.tasks.seen.push(key)
+  if (!l || String(l.id) !== props.id || store.tasks.seen.includes(props.id)) return
+  store.tasks.seen.push(props.id)
   if (store.tasks.seen.length > 50) store.tasks.seen.shift()
-  if (key === props.id) {
-    // 终态可能在「停止」确认框的 POST 还在飞时到达：等对话框空闲再弹，避免被确认框收尾的 closeModal 关掉
-    void whenDialogIdle().then(() => { if (String(props.id) === key) showResult(l) })
-  }
-  else {
-    const o = outcomeOf(l)
-    const text = o === 'clean' ? `${MODE_LABEL[l.mode] || '扫描'}完成，未发现威胁`
-      : o === 'infected' ? `${MODE_LABEL[l.mode] || '扫描'}完成，发现 ${l.detectedFiles} 个威胁`
-      : o === 'stopped' ? `${MODE_LABEL[l.mode] || '扫描'}已停止` : `${MODE_LABEL[l.mode] || '扫描'}失败`
-    toast(text, o === 'infected' || o === 'failed' ? 'danger' : o === 'clean' ? 'success' : 'info', { sticky: true, key: TOAST_KEY, icon: o === 'clean' ? 'shield' : 'alert', action: { label: '查看', onClick: () => { dismissToastKey(TOAST_KEY); goto('scan', key, {}) } } })
-  }
+  dismissToastKey(TOAST_KEY)
+  // 不等确认框空闲：任务已终态，未决的「停止」确认框已无意义，结果弹窗直接取代它（openModal 覆盖 + owner 守卫，
+// 确认框在飞的 onConfirm 收尾时 closeModal 不会关掉新弹窗）。只在弹窗前再确认一次 last 仍是本任务。
+  void nextTick(() => { if (String(store.tasks.last?.id) === props.id) showResult(l) })
 }, { immediate: true })
 /* 直接打开一个已完成任务（历史「详情」/ 浏览器刷新）：不弹终态，只标记 seen（避免之后 store.tasks.last 变成它时再弹）。
    只看挂载后首次拿到的快照——活动任务进行中本页自取轮询也会更新 task，终态若先经这里到达就把 seen 标了，

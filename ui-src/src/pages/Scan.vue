@@ -7,6 +7,9 @@ import ScanTask from './ScanTask.vue'
 
 const route = useRoute()
 const taskId = computed(() => route.param || '')
+/* 必须是 <script setup> 顶层绑定：模板 @back="back" 编译为 _ctx.back，只从 setupState 解析；
+   放在 defineExpose 对象里时它只对父组件 ref 可见，emit('back') 会静默无效（结果弹窗/页头「扫描中心」回不去）。 */
+function back() { goto('scan') }
 defineExpose({
   /* 顶栏任务条「详情」：在发起页时滚到当前任务区块；在任务页时聚焦进度区（由 ScanTask 自己实现）。 */
   focusTask() {
@@ -14,7 +17,7 @@ defineExpose({
     el?.scrollIntoView({ block: 'start' })
     el?.focus({ preventScroll: true })
   },
-  back() { goto('scan') },
+  back,
 })
 </script>
 

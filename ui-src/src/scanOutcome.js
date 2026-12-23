@@ -55,3 +55,15 @@ export function outcomeOf(s) {
   return (Number(s.detectedFiles) || 0) > 0 ? 'infected' : 'clean'
 }
 export const OUTCOME_LABEL = { clean: '未发现威胁', infected: '发现威胁', stopped: '已停止', failed: '失败' }
+
+/** 跨页终态 sticky toast 的文案与语气（App.vue 常驻 watch 用；任务页内不 toast，直接弹窗）。 */
+export const TOAST_KEY = 'scan-done'
+export function outcomeToast(scan, modeLabel) {
+  const o = outcomeOf(scan), name = modeLabel || '扫描'
+  if (!o) return null
+  const text = o === 'clean' ? `${name}完成，未发现威胁`
+    : o === 'infected' ? `${name}完成，发现 ${Number(scan.detectedFiles) || 0} 个威胁`
+    : o === 'stopped' ? `${name}已停止` : `${name}失败`
+  const tone = o === 'infected' || o === 'failed' ? 'danger' : o === 'clean' ? 'success' : 'info'
+  return { text, tone, icon: o === 'clean' ? 'shield' : 'alert' }
+}

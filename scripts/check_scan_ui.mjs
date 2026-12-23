@@ -27,14 +27,18 @@ function mock() {
       hits: [{ engine, signature, rule: signature }], source: 'scan', status: 'not_quarantined' }
   })
   m.start = id => m.scans[id] = { id: m.active = id, mode: 'quick', state: 'running', currentFilePath: '/mock/' + id }
+  // 每次发起一个唯一 id（真实后端单调递增）。复用 id 会被前端 tasks.seen 去重，误伤「跨页 sticky toast」场景。
+  let seq = 0
+  const nextId = () => String.fromCharCode(65 + seq++)
+  m.nextId = nextId
   m.handle = async (req, res, url) => {
     const send = (data, status = 200) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(data)) }
     const path = url.pathname.slice('/api/v1'.length)
     if (req.method === 'POST') {
       let raw = ''; for await (const part of req) raw += part
       const body = JSON.parse(raw)
-      if (path === '/scans') { m.starts.push(body); return send(m.start(m.starts.length === 1 ? 'A' : 'B'), 202) }
-      const id = /^\/scans\/([ABC])\/actions$/.exec(path)?.[1]
+      if (path === '/scans') { m.starts.push(body); return send(m.start(nextId()), 202) }
+      const id = /^\/scans\/([A-Z])\/actions$/.exec(path)?.[1]
       if (id) {
         m.actions.push(`${id}:${body.action}`)
         if (id === 'C') {
@@ -49,7 +53,7 @@ function mock() {
       if (path === '/overview') return send({ health: 'warn', clamav: true, yaraX: true, openDetectionCount: 3, activeScanId: m.active })
       if (path === '/detections') { m.filters.push(url.searchParams.get('status')); return send({ items, filtered: items.length, nextCursor: null }) }
       if (path === '/scans') return send({ items: Object.values(m.scans) })
-      const id = /^\/scans\/([ABC])$/.exec(path)?.[1]
+      const id = /^\/scans\/([A-Z])$/.exec(path)?.[1]
       if (m.scans[id]) {
         if (m.blockReads) { m.reads.push(() => send(m.scans[id])); return }
         return send(m.scans[id])
@@ -177,37 +181,33 @@ async function exercise(call, origin, m) {
   m.scans.A.state = 'stopped'; m.blockReads = false; m.reads.splice(0).forEach(release => release())
   await wait(`!q('${top}') && q('${modal} h2')?.textContent === '扫描已停止' && q('${head} .badge')?.textContent.includes('已停止')`)
   ok('停止后终态：任务条消失，任务页弹「扫描已停止」结果弹窗')
-  await click(modal, '返回扫描中心'); await delay(300)
-  // 二分：鼠标点击后 hash 未变时，直接调用按钮上的 Vue onClick，区分「鼠标事件没到」与「emit('back') 链路断」
-  if (!(await evaluate(`location.hash === '#scan'`))) {
-    const viaHandler = await evaluate(`(async () => { const b = all('${modal} button').find(x => x.innerText.trim() === '返回扫描中心'); if (!b) return 'no-button'; const fn = b.__vnode?.props?.onClick; if (!fn) return 'no-handler'; try { fn(); await new Promise(r => setTimeout(r, 200)); return location.hash } catch (e) { return 'threw: ' + (e?.message || e) } })()`)
-    console.error('VIA-HANDLER:', viaHandler)
-  }
-  await wait(`${closed} && location.hash === '#scan' && q('${panel}')?.innerText.includes('当前没有扫描任务')`)
+  await closeResult()
+  await wait(`q('${panel}')?.innerText.includes('当前没有扫描任务')`)
   ok('结果弹窗「返回扫描中心」回到发起页，当前任务区空闲')
 
   // 场景：B 的停止确认框还开着时，活动任务被换成 C；确认框里的停止只能发给 B，不能发给 C
   await click(quick, '开始扫描'); await wait(`location.hash === '#scan/B' && btn('${head}','停止')`)
   await click(head, '停止'); await wait(`q('${modal}')`)
-  m.scans.B.state = 'completed'; m.start('C')
-  await wait(`q('${top}')?.innerText.includes('C')`)  // overview 轮询到 activeScanId=C → 任务条切到 C
-  await click(modal, '停止扫描'); await wait(closed)
-  assert.deepEqual(m.actions, ['A:pause', 'A:stop']); ok('旧任务确认框跨任务切换未向新任务发送停止')
-  // 跳到 C 的任务页再停止；C 已完成 → 后端 409，确认框与任务条均应消失，且本页弹「未发现威胁」结果弹窗
+  m.scans.B.state = 'completed'; m.start(m.nextId())
+  // overview 轮询到 activeScanId=C：顶栏任务条重新出现（B 终态后曾消失）；selectActive(C) 补读 B 拿到终态 → B 本页弹结果弹窗（确认框被取代）
+  await wait(`btn('${top}','详情') && q('${modal} h2')?.textContent === '未发现威胁'`)
+  // B 的停止确认框已被结果弹窗取代；没有任何途径再向 C 误发 B 的停止
+  assert.deepEqual(m.actions, ['A:pause', 'A:stop']); ok('旧任务确认框随 B 终态被结果弹窗取代，未向新任务发送停止')
+  await closeResult(); await wait(`location.hash === '#scan'`)
+  // 回到发起页再进 C 的任务页；C 已完成 → 后端 409 → 确认框消失、任务条消失，本页弹「未发现威胁」结果弹窗
   await click(top, '详情'); await wait(`location.hash === '#scan/C' && btn('${head}','停止')`)
   await click(head, '停止'); await click(modal, '停止扫描')
-  await wait(`${closed} && !q('${top}')`); assert.deepEqual(m.actions, ['A:pause', 'A:stop', 'C:stop'])
-  ok('当前任务停止收到终态 409 后确认框与任务条均消失')
+  await wait(`!q('${top}') && q('${modal} h2')?.textContent === '未发现威胁'`); assert.deepEqual(m.actions, ['A:pause', 'A:stop', 'C:stop'])
+  ok('当前任务停止收到终态 409 后确认框与任务条均消失，本页弹结果弹窗')
   await closeResult(); ok('C 完成后本页弹「未发现威胁」，「返回扫描中心」回到发起页')
-
   // 跨页终态通知（sticky toast）：在发起页发起 → 立刻切到总览 → 任务完成 → 总览右下出现不自动消失的 toast，点「查看」跳回任务页
-  await click(quick, '开始扫描'); await wait(`location.hash === '#scan/B'`)
+  await click(quick, '开始扫描'); await wait(`location.hash === '#scan/D'`)
   await click('.primary-nav', '总览'); await wait(`location.hash === '#home'`)
-  m.scans.B.state = 'completed'; m.scans.B.detectedFiles = 2; m.active = null
+  m.scans.D.state = 'completed'; m.scans.D.detectedFiles = 2; m.active = null
   await wait(`q('#toasts .toast.sticky')?.innerText.includes('发现 2 个威胁')`)
   ok('跨页终态：总览出现 sticky toast「发现 2 个威胁」')
   await delay(4200); assert.ok(await evaluate(`!!q('#toasts .toast.sticky')`), 'sticky toast 不应自动消失（用户选 A）')
-  await click('#toasts .toast.sticky', '查看'); await wait(`location.hash === '#scan/B' && !q('#toasts .toast.sticky')`)
+  await click('#toasts .toast.sticky', '查看'); await wait(`location.hash === '#scan/D' && !q('#toasts .toast.sticky')`)
   assert.ok(!(await evaluate(`q('${modal}')`)), '从 toast 进入已完成任务页只读，不再弹结果弹窗')
   ok('toast「查看」跳回任务页并清掉 toast；已完成任务页只读不弹窗')
 }

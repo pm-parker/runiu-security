@@ -27,13 +27,6 @@ export function closeModal() {
 
 /** 对话框空闲（无 open 且无在飞确认）时 resolve；否则等 closeModal / 留框后 resolve。
  *  用于「后台到达的终态弹窗」——不能在另一个确认框的 POST 还在飞时抢开，否则确认框的收尾 closeModal 可能把刚开的结果弹窗关掉。 */
-export function whenDialogIdle() {
-  if (!dlg.open && !dlg.busy) return Promise.resolve()
-  return new Promise((resolve) => {
-    const stop = watch(dlg, () => { if (!dlg.open && !dlg.busy) { stop(); resolve() } }, { flush: 'sync' })
-  })
-}
-
 function openModal(o) {
   owner++
   if (!dlg.open) dlg._focusBack = focusHooks.get()
