@@ -73,6 +73,22 @@ build() {
   [ -f app/ui/index.html ] && [ -d app/ui/assets ] || { echo "app/ui 缺 Vue 构建产物（先 cd ui-src && npm run build）" >&2; exit 1; }
   # 版本号随包：server /api/health 读 app/VERSION（飞牛不把 manifest 装进应用目录）
   printf '%s\n' "$VER" > app/VERSION
+  # 飞牛应用中心把 manifest 字段存进 varchar 列，changelog 上限 500 **字节**（不是字符：4.2.25 实测 443 字符/1122 字节在
+  # install 46% 处报 "value too long for type character varying(500)"，包都传完了才挂）。本地提前拦。
+  python3 - "$FPK/manifest" <<'PY'
+import re, sys
+man = open(sys.argv[1], encoding="utf-8").read()
+bad = []
+for k in ("changelog", "desc", "display_name"):
+    m = re.search(rf"^{k}\s*=\s*(.+)$", man, re.M)
+    if not m:
+        continue
+    n = len(m.group(1).strip().strip('"').encode("utf-8"))
+    if n > 500:
+        bad.append(f"{k}={n}B")
+if bad:
+    sys.exit("manifest 字段超飞牛 500 字节上限 → 安装会失败：" + " ".join(bad))
+PY
   # 构建时间随包：关于页「构建于」读 app/BUILD_TIME。fnpack build 原样打 app/ 目录，不会像 pack-fpk.py 那样注入，
   # 必须在这里写当前时间，否则 .gitignore 了但残留的旧文件会被带进包（4.2.25 实测带到 12-17 的旧值）
   date -u +%Y-%m-%dT%H:%M:%SZ > app/BUILD_TIME
