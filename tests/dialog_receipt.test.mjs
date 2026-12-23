@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 // vue 装在 ui-src/node_modules，dialog.js 从 ui-src/src/ 解析得到
-const { dlg, confirm, closeModal, _dlgConfirm, focusHooks } = await import('../ui-src/src/dialog.js')
+const { dlg, confirm, closeModal, modal, whenDialogIdle, _dlgConfirm, focusHooks } = await import('../ui-src/src/dialog.js')
 
 async function run(cb) {
   confirm({ title: 't', body: 'b', onConfirm: cb })
@@ -74,4 +74,34 @@ test('焦点：打开时记录、关框时恢复；失败留框不恢复焦点�
     assert.deepEqual(restored, [], '留框时不能把焦点拉回背后的按钮')
     closeModal(); assert.deepEqual(restored, ['BTN'])
   } finally { focusHooks.get = () => null; focusHooks.restore = () => {} }
+})
+
+/* 终态结果弹窗不能在「停止」确认框的 POST 还在飞时抢开（否则确认框收尾的 closeModal 会把结果弹窗关掉，
+   用户看到的就是「弹窗突然没了」）。whenDialogIdle：空闲立即 resolve；open/busy 时等到两者都清。 */
+test('whenDialogIdle：空闲时立即 resolve', async () => {
+  let done = false
+  whenDialogIdle().then(() => { done = true }); await Promise.resolve()
+  assert.equal(done, true)
+})
+test('whenDialogIdle：确认框在飞时等待，closeModal 后才 resolve；留框（返回 false）继续等', async () => {
+  let release, done = false
+  confirm({ title: 't', body: 'b', onConfirm: () => new Promise((r) => { release = r }) })
+  const pending = _dlgConfirm()
+  whenDialogIdle().then(() => { done = true })
+  await new Promise((r) => setImmediate(r)); assert.equal(done, false, 'busy 期间不得 resolve')
+  release(); await pending
+  await new Promise((r) => setImmediate(r)); assert.equal(done, true, '关框后 resolve')
+  // 留框：onConfirm 返回 false → open 仍为 true，要等到真正 closeModal
+  let done2 = false
+  await run(async () => false)
+  whenDialogIdle().then(() => { done2 = true })
+  await new Promise((r) => setImmediate(r)); assert.equal(done2, false, '留框时继续等')
+  closeModal(); await new Promise((r) => setImmediate(r)); assert.equal(done2, true)
+})
+test('whenDialogIdle：纯 modal（无 busy）打开期间也要等到关闭', async () => {
+  let done = false
+  modal({ title: 'x', body: 'y' })
+  whenDialogIdle().then(() => { done = true })
+  await new Promise((r) => setImmediate(r)); assert.equal(done, false)
+  closeModal(); await new Promise((r) => setImmediate(r)); assert.equal(done, true)
 })

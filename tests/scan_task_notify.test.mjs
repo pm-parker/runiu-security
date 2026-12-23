@@ -24,10 +24,11 @@ function setup(propsId, { last = null, current = null, get } = {}) {
   const api = { get: get || (async () => ({ ok: true, data: { id: propsId, state: 'running', detectedFiles: 0 } })), post: async () => ({ ok: false }) }
   const useList = () => ({ items: [], loading: false, err: '', refreshFailed: '', load: async () => {} })
   const router = { goto: (...a) => calls.goto.push(a) }
+  const dialog = { whenDialogIdle: () => Promise.resolve() }
   const exposed = {}
   const onMountedFns = []
   const vueShim = { ...vue, defineProps: () => ({ id: propsId }), defineEmits: () => () => {}, defineExpose: (o) => Object.assign(exposed, o), onMounted: (fn) => onMountedFns.push(fn), onBeforeUnmount: () => {}, nextTick: (fn) => fn ? fn() : Promise.resolve() }
-  const scopeRun = scope.run(() => runInNewContext(script + '\n;({ showResult, rescan, task, detections })', { ...vueShim, URLSearchParams, console, ...core, ...api, ...scanOutcome, useList, goto: router.goto, Ic: {}, Badge: {}, Empty: {}, props: { id: propsId } }))
+  const scopeRun = scope.run(() => runInNewContext(script + '\n;({ showResult, rescan, task, detections })', { ...vueShim, URLSearchParams, console, ...core, ...api, ...scanOutcome, useList, goto: router.goto, whenDialogIdle: dialog.whenDialogIdle, Ic: {}, Badge: {}, Empty: {}, props: { id: propsId } }))
   onMountedFns.forEach((fn) => fn())
   return { calls, store, scope, api, ...scopeRun, async flush() { await new Promise((r) => setImmediate(r)) } }
 }

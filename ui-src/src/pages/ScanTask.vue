@@ -8,6 +8,7 @@
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { store, hasEngine, num, fmt, fmtDur, MODE_LABEL, SCAN_STATE_LABEL, ENGINE_LABEL, SOURCE_LABEL, DISPOSITION_LABEL, scanTerminal, refreshActive, onPoll, startedScan, scanCommandText, scanControl, scanControlHint, modal, closeModal, toast, dismissToastKey, esc } from '../core.js'
 import { get, post } from '../api.js'
+import { whenDialogIdle } from '../dialog.js'
 import { coverageNotice, progressOf, outcomeOf, OUTCOME_LABEL } from '../scanOutcome.js'
 import { useList } from '../useList.js'
 import { goto } from '../router.js'
@@ -129,7 +130,10 @@ watch(() => store.tasks.last, (l) => {
   if (store.tasks.seen.includes(key)) return
   store.tasks.seen.push(key)
   if (store.tasks.seen.length > 50) store.tasks.seen.shift()
-  if (key === props.id) { void nextTick(() => showResult(l)) }
+  if (key === props.id) {
+    // 终态可能在「停止」确认框的 POST 还在飞时到达：等对话框空闲再弹，避免被确认框收尾的 closeModal 关掉
+    void whenDialogIdle().then(() => { if (String(props.id) === key) showResult(l) })
+  }
   else {
     const o = outcomeOf(l)
     const text = o === 'clean' ? `${MODE_LABEL[l.mode] || '扫描'}完成，未发现威胁`

@@ -1,7 +1,7 @@
 /** 对话框状态机（纯逻辑，node 可直接 import 测试）。
  *  DOM 副作用（document.activeElement / focus）通过 focusBack 钩子注入，默认空操作。
  *  U2 契约：_dlgConfirm 按 onConfirm 的返回值决定关框——返回 false 留框+error，抛出留框+error，其他关框。 */
-import { reactive } from 'vue'
+import { reactive, watch } from 'vue'
 
 export const dlg = reactive({
   open: false, title: '', eyebrow: '', body: '', footer: '', actions: [], danger: false,
@@ -23,6 +23,15 @@ export function closeModal() {
   const b = dlg._focusBack
   dlg._focusBack = null
   if (b) focusHooks.restore(b)
+}
+
+/** 对话框空闲（无 open 且无在飞确认）时 resolve；否则等 closeModal / 留框后 resolve。
+ *  用于「后台到达的终态弹窗」——不能在另一个确认框的 POST 还在飞时抢开，否则确认框的收尾 closeModal 可能把刚开的结果弹窗关掉。 */
+export function whenDialogIdle() {
+  if (!dlg.open && !dlg.busy) return Promise.resolve()
+  return new Promise((resolve) => {
+    const stop = watch(dlg, () => { if (!dlg.open && !dlg.busy) { stop(); resolve() } }, { flush: 'sync' })
+  })
 }
 
 function openModal(o) {
