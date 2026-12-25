@@ -870,7 +870,7 @@ class Engine:
         elif not av_live:
             # 引擎开着但 clamd 不在：必须计数。否则实时扫描静默退化到启发式+YARA，
             # 调用方无从得知 AV 段实际没跑（#3 C1 真机锚点）。
-            ctl.av_errors += 1
+            ctl.note_av_error("unavailable")
             if not ctl.av_error:   # 引擎整体不可用（没装/标不可用）不补查，补了也没用；只有「暂时不在」的才补
                 ctl.av_pending.append(p)
         if av_live:
@@ -899,7 +899,7 @@ class Engine:
             elif verdict == "skipped":
                 ctl.av_skipped += 1
             else:
-                ctl.av_errors += 1
+                ctl.note_av_error("scan:" + str(sig))
             if verdict == "infected":
                 pua = clamd.is_pua(sig)
                 thirdparty = (not pua) and _is_thirdparty_sig(sig)
@@ -1184,6 +1184,8 @@ class Control:
         self.av_checked = 0           # 经 ClamAV 检查的文件数
         self.av_errors = 0
         self.av_error = ""
+        # av_errors 的错误类型直方图（sig 前 60 字）。没有它 av_errors 只是个数字，实机 1248 个错全靠猜。
+        self.av_error_kinds = {}   # {kind: count}
         self.av_pending = []          # clamd 不在而没跑 AV 段的路径（文件可读，引擎冷启动窗口落地）→ AV 就绪后补查
         self.av_skipped = 0
         self.yara_skipped = 0
@@ -1220,10 +1222,16 @@ class Control:
         if key in self.timings:
             self.timings[key] = round(self.timings[key] + seconds, 3)
 
+    def note_av_error(self, kind):
+        """记一次 AV 段错误及其类型。kind 用 clamd 响应原文前缀，便于直方图聚合。"""
+        self.av_errors += 1
+        k = (kind or "").strip()[:60] or "(空)"
+        self.av_error_kinds[k] = self.av_error_kinds.get(k, 0) + 1
+
     def identity_failed(self, path, av=False):
         self.identity_errors += 1
         if av:
-            self.av_errors += 1
+            self.note_av_error("identity_changed")
         self.yara_skipped += 1
 
     def yara_failed(self, path, reason):
@@ -1334,7 +1342,7 @@ class Control:
             "progress_known": progress is not None,
             "av_skipped": self.av_skipped, "yara_skipped": self.yara_skipped, "av_error": self.av_error,
             "identity_errors": self.identity_errors,
-            "av_checked": self.av_checked, "av_errors": self.av_errors,
+            "av_checked": self.av_checked, "av_errors": self.av_errors, "av_error_kinds": dict(self.av_error_kinds),
             "yara_checked": self.yara_checked, "yara_errors": self.yara_errors, "yara_error": self.yara_error,
             "kvrt_requested": self.kvrt_requested, "kvrt_attempted": self.kvrt_attempted,
             "kvrt_unknown": self.kvrt_unknown, "kvrt_coverage": self.kvrt_coverage, "kvrt_skipped": self.kvrt_skipped,
