@@ -427,6 +427,7 @@ class Engine:
         self.rules = Rules(data_dir)
         self.active = None     # 当前扫描的 Control
         self.lock = threading.Lock()
+        self._updates = 0      # 进行中的病毒库/规则更新数（update_all / av_update / yara_update 各 +1/-1）
         self.av_unavailable = ""   # ClamAV 不可用原因（展示给用户，不夸大）
         self.yara_unavailable = ""  # YARA-X 不可用原因
         # 持久缓存（m11723：已扫过的文件重扫加速）。设计：docs/2026-12-19-scan-cache.md
@@ -513,14 +514,44 @@ class Engine:
     def busy(self):
         """有扫描在跑（含 loading / paused / kvrt 阶段，不含已终态）。病毒库/规则更新的唯一互斥依据：
         更新期间 clamd.reload() 会让 clamd 短暂拒服务（ConcurrentDatabaseReload no），扫描中途更新 = 剩余文件全部
-        av_errors 静默退化；KVRT deploy 换二进制也会打断在跑的批次。单向依赖：更新方尊重引擎状态，引擎不感知更新。"""
-        ctl = self.active
-        return ctl is not None and not ctl.done
+        av_errors 静默退化；KVRT deploy 换二进制也会打断在跑的批次。
+
+        互斥的 check-and-set 两边都收口到 Engine 这一把锁：更新方走 begin_update()，扫描方走 start()。
+        各自在自己原有的 running 标志锁之外不再单独读 busy（5c65281 的 TOCTOU：busy 在锁外读、running 在另一把锁里设，
+        两边都不回头复查，扫描能在更新刚起步时插进去）。"""
+        with self.lock:
+            ctl = self.active
+            return ctl is not None and not ctl.done
+
+    @property
+    def updating(self):
+        """有病毒库/规则更新在进行（供 UI / start_scan 预检展示用；真正的门控在 start() 里，与 active 同锁原子）。"""
+        with self.lock:
+            return self._updates > 0
+
+    def begin_update(self):
+        """更新方申请互斥。原子：有扫描在跑 → False（不计数）；否则 _updates += 1 → True。
+        调用方必须在 finally 里 end_update()。与 start() 共用 self.lock，所以「更新刚起步、扫描同时插进来」
+        两个方向都只会有一个赢。"""
+        with self.lock:
+            ctl = self.active
+            if ctl is not None and not ctl.done:
+                return False
+            self._updates += 1
+            return True
+
+    def end_update(self):
+        with self.lock:
+            self._updates = max(0, self._updates - 1)
 
     def start(self, roots, opts, on_progress=None, on_finding=None, scan_id=None):
-        """启动扫描（非阻塞）。返回 Control。同时间只允许一个扫描。"""
+        """启动扫描（非阻塞）。返回 Control；有扫描在跑或有更新在进行 → None。
+        更新门控在此与 active 同锁判定，而不是靠 start_scan 预检：预检与真正的 start 之间有几十 ms 的建任务/写盘窗口，
+        更新能在这个窗口里 begin_update()，所以最终裁决必须在锁内。"""
         with self.lock:
             if self.active and not self.active.done:
+                return None
+            if self._updates > 0:
                 return None
             ctl = Control(roots, opts, on_progress, on_finding, engine=self, scan_id=scan_id)
             self.active = ctl

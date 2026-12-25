@@ -600,8 +600,10 @@ def start_scan(mode, paths=None, uid=None, source="manual", extra_opts=None, dir
     with _lock:
         if _ctl and not _ctl.done:
             return False, "已有扫描在进行中", _tasks.active()
-        # 反向互斥：病毒库/规则更新中不开新扫描（更新期间 clamd.reload 拒服务 → 一开扫就 av_errors 静默退化）
-        if _upd_state["running"] or _av_update_state["running"]:
+        # 反向互斥预检：病毒库/规则更新中不开新扫描（更新期间 clamd.reload 拒服务 → 一开扫就 av_errors 静默退化）。
+        # 只是给用户一个准确的拒绝理由；真正原子裁决在 Engine.start() 锁内（_updates>0 → None → 「引擎忙」），
+        # 这里预检通过后、start 之前若刚好有更新起步，由锁内那遍兜住。
+        if _engine.updating:
             return False, "病毒库/规则更新中，完成后再开始扫描", _tasks.active()
         if mode == "custom":
             if not paths:
@@ -650,6 +652,8 @@ def start_scan(mode, paths=None, uid=None, source="manual", extra_opts=None, dir
             _tasks.finish(task["id"], "failed", error={"code": "ENGINE_START_FAILED", "message": "启动扫描失败"})
             raise
         if _ctl is None:
+            # 包含「预检通过后、start 之前刚好有更新起步」的窗口（Engine.start 锁内裁决）。统一报「引擎忙」，
+            # 前端 retryable；不再区分是扫描还是更新，二者用户动作相同：等一下再试。
             _tasks.finish(task["id"], "failed", error={"code": "ENGINE_BUSY", "message": "引擎忙", "retryable": True})
             return False, "引擎忙", None
         _ctl.on_pause = _on_pause_state
@@ -1468,11 +1472,15 @@ def yara_status():
 def yara_update(source="manual"):
     """同步触发 yara-forge 规则更新（下载 + yr compile）。与 av_update 不同，这里在调用线程里跑完，
     前端用轮询 yara_status().update.running 看进度。返回 (ok, info)。"""
-    if _engine.busy:
+    if not _engine.begin_update():
         return False, {"error": "扫描进行中，完成后再更新", "code": "SCAN_IN_PROGRESS"}
     if not engine_yara.available():
+        _engine.end_update()
         return False, {"error": "YARA-X 引擎未安装（应用包内缺少 yr）"}
-    ok, info = engine_yara.update()
+    try:
+        ok, info = engine_yara.update()
+    finally:
+        _engine.end_update()
     if ok:
         _append_history({"kind": "yara_update", "source": source, **info})
         # B1-⑤：规则变了，旧 clean 结论（YARA 无命中段）不再成立。realtime 无 _sync 兜底，显式清。
@@ -1550,12 +1558,14 @@ def update_all(source="manual"):
     """统一检查并更新 ClamAV + YARA-X + Kaspersky（已开启时）。异步：返回 (started, state_snapshot)；前端轮询 /api/update/status。
     已有更新在跑则拒绝（避免双拉）。m08788 ③：一次更新只在 history 记一条合并事件（kind=update_all），
     含每个引擎/库的结果；不再逐引擎写 av_update/yara_update/kvrt_update。"""
-    if _engine.busy:
+    if not _engine.begin_update():
         return False, dict(_upd_state, blockedBy="scan")
     with _upd_lock:
         if _upd_state["running"]:
+            _engine.end_update()
             return False, dict(_upd_state)
         if _av_update_state["running"] or engine_yara.status().get("update", {}).get("running"):
+            _engine.end_update()
             return False, dict(_upd_state)
         _upd_state.update(running=True, started=int(time.time()), finished=None, stage="prepare", engines={}, summary="")
         snap = dict(_upd_state)
@@ -1650,6 +1660,8 @@ def update_all(source="manual"):
             except Exception:  # noqa: BLE001 - 兑底路径不能再抛，否则线程带异常退出
                 traceback.print_exc()
             _upd_set(running=False, finished=int(time.time()), stage="done", summary="更新失败：" + str(e)[:160])
+        finally:
+            _engine.end_update()
 
     NamedThread(target=run_guarded, daemon=True, name="update-all").start()
     return True, snap
@@ -1666,12 +1678,14 @@ def update_all_status():
 
 def av_update(source="manual"):
     """异步触发 freshclam。返回 (ok, msg)。同步去重：已有更新在跑则拒绝。"""
-    if _engine.busy:
+    if not _engine.begin_update():
         return False, "扫描进行中，完成后再更新"
     with _av_lock:
         if _av_update_state["running"]:
+            _engine.end_update()
             return False, "病毒库更新已在进行中"
         if not clamd.available():
+            _engine.end_update()
             return False, "ClamAV 引擎未安装（应用包内缺少 clamd/freshclam）"
         _av_update_state.update(running=True, started=int(time.time()), finished=None, log=[])
         was_running = clamd.ping()
@@ -1707,6 +1721,7 @@ def av_update(source="manual"):
             # 兑底：上面任何一步（history 写入、reload）抛了，running 也必须回 False，否则之后所有更新被 409 拒绝只能重启
             with _av_lock:
                 _av_update_state["running"] = False
+            _engine.end_update()
 
     NamedThread(target=_run, daemon=True, name="av-update").start()
     return True, "已开始更新"
@@ -1725,21 +1740,23 @@ def _av_housekeeping():
             s = settings()
             now = time.localtime()
             hhmm = time.strftime("%H:%M", now)
-            # ClamAV 病毒库。扫描中不消耗 last_day：循环 30s 一拍，扫描结束后同一分钟内仍会重试，不会拖到明天
-            if s.get("av_auto_update", True) and s.get("engine_av", True) and hhmm == s.get("av_update_time", "03:30") and last_day != now.tm_yday:
-                if not _engine.busy:
+            # ClamAV 病毒库。扫描中不消耗 last_day；窗口用「≥ 设定时刻且今天未跑」而非严格等号，
+            # 扫描 03:29→03:35 跨过设定点也能在结束后的下一拍补跑（严格等号 + 30s 节拍只有 2 拍，扫描不结束就拖到明天）。
+            # last_day 只在 av_update() 真正返回 ok 时才记：它可能因 busy / 已在跑 / 引擎未安装返回 False，不能白吃当天配额。
+            av_t = s.get("av_update_time", "03:30")
+            if s.get("av_auto_update", True) and s.get("engine_av", True) and hhmm >= av_t and last_day != now.tm_yday:
+                if av_update(source="schedule")[0]:
                     last_day = now.tm_yday
-                    av_update(source="schedule")
             # YARA 规则：首次启动（库为空）在服务起来 2 分钟后自动拉一次，之后按点定时
             if s.get("engine_yara", True) and engine_yara.available():
                 if not _yara_bootstrapped[0]:
                     _yara_bootstrapped[0] = True
                     if not engine_yara.db_ready():
                         threading.Timer(120, yara_update, kwargs={"source": "bootstrap"}).start()
-                if s.get("yara_auto_update", True) and hhmm == s.get("yara_update_time", "03:45") and _yara_last_day[0] != now.tm_yday:
-                    if not _engine.busy:
+                ya_t = s.get("yara_update_time", "03:45")
+                if s.get("yara_auto_update", True) and hhmm >= ya_t and _yara_last_day[0] != now.tm_yday:
+                    if yara_update(source="schedule")[0]:
                         _yara_last_day[0] = now.tm_yday
-                        yara_update(source="schedule")
             idle = int(s.get("av_idle_stop_min", 30))
             if idle > 0 and clamd.ping() and not (_ctl and not _ctl.done) and not _av_update_state["running"]:
                 if time.monotonic() - _av_last_used[0] > idle * 60:
