@@ -484,7 +484,7 @@ def _on_progress(snap):
                                   "yara_checked", "yara_errors", "yara_skipped", "yara_error",
                                   "kvrt_checked", "kvrt_errors", "kvrt_error", "kvrt_requested", "kvrt_attempted",
                                   "kvrt_unknown", "kvrt_coverage", "kvrt_skipped",
-                                  "cache_checked", "cache_hits", "cache_misses") if k in snap}
+                                  "cache_checked", "cache_hits", "cache_misses", "timings") if k in snap}
     # 同步扫描任务（契约 /scans）：运行期计数每 0.5s 落一次；终态由 finish() 一次性写入
     tid = snap.get("scan_id") or _current_task_id()
     if tid:
@@ -600,6 +600,9 @@ def start_scan(mode, paths=None, uid=None, source="manual", extra_opts=None, dir
     with _lock:
         if _ctl and not _ctl.done:
             return False, "已有扫描在进行中", _tasks.active()
+        # 反向互斥：病毒库/规则更新中不开新扫描（更新期间 clamd.reload 拒服务 → 一开扫就 av_errors 静默退化）
+        if _upd_state["running"] or _av_update_state["running"]:
+            return False, "病毒库/规则更新中，完成后再开始扫描", _tasks.active()
         if mode == "custom":
             if not paths:
                 return False, "未选择扫描目录", None
@@ -1465,6 +1468,8 @@ def yara_status():
 def yara_update(source="manual"):
     """同步触发 yara-forge 规则更新（下载 + yr compile）。与 av_update 不同，这里在调用线程里跑完，
     前端用轮询 yara_status().update.running 看进度。返回 (ok, info)。"""
+    if _engine.busy:
+        return False, {"error": "扫描进行中，完成后再更新", "code": "SCAN_IN_PROGRESS"}
     if not engine_yara.available():
         return False, {"error": "YARA-X 引擎未安装（应用包内缺少 yr）"}
     ok, info = engine_yara.update()
@@ -1545,6 +1550,8 @@ def update_all(source="manual"):
     """统一检查并更新 ClamAV + YARA-X + Kaspersky（已开启时）。异步：返回 (started, state_snapshot)；前端轮询 /api/update/status。
     已有更新在跑则拒绝（避免双拉）。m08788 ③：一次更新只在 history 记一条合并事件（kind=update_all），
     含每个引擎/库的结果；不再逐引擎写 av_update/yara_update/kvrt_update。"""
+    if _engine.busy:
+        return False, dict(_upd_state, blockedBy="scan")
     with _upd_lock:
         if _upd_state["running"]:
             return False, dict(_upd_state)
@@ -1652,11 +1659,15 @@ def update_all_status():
     with _upd_lock:
         st = dict(_upd_state)
         st["engines"] = {k: dict(v) for k, v in _upd_state["engines"].items()}
+    # 扫描中不能更新（见 Engine.busy）：UI 据此置灰按钮，不靠用户点了才发现被拒
+    st["blockedBy"] = "scan" if _engine.busy else None
     return st
 
 
 def av_update(source="manual"):
     """异步触发 freshclam。返回 (ok, msg)。同步去重：已有更新在跑则拒绝。"""
+    if _engine.busy:
+        return False, "扫描进行中，完成后再更新"
     with _av_lock:
         if _av_update_state["running"]:
             return False, "病毒库更新已在进行中"
@@ -1714,10 +1725,11 @@ def _av_housekeeping():
             s = settings()
             now = time.localtime()
             hhmm = time.strftime("%H:%M", now)
-            # ClamAV 病毒库
+            # ClamAV 病毒库。扫描中不消耗 last_day：循环 30s 一拍，扫描结束后同一分钟内仍会重试，不会拖到明天
             if s.get("av_auto_update", True) and s.get("engine_av", True) and hhmm == s.get("av_update_time", "03:30") and last_day != now.tm_yday:
-                last_day = now.tm_yday
-                av_update(source="schedule")
+                if not _engine.busy:
+                    last_day = now.tm_yday
+                    av_update(source="schedule")
             # YARA 规则：首次启动（库为空）在服务起来 2 分钟后自动拉一次，之后按点定时
             if s.get("engine_yara", True) and engine_yara.available():
                 if not _yara_bootstrapped[0]:
@@ -1725,8 +1737,9 @@ def _av_housekeeping():
                     if not engine_yara.db_ready():
                         threading.Timer(120, yara_update, kwargs={"source": "bootstrap"}).start()
                 if s.get("yara_auto_update", True) and hhmm == s.get("yara_update_time", "03:45") and _yara_last_day[0] != now.tm_yday:
-                    _yara_last_day[0] = now.tm_yday
-                    yara_update(source="schedule")
+                    if not _engine.busy:
+                        _yara_last_day[0] = now.tm_yday
+                        yara_update(source="schedule")
             idle = int(s.get("av_idle_stop_min", 30))
             if idle > 0 and clamd.ping() and not (_ctl and not _ctl.done) and not _av_update_state["running"]:
                 if time.monotonic() - _av_last_used[0] > idle * 60:
@@ -2256,7 +2269,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/update/all":
                 started, st = update_all(source="manual")
                 if not started:
-                    return self._json({"ok": False, "message": "更新已在进行中", "update": st}, HTTPStatus.CONFLICT)
+                    msg = "扫描进行中，完成后再更新" if st.get("blockedBy") == "scan" else "更新已在进行中"
+                    return self._json({"ok": False, "message": msg, "update": st}, HTTPStatus.CONFLICT)
                 return self._json({"ok": True, "message": "已开始检查更新", "update": st})
             if path == "/api/av/update":
                 ok, msg = av_update(source="manual")

@@ -250,7 +250,7 @@ def serialize_scan(srv, t):
                         if k in ("identity_errors", "av_checked", "av_errors", "av_skipped", "yara_checked", "yara_errors", "yara_skipped",
                                  "kvrt_checked", "kvrt_errors", "kvrt_requested", "kvrt_attempted",
                                  "kvrt_unknown", "kvrt_coverage", "kvrt_skipped",
-                                 "cache_checked", "cache_hits", "cache_misses")},
+                                 "cache_checked", "cache_hits", "cache_misses", "timings")},
         "snapshot": snap,
         "pendingAction": "pause" if state == "running" and (live or {}).get("pausing") else None,
         "error": t.get("error"),
@@ -1150,6 +1150,7 @@ def definitions(srv):
         "installedAt": rfc3339(installed_at),
         "lastCheckedAt": rfc3339(_defs_last_check.get("ts")) if _defs_last_check.get("ts") else None,
         "activeInstallJobId": job_id or (None if not running.get("running") else (running.get("job_id") or None)),
+        "blockedBy": running.get("blockedBy"),   # 'scan'：扫描进行中，安装会被拒；UI 据此置灰并说明原因
         "engines": engines,
         "dbVersion": {"daily": daily, "main": str(av.get("main") or "")},
     }
@@ -1229,12 +1230,14 @@ def install_definitions(srv, body):
         job = {"id": jid, "state": "queued", "version": version, "requestedVersion": requested, "progressPercent": 0,
                "createdAt": rfc3339(time.time()), "finishedAt": None, "error": None}
         _install_jobs[jid] = job
-    ok, _ = srv.update_all(source="manual")
+    ok, st = srv.update_all(source="manual")
     if not ok:
         # 更新器忙：先丢掉自己这条 queued job，再找真正在跑的那条（否则会找到自己）
         with _defs_lock:
             _install_jobs.pop(jid, None)
             busy = next((j for j in _install_jobs.values() if j["state"] in ("queued", "running")), None)
+        if isinstance(st, dict) and st.get("blockedBy") == "scan":
+            err("SCAN_IN_PROGRESS", "扫描进行中，完成后再更新", 409)
         err("UPDATE_BUSY", "更新器忙，请稍后重试", 409, jobId=busy["id"] if busy else None)
     srv._append_history({"kind": "definitions", "job": jid, "version": version})
 

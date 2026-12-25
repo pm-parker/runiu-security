@@ -19,6 +19,8 @@ let disposed = false, generation = 0, loading = false
 const recentLogs = computed(() => (logs.value.items || []).slice(0, 2))   // 只保留最新两条
 const anyUpdateAvailable = computed(() => [...engineRows.value, ...dbRows.value].some((e) => e?.updateAvailable === true))
 const checkFailed = computed(() => !!check.value?.error)   // #71：检查失败 ≠ 已是最新，必须如实提示
+// 扫描进行中不得重载病毒库（clamd reload 期间拒服务 → 剩余文件静默退化到启发式）。检查仍可做（只读上游），安装被拒
+const scanBusy = computed(() => defs.value?.blockedBy === 'scan')
 // 引擎 = 可执行程序（有版本号，可升级）；病毒库 = 签名/规则数据。Kaspersky 是后者（用户 m08306：卡巴斯基也算一种病毒库）
 const engineRows = computed(() => {
   const eng = defs.value?.engines || {}
@@ -67,6 +69,7 @@ async function updateAll() {
 }
 async function install() {
   if (disposed || checking.value || job.value) return   // follow() 在 post 返回后才置 job，这里必须用 checking 做同步锁
+  if (scanBusy.value) { toast('扫描进行中，暂不能更新病毒库。等扫描结束后再试', 'warn'); return }
   generation++; loading = false
   checking.value = true
   try {
@@ -125,6 +128,7 @@ function showLog(l) {
     </div>
     <!-- #71：检查失败 ≠ 已是最新。不能因为回包不完整就显示「最新」或什么都不显示。 -->
     <div v-if="checkFailed" class="ops-note warn"><Ic k="alert" :n="16" /><span>检查失败：{{ check.error?.message || '上游不可达' }}。这不代表已是最新版本，请稍后重试。</span></div>
+    <div v-else-if="scanBusy" class="ops-note"><Ic k="shield" :n="16" /><span>扫描进行中：可以检查更新，但病毒库和引擎要等扫描结束后才能安装（避免扫描中途重载）。</span></div>
 
     <Empty v-if="!defs && loading" title="加载中" />
     <template v-else>

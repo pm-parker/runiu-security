@@ -509,6 +509,14 @@ class Engine:
         self.yara_unavailable = ""
         return True, ""
 
+    @property
+    def busy(self):
+        """有扫描在跑（含 loading / paused / kvrt 阶段，不含已终态）。病毒库/规则更新的唯一互斥依据：
+        更新期间 clamd.reload() 会让 clamd 短暂拒服务（ConcurrentDatabaseReload no），扫描中途更新 = 剩余文件全部
+        av_errors 静默退化；KVRT deploy 换二进制也会打断在跑的批次。单向依赖：更新方尊重引擎状态，引擎不感知更新。"""
+        ctl = self.active
+        return ctl is not None and not ctl.done
+
     def start(self, roots, opts, on_progress=None, on_finding=None, scan_id=None):
         """启动扫描（非阻塞）。返回 Control。同时间只允许一个扫描。"""
         with self.lock:
@@ -546,7 +554,9 @@ class Engine:
             # 卡巴斯基引擎（方案 P1）：独立阶段，在 ClamAV / YARA-X 之后对全量文件跑一遍
             if ctl.opts.get("use_kvrt") and files_all:
                 ctl.phase = "kvrt"
+                _m = time.perf_counter()
                 self._scan_kvrt(ctl, files_all)
+                ctl.add_timing("kvrt", time.perf_counter() - _m)
             ctl.check()
             ctl.current = ""
         except ScanAbort:
@@ -577,6 +587,7 @@ class Engine:
             ctl.phase = "done"
             ctl.current = ""
             ctl.finished = time.time()
+            ctl.timings["total"] = round(time.perf_counter() - ctl._t0, 3)
             if self._keepalive is not None:
                 self._keepalive.stop()
                 self._keepalive = None
@@ -669,7 +680,9 @@ class Engine:
         else:
             ctl.phase = "enumerate"
             self._report(ctl)
+            _m = time.perf_counter()
             files = self._enumerate(ctl, opts)
+            ctl.add_timing("enumerate", time.perf_counter() - _m)
             ctl.files_total = len(files)
             ctl.bytes_total = sum(st.st_size for _, st in files)
         ctl.phase = "scanning"
@@ -830,6 +843,7 @@ class Engine:
             if not ctl.av_error:   # 引擎整体不可用（没装/标不可用）不补查，补了也没用；只有「暂时不在」的才补
                 ctl.av_pending.append(p)
         if av_live:
+            _av_t0 = time.perf_counter()
             try:
                 # 落地监控调用方传 bucket=None（不限速/不算哈希）；其他 bucket 使用点都已做 None 保护，这里之前漏了，
                 # 导致每个落地文件在 ClamAV 阶段 AttributeError 崩掉，落地监控实际从未检出过任何文件。
@@ -844,6 +858,7 @@ class Engine:
                 verdict, sig = clamd._scan_file_after_ping(p)
             else:
                 verdict, sig = clamd.scan_file(p)
+            ctl.add_timing("av", time.perf_counter() - _av_t0)
             digest = verified_digest(p, st, bucket, ctl._digests) if verdict == "infected" else None
             if (verdict == "infected" and not digest) or not same_version(p, st):
                 ctl.identity_failed(p, av=True)
@@ -965,6 +980,7 @@ class Engine:
         stable, prior = job["stable"], job["prior"]
         hits, err, failed = {}, job["err"], set()
         proc = job["job"]
+        _y_t0 = time.perf_counter()
         if proc is not None:
             try:
                 res = engine_yara.collect_batch(proc, list(stable))
@@ -975,6 +991,7 @@ class Engine:
                 err = repr(exc)[:200]
             finally:
                 ctl.set_yara_process(None)
+        ctl.add_timing("yara", time.perf_counter() - _y_t0)
         ctl.check()
         for path, st in stable.items():
             ctl.check()
@@ -1156,6 +1173,21 @@ class Control:
         self.cache_hit_paths = set()   # B1-⑭：命中缓存的路径（KVRT realtime 队列剔除用）
         self._av_clean = set()        # AV 判清、等待全流水线走完再入持久缓存的路径
         self._kvrt_process = None
+        # 阶段计时（秒，float）：定位性能瓶颈用。enumerate = 枚举/统计；av = ClamAV INSTREAM 累计（含连接/读文件）；
+        # yara = 等待 yr 子进程累计；kvrt = 卡巴斯基阶段；total = 整个扫描。AV 与 YARA 在主循环里交织，
+        # 所以 av/yara 是各自代码段的累计墙钟时间，二者之和可大于 total（流水重叠）。
+        self.timings = {"enumerate": 0.0, "av": 0.0, "yara": 0.0, "kvrt": 0.0, "total": 0.0}
+        self._t0 = time.perf_counter()
+
+    @staticmethod
+    def _elapsed_since(mark):
+        """返回 (now, 距 mark 的秒数)。用于阶段计时累加。"""
+        now = time.perf_counter()
+        return now, now - mark
+
+    def add_timing(self, key, seconds):
+        if key in self.timings:
+            self.timings[key] = round(self.timings[key] + seconds, 3)
 
     def identity_failed(self, path, av=False):
         self.identity_errors += 1
@@ -1277,6 +1309,7 @@ class Control:
             "kvrt_unknown": self.kvrt_unknown, "kvrt_coverage": self.kvrt_coverage, "kvrt_skipped": self.kvrt_skipped,
             "kvrt_checked": self.kvrt_checked, "kvrt_errors": self.kvrt_errors, "kvrt_error": self.kvrt_error,
             "cache_checked": self.cache_checked, "cache_hits": self.cache_hits, "cache_misses": self.cache_misses,
+            "timings": dict(self.timings),
             "elapsed": int((self.finished or time.time()) - self.started), "error": self.error,
             "roots": self.roots,
         }

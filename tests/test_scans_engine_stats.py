@@ -47,6 +47,16 @@ class EngineStatsContract(unittest.TestCase):
         self.assertNotIn("kvrt_error", out["engineStats"])
         self.assertNotIn("yara_error", out["engineStats"])
 
+    def test_timings_pass_through_for_old_and_new_tasks(self):
+        """阶段计时（定位性能瓶颈用）要透传；老任务无该字段时不伪造。"""
+        srv = MagicMock()
+        srv.scan_status.return_value = None
+        timings = {"enumerate": 12.5, "av": 340.2, "yara": 88.1, "kvrt": 45.0, "total": 490.3}
+        out = api_v1.serialize_scan(srv, self._task({"av_checked": 32, "timings": timings}))
+        self.assertEqual(out["engineStats"].get("timings"), timings, "timings 必须透传，否则无法定位性能瓶颈")
+        out_old = api_v1.serialize_scan(srv, self._task({"av_checked": 32}))
+        self.assertNotIn("timings", out_old["engineStats"], "老任务没有 timings 时不伪造 0（会误导为「各阶段 0 秒」）")
+
 
 if __name__ == "__main__":
     unittest.main()

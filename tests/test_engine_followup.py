@@ -2,6 +2,7 @@
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -66,6 +67,34 @@ class FollowupTests(unittest.TestCase):
                 self.assertIsNone(snap['error'])
                 self.assertEqual((snap['files'], snap['progress']), (1, 100))
                 self.assertEqual(snap['findings'], int(not change))
-                self.assertEqual(snap['yara_errors'], int(change))
-                if not change:
-                    self.assertEqual(len(ctl.findings[0]['sha256']), 64)
+        self.assertEqual(snap['yara_errors'], int(change))
+        if not change:
+            self.assertEqual(len(ctl.findings[0]['sha256']), 64)
+
+    def test_phase_timings_accumulate(self):
+        """阶段计时：AV 时间是逐文件累加的墙钟（不是计数）；未知 key 忽略；snapshot 透传；total 由 _run 收尾写入。
+        定位性能瓶颈用（4.2.33）：没这个数据之前所有优化都是猜。"""
+        with tempfile.TemporaryDirectory(dir=ROOT) as d:
+            for i in range(3):
+                (Path(d) / ('f%d.txt' % i)).write_text('x' * 10)
+            e = engine.Engine(d)
+            ctl = engine.Control([d], {'use_yara': False, 'scan_cache': False}, None, None)
+            self.assertEqual(ctl.timings, {"enumerate": 0.0, "av": 0.0, "yara": 0.0, "kvrt": 0.0, "total": 0.0},
+                             "新任务各阶段从 0 起")
+
+            def slow_scan(path, timeout=None, _retry=1):
+                time.sleep(0.02)
+                return 'clean', ''
+
+            with patch.object(engine.clamd, 'ping', return_value=True), patch.object(engine.clamd, 'scan_file', side_effect=slow_scan):
+                e._run(ctl)
+            t = ctl.timings
+            self.assertGreaterEqual(t['enumerate'], 0.0)
+            self.assertGreaterEqual(t['av'], 0.06, "3 个文件 × 20ms 模拟 AV，累计至少 60ms")
+            self.assertGreaterEqual(t['total'], t['av'] + t['enumerate'], "total 覆盖所有阶段")
+            self.assertEqual(t['yara'], 0.0, "YARA 关着，不应有时间")
+            self.assertEqual(t['kvrt'], 0.0, "KVRT 关着，不应有时间")
+            self.assertEqual(ctl.snapshot()['timings'], t, "snapshot 必须透传 timings")
+            self.assertEqual(ctl.snapshot()['timings'] is ctl.timings, False, "snapshot 给副本，外部改不污染内部状态")
+            ctl.add_timing('nonexistent', 1.0)
+            self.assertEqual(ctl.timings, t, "未知 key 不得新建条目")
