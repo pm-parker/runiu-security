@@ -38,6 +38,67 @@ class Entry(HTMLParser):
 
 OS_MIN_VERSION_FLOOR = (1, 2, 1200)   # 产品承诺的最低 fnOS 版本；manifest 里的 os_min_version 不得低于它
 
+# ---- 包内零用户状态（用户 m03335：上架/GitHub 版本不得混入测试设备的使用记录）----
+# 运行时数据目录（$TRIM_PKGVAR/appdata）与包目录是分开的，所以泄状态只可能发生在打包前：
+# 本地沙箱跑 clamd / 跑测试，在 fpk/app/ 下留下 cav/db、cav/run、var/、appdata/ 等，fnpack 原样打进 app.tgz。
+# deploy.sh 的 rm -rf 只列已知目录；这里改成白名单：app.tgz 里只允许出现下面几类，其余一律拒绝。
+# 运行态目录名本身出现即拒（无论里面是什么）。
+RUNTIME_STATE_DIRS = frozenset({'var', 'appdata', '__pycache__', 'cav/db', 'cav/run', 'cav/tmp',
+                                'cav/log', 'cav/quarantine', 'logs', 'tmp', 'cache'})
+RUNTIME_STATE_SUFFIXES = ('.json.log', '.log', '.sock', '.pid', '.pyc', '.pyo', '.tmp', '.lock', '.bak', '.swp')
+# 允许的 json：只有这几个是随包分发的静态配置/元数据，不是运行记录
+ALLOWED_JSON = frozenset({'ui/config', 'config', 'yara/seed.json'})
+# 运行记录文件名（出现在任意目录都拒）
+RUNTIME_STATE_NAMES = frozenset({'scans.json', 'detections.json', 'history.json', 'settings.json',
+                                 'scan-cache.json', 'scan-cache.meta', 'watch-roots.json',
+                                 'watcher-state.json', 'freshclam.log', 'clamd.log'})
+
+
+def audit_user_state(names):
+    """返回 app.tgz 里不该出现的成员列表（空 = 干净）。"""
+    bad = []
+    for n in names:
+        if n.endswith('/'):
+            n = n.rstrip('/')
+        parts = n.split('/')
+        base = parts[-1]
+        norm = '/'.join(parts[:-1])
+        if base in RUNTIME_STATE_NAMES:
+            bad.append(n)
+            continue
+        if any(p in RUNTIME_STATE_DIRS for p in ('/'.join(parts[:i]) for i in range(1, len(parts)))):
+            bad.append(n)
+            continue
+        if base.endswith(RUNTIME_STATE_SUFFIXES):
+            bad.append(n)
+            continue
+        if base.endswith('.json') and n not in ALLOWED_JSON and not n.startswith('ui/'):
+            bad.append(n)
+            continue
+        if norm == 'cav' and base not in ALLOWED_CAV_FILES:
+            bad.append(n)
+        elif norm == 'cav/db-seed' and base not in ALLOWED_CAV_SEED_FILES:
+            bad.append(n)
+        elif norm == 'cav/certs' and base not in ALLOWED_CAV_CERT_FILES:
+            bad.append(n)
+        elif norm.startswith('cav/') and norm not in ('cav/db-seed', 'cav/certs'):
+            bad.append(n)
+    return bad
+
+# cav/ 直接子项：只有引擎二进制 / 配置 / 两个子目录（db-seed、certs）。其他任何东西（含 live 病毒库 main.cvd）都拒
+ALLOWED_CAV_FILES = frozenset({
+    'clamd', 'clamscan', 'clamdscan', 'freshclam', 'clamconf', 'sigtool',
+    'libclamav.so.12', 'libclamav.so.12.1.0', 'libclammspack.so.0', 'libclammspack.so.0.8.0',
+    'libclamunrar.so.12', 'libclamunrar.so.12.1.0', 'libclamunrar_iface.so.12',
+    'libclamunrar_iface.so.12.1.0', 'libfreshclam.so.4', 'libfreshclam.so.4.0.0',
+    'clamav.conf', 'freshclam.conf',
+    'db-seed', 'certs',
+})
+# cav/db-seed/ 下允许的：种子病毒库 + freshclam 元数据。这是只读种子，不是运行态
+ALLOWED_CAV_SEED_FILES = frozenset({'bytecode.cvd', 'daily.cvd', 'daily.cld', 'main.cvd', 'main.cld', 'freshclam.dat'})
+# cav/certs/ 下允许的
+ALLOWED_CAV_CERT_FILES = frozenset({'clamav.crt'})
+
 
 def os_version_tuple(text):
     """飞牛系统版本号形如 1.2.1202；只接受三段纯数字，其它写法一律拒绝而不是猜。"""
@@ -81,6 +142,14 @@ def verify(fileobj, mode):
         for name in ('ICON_256.PNG', 'cmd/main'):
             required(outer, name)
     with tarfile.open(fileobj=io.BytesIO(payload), mode='r:gz') as app:
+        names = app.getnames()
+        bad = audit_user_state(names)
+        if bad:
+            raise ValueError('app.tgz contains runtime state / user data (must be a clean build): '
+                             + ', '.join(sorted(bad)[:12])
+                             + (f' … (+{len(bad) - 12} more)' if len(bad) > 12 else ''))
+        if mode == 'hygiene':
+            return          # 只审零用户状态：CI 的源码冒烟包没有 cav/ yara/ 二进制，不能走 release 的 ELF 检查
         entry = Entry()
         entry.feed(member_bytes(app, 'ui/index.html').decode())
         entry.close()
@@ -103,7 +172,7 @@ def verify(fileobj, mode):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--mode', choices=('smoke', 'release'), required=True)
+    parser.add_argument('--mode', choices=('smoke', 'release', 'hygiene'), required=True)
     parser.add_argument('package', type=argparse.FileType('rb'))
     args = parser.parse_args()
     try:

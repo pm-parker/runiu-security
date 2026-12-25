@@ -71,8 +71,8 @@ build() {
     (cd "$ROOT/ui-src" && npm run build >/dev/null 2>&1) || { echo "ui-src build FAILED" >&2; exit 1; }
   fi
   [ -f app/ui/index.html ] && [ -d app/ui/assets ] || { echo "app/ui 缺 Vue 构建产物（先 cd ui-src && npm run build）" >&2; exit 1; }
-  # 版本号随包：server /api/health 读 app/VERSION（飞牛不把 manifest 装进应用目录）
-  printf '%s\n' "$VER" > app/VERSION
+  # 版本号随包：server /api/health 读 app/VERSION（飞牛不把 manifest 装进应用目录）。无尾换行是包约定
+  printf '%s' "$VER" > app/VERSION
   # 飞牛应用中心把 manifest 字段存进 varchar 列，changelog 上限 500 **字节**（不是字符：4.2.25 实测 443 字符/1122 字节在
   # install 46% 处报 "value too long for type character varying(500)"，包都传完了才挂）。本地提前拦。
   python3 - "$FPK/manifest" <<'PY'
@@ -94,8 +94,15 @@ PY
   date -u +%Y-%m-%dT%H:%M:%SZ > app/BUILD_TIME
   # 运行态垃圾绝不能进包：本地沙箱跑出来的库副本/历史/日志/缓存会让包体积翻倍且泄状态
   # app.sock：本地沙箱留下的 unix socket，fnpack 复制目录时 open 报 "no such device or address" 直接打包失败（4.2.22 踩）
-  rm -rf app/var app/appdata app/__pycache__ "$FPK"/*.fpk
-  find app -xdev \( -name '*.sock' -o -name '*.pid' \) -delete
+  # 清理前先扫一遍并打出来：知道是什么脏了，而不是默默 rm 掉（用户 m03335：上架版混入了测试机的扫描/检出记录）
+  echo "--- 打包前 fpk/app 脏文件扫描 ---"
+  find app -xdev \( -path 'app/var' -o -path 'app/appdata' -o -path 'app/__pycache__' -o -path 'app/cav/db' \
+      -o -path 'app/cav/run' -o -path 'app/cav/tmp' -o -path 'app/cav/log' \) -prune -print 2>/dev/null \
+    | while read -r d; do echo "  rm -rf: $d ($(find "$d" -type f 2>/dev/null | wc -l) files)"; done
+  find app -xdev \( -name '*.sock' -o -name '*.pid' -o -name '*.log' -o -name '*.pyc' -o -name '*.tmp' \) \
+      -not -path 'app/cav/db/*' -not -path 'app/var/*' -not -path 'app/appdata/*' -print 2>/dev/null | sed 's/^/  stray: /'
+  rm -rf app/var app/appdata app/__pycache__ app/cav/db app/cav/run app/cav/tmp app/cav/log "$FPK"/*.fpk
+  find app -xdev \( -name '*.sock' -o -name '*.pid' -o -name '*.log' -o -name '*.pyc' -o -name '*.tmp' \) -delete
   mkdir -p wizard
   [ -f wizard/README ] || printf '# 本应用无安装向导（无需用户填写端口/路径）\n# fnpack 打包检查要求 wizard/ 目录存在，保留本文件占位。\n' > wizard/README
   chmod +x cmd/*

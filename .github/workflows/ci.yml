@@ -147,8 +147,15 @@ jobs:
           VER_MAN="$(grep '^version' fpk/manifest | sed 's/.*=\s*//' | tr -d '[:space:"]')"  # 4.1.10 起值带双引号
           echo "VERSION=$VER_FILE manifest=$VER_MAN"
           test "$VER_FILE" = "$VER_MAN" || { echo "::error::打包后 VERSION 与 manifest 不一致"; exit 1; }
+      - name: VERSION 无尾换行（项目约定；关于页/健康检查按原样读入，带 \n 会污染 host_info）
+        run: |
+          if [ -n "$(tail -c1 fpk/app/VERSION)" ]; then
+            echo "::error::fpk/app/VERSION 末尾有换行，应为 printf '%s' 而非 echo"; od -c fpk/app/VERSION | head -1; exit 1
+          fi
       - name: 校验最终源码冒烟包（非分发包）
         run: python3 scripts/check_package_ui.py --mode smoke dist/*.fpk
+      - name: 零用户状态审计（上架/GitHub 版不得含测试机的扫描/检出/设置记录）
+        run: python3 scripts/check_package_ui.py --mode hygiene dist/*.fpk
       - uses: actions/upload-artifact@v4
         with:
           name: source-smoke-fpk-${{ github.sha }}
