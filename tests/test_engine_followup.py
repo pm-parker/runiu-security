@@ -86,7 +86,11 @@ class FollowupTests(unittest.TestCase):
                 time.sleep(0.02)
                 return 'clean', ''
 
-            with patch.object(engine.clamd, 'ping', return_value=True), patch.object(engine.clamd, 'scan_file', side_effect=slow_scan):
+            # ensure_av 必须 mock：CI 没有 clamd，真实调用返回 (False, 'ClamAV 未安装') → ctl.av_error 置位
+            # → _inspect 跳过 AV 段 → timings['av'] 永远 0.0（本地有 clamd 才碰巧绿）。计时测试只测计时管道。
+            with patch.object(engine.clamd, 'ping', return_value=True), \
+                 patch.object(engine.clamd, 'scan_file', side_effect=slow_scan), \
+                 patch.object(engine.Engine, 'ensure_av', return_value=(True, None)):
                 e._run(ctl)
             t = ctl.timings
             self.assertGreaterEqual(t['enumerate'], 0.0)
