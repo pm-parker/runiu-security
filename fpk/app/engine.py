@@ -484,10 +484,17 @@ class Engine:
 
     def _sync_cache_meta(self, force=False):
         """病毒库/规则指纹比对：变了就全清缓存（旧结论对新库不再成立）。
-        force=True（启动时）：meta 文件丢了/损坏也重建，不误清。"""
+        force=True（启动时）：meta 文件丢了/损坏也重建，不误清。
+
+        不可信指纹（启动期 clamd 未起 / YARA 未编译 / 设置未注入，见 _Meta.is_trusted）
+        既不比对也不落盘：比对会误清（4.2.33–36 真机 cache_hits 全 0 的根因），
+        落盘会用降级指纹覆盖好指纹 → 下次可信比对又清一遍（永不命中的循环）。
+        跳过即可：开扫前 _run 在 ensure_av/ensure_yara 之后会再调一次（本文件 _run），那时三段都已就绪。"""
         try:
             fp = self._cache_meta.fingerprint()
         except Exception:  # noqa: BLE001 - 指纹失败时保守不清（下次再试）
+            return
+        if not scan_cache._Meta.is_trusted(fp):
             return
         try:
             old = open(self._cache_meta_path).read() if os.path.exists(self._cache_meta_path) else None

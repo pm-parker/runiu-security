@@ -171,7 +171,14 @@ class _Meta:
         except Exception:  # noqa: BLE001
             return ""
 
+    # 指纹中「不可信」的占位值：clamd 库目录未就绪 / YARA 规则未编译 / 设置回调未注入时出现。
+    # 这些占位只在启动期（Engine.__init__ 早于 clamd 拉起、早于 server 注入 settings）短暂成立，
+    # 不是真实的检测能力变化。
+    _UNTRUSTED_MARKERS = ("clamav:unknown", "yara:missing")
+
     def fingerprint(self):
+        """返回指纹字符串。可能是「不可信」形态（见 is_trusted）——调用方拿去比对前必须先判 trusted，
+        否则启动期用不可信指纹比对，会把好端端的持久缓存全清（4.2.33–4.2.36 真机四轮 cache_hits 全 0 的根因）。"""
         parts = []
         try:
             # daily.cvd 序号（CVD 文件头解析，clamd.py 自带）：病毒库更新 → 序号变化 → 缓存全清
@@ -188,7 +195,22 @@ class _Meta:
         parts.append(self._settings_part())
         return "\n".join(parts)
 
+    @classmethod
+    def is_trusted(cls, fp):
+        """指纹是否完整可信：三段（库序号 / 规则文件 / 设置位）都真实取到。
+        有任一占位 = 启动期降级形态，不能用来做「变了就清缓存」的判断。"""
+        if not fp:
+            return False
+        lines = fp.split("\n")
+        if len(lines) < 3 or not lines[2].startswith("|"):
+            return False   # 设置位缺失 = loader 未注入
+        return not any(m in lines[0] or m in lines[1] for m in cls._UNTRUSTED_MARKERS)
+
     def changed(self, old, new):
+        """两份指纹是否构成「检测能力真变了」。只有双方都可信才比对；
+        任一方不可信 → 返回 False（不能证明变了就不清，宁可多扫一遍也不丢缓存）。"""
+        if not (self.is_trusted(old) and self.is_trusted(new)):
+            return False
         return old != new
 
 

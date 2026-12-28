@@ -145,5 +145,77 @@ class SerializeScanExposesKinds(unittest.TestCase):
         self.assertEqual(saved.get("av_error_kinds"), {"scan:INSTREAM size limit exceeded": 1})
 
 
+class StartupDoesNotNukeCache(unittest.TestCase):
+    """启动期不可信指纹不得清缓存也不得落盘（4.2.33–4.2.36 真机四轮 cache_hits 全 0 的根因）。
+
+    真实时序：Engine.__init__ → _sync_cache_meta(force=True) 此时 ① clamd 未起、库目录可能还是空的 →
+    db_version() 返 None → 'clamav:unknown'；② YARA 规则首次用才编译 → 'yara:missing'；③ settings
+    loader 尚未由 server 注入 → 设置段为空。三段全降级 → 与 .meta 里的好指纹不等 → scan_cache.clear()
+    + 把降级指纹写回 .meta。之后 _run 里可信比对：降级≠可信 → 再清一遍。缓存永远活不过一次进程。"""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.eng = engine.Engine(self.dir)
+        self.old_loader = engine._capability_settings_loader
+        self.addCleanup(setattr, engine, "_capability_settings_loader", self.old_loader)
+
+    # ---- 指纹可信度判定 ----
+    def test_degraded_fingerprints_are_untrusted(self):
+        for fp in ("clamav:unknown\nyara:missing\n",                         # 全降级
+                   "clamav:28224\nyara:missing\n|{}",                  # YARA 未编译
+                   "clamav:unknown\nyara:1:2\n|{}",                    # 库未就绪
+                   "clamav:28224\nyara:1:2\n",                        # 设置段缺失（loader 未注入）
+                   "clamav:28224\nyara:1:2",                           # 只有两段
+                   ""):
+            self.assertFalse(engine.scan_cache._Meta.is_trusted(fp), fp)
+        self.assertTrue(engine.scan_cache._Meta.is_trusted("clamav:28224\nyara:1:2\n|{\"a\": 1}"))
+
+    def test_changed_is_false_when_either_side_untrusted(self):
+        m = engine.scan_cache._Meta(os.path.join(self.dir, "m"))
+        good = "clamav:28224\nyara:1:2\n|{}"
+        self.assertFalse(m.changed(good, "clamav:unknown\nyara:missing\n"))   # 启动：好→降级，不能判「变了」
+        self.assertFalse(m.changed("clamav:unknown\nyara:missing\n", good))   # 升级后首次可信比对，同理
+        self.assertTrue(m.changed(good, "clamav:28225\nyara:1:2\n|{}"))      # 真的库变了，才清
+
+    # ---- 真实时序复现 ----
+    def _meta(self):
+        with open(self.eng._cache_meta_path) as f:
+            return f.read()
+
+    def _seed_cache_and_meta(self):
+        self.eng.scan_cache._db["[1,2,3]"] = {"c": "clean", "s": 1, "t": 9e12}
+        good = "clamav:28224\nyara:7:8\n|{\"engine_av\": true}"
+        with open(self.eng._cache_meta_path, "w") as f:
+            f.write(good)
+        return good
+
+    def test_degraded_sync_neither_clears_nor_writes(self):
+        good = self._seed_cache_and_meta()
+        with mock.patch.object(engine.scan_cache._Meta, "fingerprint", return_value="clamav:unknown\nyara:missing\n"):
+            self.eng._sync_cache_meta(force=True)
+        self.assertEqual(len(self.eng.scan_cache._db), 1, "启动期不得清缓存")
+        self.assertEqual(self._meta(), good, "启动期不得用降级指纹覆盖好指纹")
+
+    def test_trusted_sync_after_startup_keeps_cache(self):
+        """启动跳过后，_run 里可信同步（与 .meta 一致）→ 不清。"""
+        self._seed_cache_and_meta()
+        with mock.patch.object(engine.scan_cache._Meta, "fingerprint", return_value="clamav:unknown\nyara:missing\n"):
+            self.eng._sync_cache_meta(force=True)                   # 启动期
+        good = open(self.eng._cache_meta_path).read()
+        with mock.patch.object(engine.scan_cache._Meta, "fingerprint", return_value=good):
+            self.eng._sync_cache_meta()                              # _run 开扫前
+        self.assertEqual(len(self.eng.scan_cache._db), 1)
+        self.assertEqual(self._meta(), good)
+
+    def test_real_db_changed_still_clears(self):
+        """降级保护不能把「真更新了病毒库」也吞掉：双方可信且不同 → 清。"""
+        good = self._seed_cache_and_meta()
+        new = good.replace("clamav:28224", "clamav:28225")
+        with mock.patch.object(engine.scan_cache._Meta, "fingerprint", return_value=new):
+            self.eng._sync_cache_meta()
+        self.assertEqual(len(self.eng.scan_cache._db), 0)
+        self.assertEqual(self._meta(), new)
+
+
 if __name__ == "__main__":
     unittest.main()
