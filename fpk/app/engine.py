@@ -891,19 +891,19 @@ class Engine:
                 return None
             ctl.cache_misses += 1
         # 1) ClamAV（权威：Elastic Defend 同款引擎，3.6M 签名 + 勒索/蠕虫/木马家族 + 压缩包内部）
-        # 保活共享判定（m11723）：批量扫描用 Engine 级 2s 心跳的缓存结果，不再每文件 ping 一次；
-        # 无保活（实时路径/单文件）仍直连 ping，首判定语义不变。
-        ka = ctl.engine._keepalive if ctl.engine is not None else None
-        av_live = (use_av and ka.is_live()) if (use_av and ka is not None) else (use_av and clamd.ping())
-        if not opts.get("use_av", True):
-            ctl.av_skipped += 1
-        elif not av_live:
-            # 引擎开着但 clamd 不在：必须计数。否则实时扫描静默退化到启发式+YARA，
-            # 调用方无从得知 AV 段实际没跑（#3 C1 真机锚点）。
-            ctl.note_av_error("unavailable")
-            if not ctl.av_error:   # 引擎整体不可用（没装/标不可用）不补查，补了也没用；只有「暂时不在」的才补
-                ctl.av_pending.append(p)
-        if av_live:
+        # 不再用 keepalive.is_live() / ping() 门禁（根因修复，4.2.36）：clamd 忙着扫上一批时新连接 accept
+        # 可能 >1s，ping(1.0) 把「忙」误判成「死」→ av_live=False → 文件被记 unavailable 且不扫，
+        # 真机 33k 文件扫描 1248/1549 个 av_errors 全是这样产生的（clamd 刚重启时为 0）。
+        # 存活由 scan_file 的连接结果说话：socket 不在 → ECONNREFUSED → 'unavailable'（单文件准确计数）。
+        # ClamdKeepalive 仍负责它的本职（扫描间隙保活 clamd 不退出），只是不再对单文件有否决权。
+        if not use_av:
+            # 三种不扫的原因分开计：用户关了 → skipped；引擎整体不可用（没装/标不可用）→ errors（必须计，
+            # 否则实时扫描静默退化到启发式+YARA，调用方无从得知 AV 段实际没跑，#3 C1 真机锚点）。
+            if opts.get("use_av", True):
+                ctl.note_av_error("unavailable")
+            else:
+                ctl.av_skipped += 1
+        else:
             _av_t0 = time.perf_counter()
             try:
                 # 落地监控调用方传 bucket=None（不限速/不算哈希）；其他 bucket 使用点都已做 None 保护，这里之前漏了，
@@ -915,10 +915,7 @@ class Engine:
             if not same_version(p, st):
                 ctl.identity_failed(p, av=True)
                 return None
-            if os.environ.get("RUNIU_SINGLE_PING") == "1":
-                verdict, sig = clamd._scan_file_after_ping(p)
-            else:
-                verdict, sig = clamd.scan_file(p)
+            verdict, sig = clamd.scan_file(p)   # 无 RUNIU_SINGLE_PING 了：门禁已拆，flag 没有可省的 ping
             ctl.add_timing("av", time.perf_counter() - _av_t0)
             digest = verified_digest(p, st, bucket, ctl._digests) if verdict == "infected" else None
             if (verdict == "infected" and not digest) or not same_version(p, st):
@@ -928,6 +925,14 @@ class Engine:
                 ctl.av_checked += 1
             elif verdict == "skipped":
                 ctl.av_skipped += 1
+            elif verdict == "unavailable":
+                # clamd 真没在跑（connect 拒 / socket 不在）——这是「unavailable」唯一准确的来源。
+                # 引擎整体不可用（没装/标不可用）不补查，补了也没用；只有「暂时不在」的才进补查队列，
+                # 由实时路径 server._av_rescan_enqueue 在 AV 就绪后补查。批量扫描路径同样入队，
+                # 但 _run 不消费（扫描结束即止），所以批量下它只是一个准确的 av_errors 计数。
+                ctl.note_av_error("unavailable")
+                if not ctl.av_error:
+                    ctl.av_pending.append(p)
             else:
                 ctl.note_av_error("scan:" + str(sig))
             if verdict == "infected":

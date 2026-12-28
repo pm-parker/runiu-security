@@ -134,14 +134,16 @@ class DedupTests(_Base):
 
 class AvUnavailableTests(_Base):
     def test_clamd_down_counts_av_errors_and_emits_one_event_per_batch(self):
-        """clamd 不在 → 每个文件 av_errors+1（engine 层），每批 history 恰好 1 条 av_unavailable。"""
+        """clamd 不在 → 每个文件 av_errors+1（engine 层），每批 history 恰好 1 条 av_unavailable。
+        4.2.36 起「clamd 不在」由 scan_file 返回 unavailable 模拟（connect 拒），不再是 ping 失败。"""
         f1, f2 = self.tmp / "a.txt", self.tmp / "b.txt"
         f1.write_text("x")
         f2.write_text("y")
-        # 走真实 _inspect：验证 engine 层在 ping 失败时计数（不再静默）
+        # 走真实 _inspect：验证 engine 层在 connect 拒时计数（不再静默）
         with _clamd() as clamd:
             clamd.available.return_value = True
-            clamd.ping.return_value = False
+            clamd.ping.return_value = False   # server:1089 的唤醒判定仍用 ping（每批一次，不是每文件）
+            clamd.scan_file.return_value = ("unavailable", "clamd 未运行")
             n = server._scan_watch_batch([{"path": str(f1)}, {"path": str(f2)}])
         self.assertEqual(n, 2)
         av = [h for h in self.hist if h.get("kind") == "av_unavailable"]
@@ -177,6 +179,7 @@ class AvUnavailableTests(_Base):
         with mock.patch.object(server._engine, "av_unavailable", True), \
              _clamd() as clamd:
             clamd.ping.return_value = False
+            clamd.scan_file.return_value = ("unavailable", "clamd 未运行")
             server._scan_watch_batch([{"path": str(f)}])
         self.assertEqual([h for h in self.hist if h.get("kind") == "av_unavailable"], [])
 
@@ -198,12 +201,13 @@ class AvWakeTests(_Base):
         f.write_text("x")
         with _clamd() as clamd:
             clamd.available.return_value = True
-            clamd.ping.return_value = False
+            clamd.ping.return_value = False                          # 每批一次的唤醒判定
+            clamd.scan_file.return_value = ("unavailable", "clamd 未运行")   # 每文件：connect 拒
             server._scan_watch_batch([{"path": str(f)}])
         self.assertEqual(len(self.threads), 1)
         self.assertEqual(self.threads[0]["name"], "av-wake")
         self.assertTrue(self.threads[0]["daemon"])
-        # 本批不阻塞：ping 失败仍然记 av_unavailable，下一批才用得上 clamd
+        # 本批不阻塞：connect 拒仍然记 av_unavailable，下一批才用得上 clamd
         self.assertEqual(len([h for h in self.hist if h.get("kind") == "av_unavailable"]), 1)
 
     def test_wake_success_touches_av_and_no_error_event(self):

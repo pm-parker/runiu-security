@@ -49,6 +49,8 @@ class InterestingTxt(unittest.TestCase):
 
 
 class AvPendingOnColdStart(unittest.TestCase):
+    """实时路径：clamd 真没在跑时文件要进补查队列。4.2.36 起「没在跑」由 connect 拒连判定，不再 ping。"""
+
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="rt-", dir=_CACHE)
         self.e = eng.Engine(self.tmp)
@@ -56,36 +58,66 @@ class AvPendingOnColdStart(unittest.TestCase):
         with open(self.p, "wb") as f:
             f.write(b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*")
         self.st = os.lstat(self.p)
+        # 用「拒连」模拟 clamd 没在跑：ping 在 _inspect 路径已不该被调
+        real_socket = eng.clamd.socket.socket
 
-    def test_ping_fail_appends_pending(self):
+        class RefusedSock:
+            def __init__(self, *a, **k):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def settimeout(self, t):
+                pass
+
+            def connect(self, addr):
+                raise ConnectionRefusedError(111, "Connection refused")
+
+            def sendall(self, b):
+                raise AssertionError("拒连后不应再写")
+
+            def recv(self, n):
+                raise AssertionError("拒连后不应再读")
+
+        p = mock.patch.object(eng.clamd.socket, "socket", RefusedSock)
+        p.start()
+        self.addCleanup(p.stop)
+        np = mock.patch.object(eng.clamd, "ping", side_effect=AssertionError("_inspect 路径不应再 ping"))
+        self.ping = np.start()
+        self.addCleanup(np.stop)
+        self._real_socket = real_socket
+
+    def test_connect_refused_appends_pending(self):
         ctl = eng.Control([], {"use_av": True, "use_yara": False}, None, None)
-        with mock.patch.object(eng.clamd, "ping", return_value=False), mock.patch.object(eng.clamd, "available", return_value=True):
-            self.e._inspect(self.p, self.st, None, ctl.opts, ctl)
-        self.assertEqual(ctl.av_pending, [self.p], "clamd 暂时不在 → 路径进补查队列")
+        self.e._inspect(self.p, self.st, None, ctl.opts, ctl)
+        self.assertEqual(ctl.av_pending, [self.p], "clamd 没在跑 → 路径进补查队列")
         self.assertEqual(ctl.av_errors, 1)
+        self.assertEqual(ctl.av_error_kinds.get("unavailable"), 1)
 
     def test_engine_unavailable_does_not_append(self):
         """没装 clamd / 标不可用：补了也没用，不进队列。"""
         ctl = eng.Control([], {"use_av": True, "use_yara": False}, None, None)
         ctl.av_error = "clamd 未安装"
-        with mock.patch.object(eng.clamd, "ping", return_value=False):
-            self.e._inspect(self.p, self.st, None, ctl.opts, ctl)
+        self.e._inspect(self.p, self.st, None, ctl.opts, ctl)
         self.assertEqual(ctl.av_pending, [])
 
     def test_av_off_does_not_append(self):
         ctl = eng.Control([], {"use_av": False, "use_yara": False}, None, None)
-        with mock.patch.object(eng.clamd, "ping", return_value=False):
-            self.e._inspect(self.p, self.st, None, ctl.opts, ctl)
+        self.e._inspect(self.p, self.st, None, ctl.opts, ctl)
         self.assertEqual(ctl.av_pending, [])
         self.assertEqual(ctl.av_errors, 0)
 
-    def test_ping_ok_no_pending(self):
+    def test_clean_no_pending(self):
         ctl = eng.Control([], {"use_av": True, "use_yara": False}, None, None)
-        with mock.patch.object(eng.clamd, "ping", return_value=True), \
-             mock.patch.object(eng.clamd, "scan_file", return_value=("clean", "")), \
+        with mock.patch.object(eng.clamd, "scan_file", return_value=("clean", "")), \
              mock.patch.object(eng, "same_version", return_value=True):
             self.e._inspect(self.p, self.st, None, ctl.opts, ctl)
         self.assertEqual(ctl.av_pending, [])
+        self.assertEqual(ctl.av_errors, 0)
 
 
 class AvRescanDrain(unittest.TestCase):

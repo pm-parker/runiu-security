@@ -689,19 +689,17 @@ def scan_file(path, timeout=None, _retry=1):
     """INSTREAM 扫描单文件。返回 (verdict, signature)：
     verdict ∈ {'clean', 'infected', 'error', 'skipped', 'unavailable'}
     文件内容由本进程读取后流给 clamd（clamd 不需要访问权限，也不用 fdpass）。
-    连接级瞬断（CI runner 高负载/真机 clamd OOM 重启窗口）重试一次再报 error：
-    CI E2E 曾 3 连红 av_errors=2/2（rerun 同 commit 绿、本机 7 连绿），本机 16 核打满不复现——
-    定位为 runner 瞬时资源挤压下的连接级失败，重试自愈成本远低于误报 0 检出。"""
-    if not ping():
-        # ping 失败可能恰逢 clamd 重启窗口：等 1s 再试一次，仍失败才算 unavailable
-        if _retry > 0:
-            time.sleep(1.0)
-            return scan_file(path, timeout, _retry - 1)
-        return "unavailable", ""
+    **不再用 ping 门禁**：clamd 忙着扫上一批时，新连接 accept 可能 >1s（实测 2 核机 load 12 时批量出现），
+    ping(1.0) 把「忙」误判成「死」→ unavailable → 整段文件被记 av_errors 且不扫（4.2.33/34 真机 1248/1549 个
+    av_errors 的根因，clamd 刚重启时为 0）。存活以连接结果说话：socket 没了 → ECONNREFUSED 立刻抛，
+    比 ping 更准；连接级瞬断重试一次再报 error。"""
     verdict, sig = _scan_file_after_ping(path, timeout)
     if verdict == "error" and _retry > 0 and _retryable_err(sig):
         time.sleep(0.5)
         return scan_file(path, timeout, _retry - 1)
+    if verdict == "unavailable":
+        # 留给真正拿不到结论的情形（socket 不在 / 两次都拒连），不在这里再加 ping
+        return "unavailable", sig
     return verdict, sig
 
 
@@ -714,7 +712,8 @@ def _retryable_err(sig):
 
 
 def _scan_file_after_ping(path, timeout=None):
-    """仅供本次文件检查已通过 ping 的调用方使用，仍须实际连接并取得判定。"""
+    """连 clamd 流式扫单文件。历史上要求调用方先 ping，现在 scan_file 直接调它：
+    clamd 不在时 connect() 对 unix socket 立刻 ECONNREFUSED → OSError → 'error'（可重试），语义足够。"""
     try:
         size = os.path.getsize(path)
     except OSError:
@@ -734,17 +733,20 @@ def _scan_file_after_ping(path, timeout=None):
                         break
                     s.sendall(len(b).to_bytes(4, "big") + b)
                     # clamd 可能提前回 OK/FOUND 并关闭；用 non-blocking peek 避免Broken pipe 阻塞
-                s.sendall(b"\0\0\0\0")
-                chunks = []
-                while True:
-                    b = s.recv(65536)
-                    if not b:
-                        break
-                    chunks.append(b)
+            s.sendall(b"\0\0\0\0")
+            chunks = []
+            while True:
+                b = s.recv(65536)
+                if not b:
+                    break
+                chunks.append(b)
             resp = b"".join(chunks).decode("utf-8", "replace").replace("\0", "").strip()
     except (BrokenPipeError, ConnectionResetError):
         # clamd 提前判定并断开：再问一次 VERSION 无意义；用一次 SCAN 兜底拿结论
         return _scan_fallback(path, timeout)
+    except (ConnectionRefusedError, FileNotFoundError):
+        # unix socket 不在 / 拒连 = clamd 没在跑。这是「unavailable」唯一准确的来源。
+        return "unavailable", "clamd 未运行"
     except socket.timeout:
         return "error", "clamd 响应超时"
     except OSError as e:
