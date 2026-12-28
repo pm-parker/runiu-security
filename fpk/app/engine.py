@@ -81,6 +81,32 @@ EXEC_EXTS = frozenset({
     ".lnk", ".url", ".desktop", ".elf", ".ko", ".efi",
 })
 
+# 检测能力设置读取回调：server 启动时注入 settings（同 clamd.set_settings_loader 模式；engine 不反向 import server）
+_capability_settings_loader = None
+
+# engineStats 唯一白名单：server._on_progress 持久化、api_v1.serialize_scan 输出都从这里取。
+# 曾经两处各自手抄一份 → av_error_kinds 加进 snapshot() 却没进两处白名单，实机扫完 kinds=None（4.2.34 两次验证）。
+# 只放数值/计数字段。*_error（单条长文本，给人看的）不进：它们在 snapshot()['error'] → task.error，不属数值面板。
+STATS_KEYS = (
+    "identity_errors",
+    "av_checked", "av_errors", "av_skipped", "av_error_kinds",
+    "yara_checked", "yara_errors", "yara_skipped",
+    "kvrt_checked", "kvrt_errors", "kvrt_requested", "kvrt_attempted",
+    "kvrt_unknown", "kvrt_coverage", "kvrt_skipped",
+    "cache_checked", "cache_hits", "cache_misses", "timings",
+)
+
+
+def stats_from_snapshot(snap):
+    """从 Control.snapshot() 挑出 engineStats 字段（白名单外的内部字段不出）。"""
+    return {k: snap[k] for k in STATS_KEYS if k in snap}
+
+
+def set_capability_settings_loader(fn):
+    """server 启动时注入 settings()，供 _cache_capability_settings 生成缓存指纹的设置段。"""
+    global _capability_settings_loader
+    _capability_settings_loader = fn
+
 
 def _threat_name(rule, desc):
     """finding.signature（威胁名，展示用）。
@@ -444,11 +470,15 @@ class Engine:
         return {}
 
     def _cache_capability_settings(self):
-        """B1：检测能力相关设置快照（_Meta 指纹用）。engine 模块不 import server（循环依赖），
-        运行期从 sys.modules 取；server 未就绪/单测环境返回空 → 指纹无设置段（行为同旧版）。"""
-        mod = __import__("sys").modules.get("server")
+        """B1：检测能力相关设置快照（_Meta 指纹用）。
+        server 启动时注入 settings（同 clamd.set_settings_loader 模式）。旧版用 sys.modules.get("server")，
+        但 cmd/main 是 `python3 server.py` 起的，进程里它是 __main__ 不是 server → 永远取不到 → 指纹永远无设置段
+        → 关 PUA 扫出 clean 缓存后开 PUA 重扫，同一文件仍按缓存 clean 跳过（实机 4.2.34 验证）。"""
+        fn = _capability_settings_loader
+        if fn is None:
+            return {}
         try:
-            return mod.settings() if mod is not None else {}
+            return fn() or {}
         except Exception:  # noqa: BLE001 - 取不到设置不阻断指纹
             return {}
 

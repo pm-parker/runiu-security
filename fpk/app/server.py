@@ -480,11 +480,7 @@ def _on_progress(snap):
     prev = (_last or {}).get("state")
     _last = dict(snap, mode=(_last or {}).get("mode") if _last else None)
     _last["state"] = snap["state"]
-    stats = {k: snap[k] for k in ("identity_errors", "av_checked", "av_errors", "av_skipped", "av_error",
-                                  "yara_checked", "yara_errors", "yara_skipped", "yara_error",
-                                  "kvrt_checked", "kvrt_errors", "kvrt_error", "kvrt_requested", "kvrt_attempted",
-                                  "kvrt_unknown", "kvrt_coverage", "kvrt_skipped",
-                                  "cache_checked", "cache_hits", "cache_misses", "timings") if k in snap}
+    stats = engine.stats_from_snapshot(snap)
     # 同步扫描任务（契约 /scans）：运行期计数每 0.5s 落一次；终态由 finish() 一次性写入
     tid = snap.get("scan_id") or _current_task_id()
     if tid:
@@ -2496,6 +2492,8 @@ def main():
     _sched.start()
     # 白名单/第三方库：注入设置读取回调（clamd 生成 freshclam.conf 时读 av_thirdparty/av_pua）
     clamd.set_settings_loader(settings)
+    # 缓存指纹的设置段：旧版 engine 从 sys.modules 取 server，但本进程是 __main__ → 永远取不到；显式注入
+    engine.set_capability_settings_loader(settings)
     allowlist.init(DATA_DIR)
     sync_watcher()
     print("fnos-sec %s listening on %s (euid=%d, data=%s)" % (_pkg_version(), SOCKET_PATH, os.geteuid(), DATA_DIR), file=sys.stderr)

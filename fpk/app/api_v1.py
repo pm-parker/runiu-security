@@ -19,6 +19,7 @@ import tasks
 import detections as detmod
 import quarantine
 import fnos_api
+import engine  # 只取 STATS_KEYS（engineStats 白名单唯一来源）；engine 不反向 import api_v1
 from tasks import TaskError, rfc3339
 from threadname import NamedThread
 
@@ -247,10 +248,7 @@ def serialize_scan(srv, t):
         "skippedFiles": skipped,
         "detectedFiles": detected,
         "engineStats": {k: v for k, v in (live or t.get("engine_stats") or {}).items()
-                        if k in ("identity_errors", "av_checked", "av_errors", "av_skipped", "yara_checked", "yara_errors", "yara_skipped",
-                                 "kvrt_checked", "kvrt_errors", "kvrt_requested", "kvrt_attempted",
-                                 "kvrt_unknown", "kvrt_coverage", "kvrt_skipped",
-                                 "cache_checked", "cache_hits", "cache_misses", "timings")},
+                        if k in engine.STATS_KEYS},
         "snapshot": snap,
         "pendingAction": "pause" if state == "running" and (live or {}).get("pausing") else None,
         "error": t.get("error"),
