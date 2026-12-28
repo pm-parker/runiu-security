@@ -497,7 +497,11 @@ class Engine:
         if not scan_cache._Meta.is_trusted(fp):
             return
         try:
-            old = open(self._cache_meta_path).read() if os.path.exists(self._cache_meta_path) else None
+            if os.path.exists(self._cache_meta_path):
+                with open(self._cache_meta_path) as f:
+                    old = f.read()
+            else:
+                old = None
         except OSError:
             old = None
         if old is not None and self._cache_meta.changed(old, fp):

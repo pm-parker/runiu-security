@@ -165,17 +165,24 @@ class StartupDoesNotNukeCache(unittest.TestCase):
                    "clamav:28224\nyara:missing\n|{}",                  # YARA 未编译
                    "clamav:unknown\nyara:1:2\n|{}",                    # 库未就绪
                    "clamav:28224\nyara:1:2\n",                        # 设置段缺失（loader 未注入）
+                   "clamav:28224\nyara:1:2\n|{}",                  # 设置段空对象
+                   "clamav:28224\nyara:1:2\n|{\"a\": null, \"b\": null}",   # 4.2.37 真机：loader 已注入但 settings 未加载 → 形状完整全 null
+                   "clamav:28224\nyara:1:2\n|not json",
                    "clamav:28224\nyara:1:2",                           # 只有两段
                    ""):
             self.assertFalse(engine.scan_cache._Meta.is_trusted(fp), fp)
         self.assertTrue(engine.scan_cache._Meta.is_trusted("clamav:28224\nyara:1:2\n|{\"a\": 1}"))
+        self.assertTrue(engine.scan_cache._Meta.is_trusted("clamav:28224\nyara:1:2\n|{\"a\": null, \"b\": 0}"),
+                        "有任一真实值即可信（0 是真实值，不是缺值）")
 
     def test_changed_is_false_when_either_side_untrusted(self):
         m = engine.scan_cache._Meta(os.path.join(self.dir, "m"))
-        good = "clamav:28224\nyara:1:2\n|{}"
-        self.assertFalse(m.changed(good, "clamav:unknown\nyara:missing\n"))   # 启动：好→降级，不能判「变了」
-        self.assertFalse(m.changed("clamav:unknown\nyara:missing\n", good))   # 升级后首次可信比对，同理
-        self.assertTrue(m.changed(good, "clamav:28225\nyara:1:2\n|{}"))      # 真的库变了，才清
+        good = "clamav:28224\nyara:1:2\n|{\"engine_av\": true}"
+        self.assertFalse(m.changed(good, "clamav:unknown\nyara:missing\n"))                        # 启动：好→降级
+        self.assertFalse(m.changed("clamav:unknown\nyara:missing\n", good))                        # 升级后首次可信比对
+        self.assertFalse(m.changed(good, "clamav:28224\nyara:1:2\n|{\"engine_av\": null}"))       # 好→全 null（4.2.37 真机形态）
+        self.assertTrue(m.changed(good, "clamav:28225\nyara:1:2\n|{\"engine_av\": true}"))      # 真的库变了，才清
+        self.assertTrue(m.changed(good, "clamav:28224\nyara:1:2\n|{\"engine_av\": false}"))      # 真的关了引擎，也清
 
     # ---- 真实时序复现 ----
     def _meta(self):
@@ -206,6 +213,17 @@ class StartupDoesNotNukeCache(unittest.TestCase):
             self.eng._sync_cache_meta()                              # _run 开扫前
         self.assertEqual(len(self.eng.scan_cache._db), 1)
         self.assertEqual(self._meta(), good)
+
+    def test_real_startup_path_yields_untrusted_fingerprint(self):
+        """不 mock 任何东西，走真实 Engine.__init__：此时 server 尚未注入 loader（server.py 在 Engine 之后才
+        set_capability_settings_loader）→ _cache_capability_settings 返 {} → 但 _settings_part 仍输出
+        '|{"engine_av": null, …}'（loader 是 bound method，非 None）→ 形状完整全 null。4.2.37 真机
+        启动写进 .meta 的就是这份。必须判不可信。"""
+        self.assertIsNone(engine._capability_settings_loader)   # 前置：未注入（每个用例独立 Engine，setUp 已清）
+        fp = self.eng._cache_meta.fingerprint()
+        self.assertTrue(fp.split("\n")[2].startswith("|{"), "设置段形状完整（不是缺失）")
+        self.assertIn("null", fp.split("\n")[2])
+        self.assertFalse(engine.scan_cache._Meta.is_trusted(fp), "全 null 设置段必须判不可信")
 
     def test_real_db_changed_still_clears(self):
         """降级保护不能把「真更新了病毒库」也吞掉：双方可信且不同 → 清。"""

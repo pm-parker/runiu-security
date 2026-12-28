@@ -198,13 +198,30 @@ class _Meta:
     @classmethod
     def is_trusted(cls, fp):
         """指纹是否完整可信：三段（库序号 / 规则文件 / 设置位）都真实取到。
-        有任一占位 = 启动期降级形态，不能用来做「变了就清缓存」的判断。"""
+        有任一占位 = 启动期降级形态，不能用来做「变了就清缓存」的判断。
+
+        设置位判空必须看值不能只看形状：4.2.37 真机复现——server 在 Engine.__init__ 之后才注入 loader，
+        但 _settings_part 在 loader 已注入、settings 尚未真正加载时返回 '|{"a": null, …}'，形状完整、全 null，
+        is_trusted 放行 → 与好指纹比对判「变了」→ 照样清缓存。全 null 与缺失等价，都是「不知道」。"""
         if not fp:
             return False
         lines = fp.split("\n")
         if len(lines) < 3 or not lines[2].startswith("|"):
             return False   # 设置位缺失 = loader 未注入
-        return not any(m in lines[0] or m in lines[1] for m in cls._UNTRUSTED_MARKERS)
+        if any(m in lines[0] or m in lines[1] for m in cls._UNTRUSTED_MARKERS):
+            return False
+        return cls._settings_part_known(lines[2][1:])
+
+    @classmethod
+    def _settings_part_known(cls, raw):
+        """设置段 JSON 里至少有一个真实值。全 null / 空对象 / 解析失败 → False。"""
+        try:
+            obj = json.loads(raw) if raw else None
+        except Exception:  # noqa: BLE001
+            return False
+        if not isinstance(obj, dict) or not obj:
+            return False
+        return any(v is not None for v in obj.values())
 
     def changed(self, old, new):
         """两份指纹是否构成「检测能力真变了」。只有双方都可信才比对；
