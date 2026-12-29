@@ -316,6 +316,26 @@ def db_version():
     return out
 
 
+def _stream_concurrency():
+    """INSTREAM 并发线程数（clamd.conf StreamConcurrency）。clamd 默认 2；每线程独立匹配、各占一份签名库内存。
+    取 min(cpu, 4)，并按 MemAvailable 每 ~250M 一个线程限上限（测试机 2 核 3.9G → 2；4 核 8G+ → 4）。
+    返回值进 clamd.conf；改了要 clamd 重启才生效（reconfigure 只 reload 库）。"""
+    try:
+        cpu = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        cpu = os.cpu_count() or 2
+    n = max(1, min(cpu, 4))
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    n = min(n, max(1, int(line.split()[1]) * 1024 // (250 * 1024 * 1024)))
+                    break
+    except OSError:
+        pass
+    return n
+
+
 def _write_conf():
     """生成 clamd.conf / freshclam.conf 到 RUN_DIR。返回 (clamd_conf, fresh_conf)；任何 IO 失败抛 OSError，由调用方处理。"""
     for d in (DB_DIR, RUN_DIR, TMP_DIR):
@@ -354,11 +374,12 @@ def _write_conf():
         "MaxEmbeddedPE 40M\n"
         "MaxHTMLNormalize 40M\n"
         "StreamMaxLength 400M\n"
+        "StreamConcurrency %d\n"
         "ConcurrentDatabaseReload no\n"
         "SelfCheck 1800\n"
         "DisableCache yes\n"
         "%s"
-        % (DB_DIR, TMP_DIR, SOCK, user, os.path.join(RUN_DIR, "clamd.log"), pua_lines)
+        % (DB_DIR, TMP_DIR, SOCK, user, os.path.join(RUN_DIR, "clamd.log"), _stream_concurrency(), pua_lines)
     )
     # 第三方库：每库一行 DatabaseCustomURL；freshclam 自动拉同目录 <file>.sig 并 GPG 验签
     custom = "".join("DatabaseCustomURL %s/%s\n" % (THIRD_PARTY_MIRROR, THIRD_PARTY_BY_ID[cid][1]) for cid in thirdparty_selected())
