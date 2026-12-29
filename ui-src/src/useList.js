@@ -18,9 +18,26 @@ function _fail(state, r) {
   state.err = msg; return r
 }
 
-export function useList(fetcher, { map = (d) => d?.items ?? [] } = {}) {
-  const state = reactive({ items: [], total: 0, loading: true, err: '', refreshFailed: '', loadedAt: null })
-  let seq = 0, last = null
+/** 预取句柄 → 初始 state 片段。句柄为空/取不到/没 items → null（调用方走原来的「loading=true 空列表」）。
+ *  必须看 pre.items 而不是看 map 结果：合法的 /scans 回包永远有 items（空数组=真没记录，该显示「暂无」）；
+ *  没有Items 的对象（{}）不是合法回包，不能把它当「已加载且为空」。 */
+function _initial(initial, map) {
+  let pre = null
+  try { pre = initial?.take?.() ?? null } catch { pre = null }
+  if (!pre || !Array.isArray(pre.items)) return null
+  const items = map(pre) || []
+  return { items, total: pre.total ?? items.length, loadedAt: Date.now() }
+}
+
+export function useList(fetcher, { map = (d) => d?.items ?? [], initial = null } = {}) {
+  // initial：可选的一次性预取句柄（{ take(): data|null }）。有数据 → 直接用，loading 从一开始就是 false，
+  // 模板不出现「加载中」；没数据（预取失败/已被消费）→ 行为与以前完全一致。take() 后句柄清空，不会两次拿到同一快照。
+  const pre = _initial(initial, map)
+  const state = reactive({
+    items: pre?.items ?? [], total: pre?.total ?? 0,
+    loading: pre === null, err: '', refreshFailed: '', loadedAt: pre?.loadedAt ?? null,
+  })
+  let seq = 0, last = pre?.items ?? null
   async function load() {
     const my = ++seq
     let r

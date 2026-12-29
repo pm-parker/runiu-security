@@ -105,3 +105,56 @@ test('sameItems：长度/内容/顺序任一不同即 false', () => {
   assert.equal(sameItems(null, []), false)
   assert.equal(sameItems([], []), true)
 })
+
+/* ---------- initial：一次性预取句柄（bootstrap 并行预取 /scans 后，ScanLaunch 挂载即有数据） ---------- */
+const handle = (data) => ({ data, takes: 0, take() { this.takes++; const d = this.data; this.data = null; return d } })
+
+test('initial 有数据：loading 一开始就是 false、items/total 来自预取，不发请求', async () => {
+  let fetched = 0
+  const h = handle({ items: [{ id: 1 }, { id: 2 }], total: 7 })
+  const l = useList(async () => { fetched++; return ok([]) }, { initial: h })
+  assert.equal(l.loading, false, '预取有数据就不该再显示「加载中」')
+  assert.deepEqual(l.items, [{ id: 1 }, { id: 2 }]); assert.equal(l.total, 7); assert.equal(l.hasData, true)
+  assert.equal(fetched, 0, '构造时不发请求（发请求是 onMounted 的事）')
+  assert.equal(h.takes, 1); assert.equal(h.data, null, '句柄消费后清空')
+})
+
+test('initial 过 map：预取数据与正式回包走同一条映射（过滤/排序一致）', () => {
+  const h = handle({ items: [{ id: 1, t: 'b' }, { id: 2, t: 'a' }] })
+  const l = useList(async () => ok([]), { map: (d) => [...d.items].sort((x, y) => x.t.localeCompare(y.t)), initial: h })
+  assert.deepEqual(l.items.map((x) => x.id), [2, 1])
+})
+
+test('initial 之后的 load：内容相同不替换引用；内容变了才换', async () => {
+  const h = handle({ items: [{ id: 1 }] })
+  let n = 0
+  const l = useList(async () => ok(++n === 1 ? [{ id: 1 }] : [{ id: 1 }, { id: 2 }]), { initial: h })
+  const before = l.items
+  await l.load()
+  assert.equal(l.items, before, '预取内容 == 回包内容 → 引用不变（滚动/勾选保留）')
+  await l.load()
+  assert.equal(l.items.length, 2)
+})
+
+test('initial 为空句柄/空数据/抛异常 → 退回旧行为：loading=true、items=[]', async () => {
+  const h1 = handle(null)
+  const l1 = useList(async () => ok([]), { initial: h1 })
+  assert.equal(l1.loading, true); assert.deepEqual(l1.items, [])
+  const l2 = useList(async () => ok([]), { initial: handle({}) })
+  assert.equal(l2.loading, true, '预取没 items → 当没拿到')
+  const l2b = useList(async () => ok([]), { initial: handle({ items: [], nextCursor: null }) })
+  assert.equal(l2b.loading, false, '合法空回包（items=[]）= 真没记录 → 已加载，显示「暂无」而非「加载中」')
+  assert.deepEqual(l2b.items, [])
+  const l3 = useList(async () => ok([]), { initial: { take() { throw new Error('bad') } } })
+  assert.equal(l3.loading, true, '句柄抛异常不能把页面炸掉')
+  const l4 = useList(async () => ok([]), { initial: {} })
+  assert.equal(l4.loading, true, '句柄没有 take() → 忽略')
+})
+
+test('initial 被两个 useList 共享：第二个拿不到（一次性），走正常加载', () => {
+  const h = handle({ items: [{ id: 9 }] })
+  const a = useList(async () => ok([]), { initial: h })
+  const b = useList(async () => ok([]), { initial: h })
+  assert.equal(a.loading, false); assert.deepEqual(a.items, [{ id: 9 }])
+  assert.equal(b.loading, true); assert.deepEqual(b.items, [])
+})

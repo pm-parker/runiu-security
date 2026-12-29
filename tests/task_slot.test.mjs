@@ -48,3 +48,55 @@ test('showTaskSlot 默认读 store：overview 返回 activeScanId=null → ready
   assert.equal(store.ready, true); assert.equal(store.active, null)
   assert.equal(showTaskSlot(), false, '轮询确认空闲后不渲染')
 })
+
+/* ---------- bootstrap 并行预取 /scans（首次打开历史列表慢：以前要等 overview 就绪 → 挂载 → 下一拍轮询才发） ---------- */
+function deferred() { let r; const promise = new Promise((res) => { r = res }); return { promise, resolve: r } }
+
+test('bootstrap：/overview 与 /scans 并行发出（scans 不等 overview 回包），结果进 scansPrefetch 一次性句柄', async t => {
+  t.mock.method(globalThis, 'setInterval', () => 1)
+  t.mock.method(globalThis, 'clearInterval', () => {})
+  const ov = deferred(), sc = deferred(), order = []
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    if (url.endsWith('/overview')) { order.push('overview'); return ov.promise }
+    if (url.endsWith('/scans?limit=50')) { order.push('scans'); return sc.promise }
+    throw new Error('unexpected ' + url)
+  })
+  t.after(() => core.stopPoll())
+  store.ready = false; core.scansPrefetch.data = null
+  const bp = core.bootstrap()
+  await Promise.resolve(); await Promise.resolve()
+  assert.deepEqual(order.sort(), ['overview', 'scans'], '两个请求必须在任一回包前都已发出')
+  assert.equal(core.scansPrefetch.data, null, '回包前句柄为空')
+  sc.resolve({ ok: true, status: 200, json: async () => ({ items: [{ id: 's1', state: 'completed' }], nextCursor: null }) })
+  ov.resolve({ ok: true, status: 200, json: async () => ({ activeScanId: null }) })
+  assert.equal(await bp, true)
+  const taken = core.scansPrefetch.take()
+  assert.equal(taken?.items?.[0]?.id, 's1', '预取结果可被 ScanLaunch 一次性取走')
+  assert.equal(core.scansPrefetch.take(), null, '第二次取为空')
+})
+
+test('bootstrap：/scans 预取失败不影响 ready（两者独立；overview 成功就是成功）', async t => {
+  t.mock.method(globalThis, 'setInterval', () => 1)
+  t.mock.method(globalThis, 'clearInterval', () => {})
+  t.mock.method(globalThis, 'fetch', async (url) => url.endsWith('/overview')
+    ? { ok: true, status: 200, json: async () => ({ activeScanId: null }) }
+    : { ok: false, status: 503, json: async () => ({ error: { message: 'busy' } }) })
+  t.after(() => core.stopPoll())
+  store.ready = false; core.scansPrefetch.data = null
+  assert.equal(await core.bootstrap(), true, 'scans 失败不能把 ready 拖成 false')
+  assert.equal(store.ready, true)
+  assert.equal(core.scansPrefetch.data, null, '失败的预取不进句柄 → useList 走正常加载')
+})
+
+test('bootstrap：/overview 失败时仍返回 false（scans 成功也不算就绪），scans 结果照常可取', async t => {
+  t.mock.method(globalThis, 'setInterval', () => 1)
+  t.mock.method(globalThis, 'clearInterval', () => {})
+  t.mock.method(globalThis, 'fetch', async (url) => url.endsWith('/overview')
+    ? { ok: false, status: 503, json: async () => ({}) }
+    : { ok: true, status: 200, json: async () => ({ items: [{ id: 's2' }] }) })
+  t.after(() => core.stopPoll())
+  store.ready = false; core.scansPrefetch.data = null
+  assert.equal(await core.bootstrap(), false)
+  assert.equal(store.ready, false); assert.equal(store.failed, null, '首载失败前 5 次静默')
+  assert.equal(core.scansPrefetch.take()?.items?.[0]?.id, 's2')
+})

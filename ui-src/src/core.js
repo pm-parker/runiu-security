@@ -189,12 +189,19 @@ export const enginesEnabled = computed(() => {
 })
 export const hasEngine = computed(() => enginesEnabled.value.length > 0 || !!(store.overview && store.overview.heuristic))
 
-/* 首载：等待 /overview 返回后再渲染（不显示零计数） */
+/* 首载：等待 /overview 返回后再渲染（不显示零计数）。
+ * 同时并行预取扫描历史：两者是独立资源，没理由串行。预取结果进 scansPrefetch，ScanLaunch 的 useList(initial=) 直接吃掉，
+ * 消除「overview 就绪 → 页面挂载 → 再等一拍轮询才发 /scans」的第二段空白（用户反馈首次打开历史列表慢）。
+ * 预取失败不阻塞：bootstrap 的返回值仍只看 overview。 */
 export async function bootstrap() {
   ensurePoll(true)
-  await tick()
+  const [, sp] = await Promise.all([tick(), get('/scans?limit=50')])
+  if (sp.ok) scansPrefetch.data = sp.data
   return store.ready
 }
+
+/* 扫描历史预取结果（一次性）：被第一个 useList(initial=scansPrefetch) 消费后即清，避免重复页面拿到的还是旧快照。 */
+export const scansPrefetch = { data: null, take() { const d = this.data; this.data = null; return d } }
 
 let activeId = null, activeRevision = 0, readSeq = 0, appliedSeq = 0
 function selectActive(id) {

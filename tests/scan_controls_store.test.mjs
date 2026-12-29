@@ -21,6 +21,7 @@ test('bootstrap retries; superseded detail cannot replace B; slow GET does not h
     calls.push([options?.method || 'GET', url])
     if (url.endsWith('/overview')) return ++tries === 1 ? response({}, 503) : response({ activeScanId: id })
     if (url.endsWith('/actions')) return post.promise
+    if (url.includes('/scans?')) return response({ items: [], nextCursor: null })   // bootstrap 并行预取：立即回，不进 A/B 延迟池
     return url.endsWith('/A') ? a.promise : b.promise
   })
   t.after(() => { core.closeModal(); core.stopPoll() })

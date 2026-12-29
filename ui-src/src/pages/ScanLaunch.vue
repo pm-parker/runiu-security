@@ -1,8 +1,8 @@
 <script setup>
 /* 2 · 扫描中心（发起页）：三种方式入口 + 扫描历史。进度 / 检出 / 控制都在任务详情页（ScanTask.vue，#scan/<id>），
    本页只保留一条「有任务在进行」的横幅引过去，不再重复渲染当前任务区块。 */
-import { watch, ref, computed, reactive } from 'vue'
-import { store, hasEngine, icon, fmt, num, MODE_LABEL, SCAN_STATE_LABEL, scanTerminal, onPoll, startedScan, toast } from '../core.js'
+import { watch, ref, computed, reactive, onMounted } from 'vue'
+import { store, hasEngine, icon, fmt, num, MODE_LABEL, SCAN_STATE_LABEL, scanTerminal, onPoll, startedScan, toast, scansPrefetch } from '../core.js'
 import { get, post } from '../api.js'
 import { coverageNotice, coverageShort } from '../scanOutcome.js'
 import { useList } from '../useList.js'
@@ -51,10 +51,13 @@ async function start(mode, dirId) {
   } finally { starting.value = '' }
 }
 
-/* 历史 */
+/* 历史：首载吃 bootstrap 的并行预取（scansPrefetch），没有就挂载即发——两条路都不等轮询第一拍。
+ * 以前只挂 onPoll：组件已挂载却要等下一个 tick 才发 /scans，是「首次打开历史列表慢」的第二段空白。 */
 const history = useList(() => get('/scans?limit=50'), {
   map: d => (d.items || []).filter(scanTerminal).sort((a,b) => String(b.finishedAt).localeCompare(String(a.finishedAt))),
+  initial: scansPrefetch,
 })
+onMounted(() => { void history.load() })
 onPoll(() => { void history.load() })
 /* 扫描范围文案：历史表用全量路径 */
 const historyScope = (s) => {
