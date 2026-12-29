@@ -1,0 +1,581 @@
+"""AV 并发流水线（4.2.44）+ YARA 关闭时缓存写入修复。
+
+锁三件事：
+1. av_workers() 的 CPU/内存/环境变量裁决
+2. 并发窗口下 ctl 计数 / findings / _yara_pending 顺序与串行**逐字一致**（这是改造的安全边界）
+3. YARA 关闭时 AV 判清文件必须进持久缓存（之前只走 _yara_settle 的 record，YARA 关着就永不调用）
+"""
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+# 必须在 import engine 之前：clamd.py 在模块导入时就读 TRIM_PKGVAR 算 RUN_DIR/DB_DIR。
+# 不设 → 锁到真实 app 目录 → 同会话后续 test_watch_batch 的 clamd.ping() 指向不存在的 sock，history 写不进去
+# （全量 discover 时 test_watch_batch 红、单跑绿，4.2.44 排查过）。跟 test_scan_cache / test_watch_batch 同一套约定。
+_CACHE = os.path.expanduser("~/.cache")
+os.makedirs(_CACHE, exist_ok=True)
+os.environ.setdefault("TRIM_APPDEST", tempfile.mkdtemp(prefix="avcc-app-", dir=_CACHE))
+os.environ.setdefault("TRIM_PKGVAR", tempfile.mkdtemp(prefix="avcc-var-", dir=_CACHE))
+os.environ.setdefault("DEFEND_SOCKET", os.path.join(os.environ["TRIM_PKGVAR"], "app.sock"))
+sys.path.insert(0, str(ROOT / 'fpk/app'))
+import engine
+
+
+def _cleanup_dir(d):
+    """临时目录清理：测试目录里只有平铺文件，unlink 失败不能影响后续用例。"""
+    for p in Path(d).iterdir():
+        try:
+            p.unlink()
+        except OSError:
+            pass
+    try:
+        os.rmdir(d)
+    except OSError:
+        pass
+
+
+def _meminfo(available_kb):
+    return "MemTotal:       10000000 kB\nMemFree:         1000000 kB\nMemAvailable:    %d kB\nBuffers:          0 kB\n" % available_kb
+
+
+class AvWorkersTest(unittest.TestCase):
+    def test_env_overrides_everything(self):
+        with patch.dict(os.environ, {"RUNIU_AV_WORKERS": "3"}):
+            self.assertEqual(engine.av_workers(), 3)
+
+    def test_env_capped_at_12(self):
+        with patch.dict(os.environ, {"RUNIU_AV_WORKERS": "99"}):
+            self.assertEqual(engine.av_workers(), engine.AV_WORKERS_MAX)
+
+    def test_env_invalid_falls_through(self):
+        # 非数字 / 0 / 负数都忽略，走 CPU+内存裁决（这里 cpu 钳 4）
+        for bad in ("", "abc", "0", "-2", "1.5"):
+            with self.subTest(env=bad), patch.dict(os.environ, {"RUNIU_AV_WORKERS": bad}), \
+                 patch.object(engine.os, "sched_getaffinity", return_value=set(range(4)), create=True), \
+                 patch.object(engine, "_available_bytes", return_value=64 * 1024 ** 3):
+                self.assertEqual(engine.av_workers(), 4)
+
+    def test_cpu_caps_workers(self):
+        with patch.dict(os.environ, {}, clear=False), patch.dict(os.environ, {"RUNIU_AV_WORKERS": ""}), \
+             patch.object(engine.os, "sched_getaffinity", return_value=set(range(2)), create=True), \
+             patch.object(engine, "_available_bytes", return_value=64 * 1024 ** 3):
+            self.assertEqual(engine.av_workers(), 2, "2 核机器不该超过 2 个并发")
+
+    def test_memory_caps_workers(self):
+        # 1.5 GiB 可用 → 1.5G // 512M = 3；16 核也要被钳到 3
+        with patch.dict(os.environ, {"RUNIU_AV_WORKERS": ""}), \
+             patch.object(engine.os, "sched_getaffinity", return_value=set(range(16)), create=True), \
+             patch.object(engine, "_available_bytes", return_value=1536 * 1024 ** 2):
+            self.assertEqual(engine.av_workers(), 3, "内存下限：每 512M 一个并发")
+
+    def test_memory_floor_is_one(self):
+        # 100 MB 可用：100M // 512M = 0 → max(1, 0) = 1，不能是 0
+        with patch.dict(os.environ, {"RUNIU_AV_WORKERS": ""}), \
+             patch.object(engine.os, "sched_getaffinity", return_value=set(range(8)), create=True), \
+             patch.object(engine, "_available_bytes", return_value=100 * 1024 ** 2):
+            self.assertEqual(engine.av_workers(), 1, "内存极少时退化为串行而不是 0")
+
+    def test_no_affinity_falls_back_to_cpu_count(self):
+        with patch.dict(os.environ, {"RUNIU_AV_WORKERS": ""}), \
+             patch.object(engine.os, "sched_getaffinity", side_effect=AttributeError, create=True), \
+             patch.object(engine.os, "cpu_count", return_value=6), \
+             patch.object(engine, "_available_bytes", return_value=None):
+            self.assertEqual(engine.av_workers(), 6, "无 affinity 用 cpu_count；meminfo 不可读不钳")
+
+    def test_available_bytes_parses_meminfo(self):
+        import io
+        with patch("builtins.open", return_value=io.StringIO(_meminfo(2048))):
+            self.assertEqual(engine._available_bytes(), 2048 * 1024)
+
+    def test_available_bytes_unreadable_returns_none(self):
+        with patch("builtins.open", side_effect=OSError):
+            self.assertIsNone(engine._available_bytes())
+
+
+def _make_engine(d):
+    """构造测试用 Engine，并 stub 掉 ensure_yara。
+    ensure_yara → engine_yara.ensure_db_seed() 会把 20MB seed.yarc 拷进 $TRIM_PKGVAR/appdata/yara。
+    本文件 setdefault 的 PKGVAR 和同会话其他测试（test_watch_batch）是同一个（谁先 import 谁赢），
+    种子一落盘，人家的 _yara_launch 就真的 fork yr 并成功 collect → failed_paths=[] → receipt 不写 → 红。
+    全量 discover 红、单跑绿；4.2.44 排查过，别再踩。"""
+    e = engine.Engine(d)
+    e.rules.hashes = {}
+    e.ensure_yara = lambda: (True, "")
+    return e
+
+
+class _CountingScan:
+    """mock clamd.scan_file：按路径给 verdict，记录调用线程与并发峰值。"""
+
+    def __init__(self, verdicts=None, delay=0.0):
+        self.verdicts = verdicts or {}
+        self.delay = delay
+        self.calls = []
+        self.lock = threading.Lock()
+        self.inflight = 0
+        self.peak = 0
+
+    def __call__(self, path, timeout=None, _retry=1):
+        with self.lock:
+            self.calls.append((path, threading.current_thread().name))
+            self.inflight += 1
+            self.peak = max(self.peak, self.inflight)
+        try:
+            if self.delay:
+                time.sleep(self.delay)
+            return self.verdicts.get(path, ("clean", ""))
+        finally:
+            with self.lock:
+                self.inflight -= 1
+
+
+class ConcurrencyParityTest(unittest.TestCase):
+    """同一组文件、同一组 verdict，串行与并发跑出来的 ctl 状态必须逐字一致。"""
+
+    def _setup(self, n_files, infected_idx=(), unavailable_idx=(), yara=False):
+        d = tempfile.mkdtemp(dir=ROOT)
+        self.addCleanup(_cleanup_dir, d)
+        paths = []
+        for i in range(n_files):
+            p = Path(d) / ("f%03d.txt" % i)
+            p.write_bytes(b"x" * 16)
+            paths.append(str(p))
+        verdicts = {}
+        for i, p in enumerate(paths):
+            if i in infected_idx:
+                verdicts[p] = ("infected", "Eicar-Test-Signature")
+            elif i in unavailable_idx:
+                verdicts[p] = ("unavailable", "")
+        return d, paths, verdicts
+
+    def _run(self, d, scan_mock, workers):
+        e = _make_engine(d)
+        ctl = engine.Control([d], {"use_yara": False, "scan_cache": False, "use_heuri": False}, None, None)
+        with patch.dict(os.environ, {"RUNIU_AV_WORKERS": str(workers)}), \
+             patch.object(engine.clamd, "ping", return_value=True), \
+             patch.object(engine.clamd, "scan_file", side_effect=scan_mock), \
+             patch.object(engine.Engine, "ensure_av", return_value=(True, None)):
+            e._run(ctl)
+        return ctl
+
+    def _state(self, ctl):
+        return {
+            "files_scanned": ctl.files_scanned,
+            "av_checked": ctl.av_checked, "av_errors": ctl.av_errors, "av_skipped": ctl.av_skipped,
+            "cache_misses": ctl.cache_misses,
+            "findings": sorted((f["path"], f["engine"]) for f in ctl.findings),
+            "av_pending": sorted(ctl.av_pending),
+        }
+
+    def test_counts_identical_serial_vs_parallel(self):
+        d, paths, verdicts = self._setup(40, infected_idx=(3, 4, 5), unavailable_idx=(10, 11, 12))
+        s = self._run(d, _CountingScan(verdicts), workers=1)
+        p = self._run(d, _CountingScan(verdicts), workers=6)
+        self.assertEqual(self._state(s), self._state(p), "并发窗口改变了计数或 findings")
+        self.assertEqual(p.av_checked, 37, "40 - 3 unavailable")
+        self.assertEqual(p.av_errors, 3)
+        self.assertEqual(len(p.findings), 3)
+
+    def test_parallel_actually_overlaps(self):
+        d, paths, verdicts = self._setup(12)
+        mock = _CountingScan(verdicts, delay=0.05)
+        t0 = time.time()
+        self._run(d, mock, workers=4)
+        wall = time.time() - t0
+        self.assertGreaterEqual(mock.peak, 2, "4 并发 12 个 50ms 文件，峰值并发应 >1（实际 %d）" % mock.peak)
+        self.assertLess(wall, 12 * 0.05, "并发墙钟应明显低于串行 0.6s（实际 %.2fs）" % wall)
+        self.assertGreaterEqual(wall, 0.1, "但不可能低于 3 批 × 50ms")
+
+    def test_serial_mode_runs_on_main_thread_only(self):
+        d, paths, verdicts = self._setup(8)
+        mock = _CountingScan(verdicts)
+        self._run(d, mock, workers=1)
+        self.assertEqual(mock.peak, 1)
+        self.assertTrue(all(t == "MainThread" for _, t in mock.calls), "串行模式 scan_file 在主线程")
+
+    def test_every_file_scanned_exactly_once_in_order(self):
+        d, paths, verdicts = self._setup(30)
+        mock = _CountingScan(verdicts, delay=0.005)
+        self._run(d, mock, workers=5)
+        self.assertEqual(sorted(p for p, _ in mock.calls), sorted(paths), "并发下有文件漏扫或重扫")
+        self.assertEqual(len(mock.calls), 30)
+
+    def test_yara_pending_order_preserved_under_parallel(self):
+        """_scan 依赖 _yara_pending[-1][0] 判定文件是否已结算；顺序乱了 files_scanned 口径就错。
+        这里不真跑 YARA，只验证 _queue_yara 被调用的顺序 == 文件枚举顺序。"""
+        d, paths, verdicts = self._setup(20)
+        queued = []
+        e = _make_engine(d)
+        ctl = engine.Control([d], {"use_yara": True, "scan_cache": False, "use_heuri": False}, None, None)
+        ctl.yara_unavailable = "test: no yr"
+        orig = engine.Engine._queue_yara
+
+        def spy(self_, p, st, ctl_, prior=None):
+            queued.append(p)
+            return orig(self_, p, st, ctl_, prior)
+
+        with patch.dict(os.environ, {"RUNIU_AV_WORKERS": "4"}), \
+             patch.object(engine.clamd, "ping", return_value=True), \
+             patch.object(engine.clamd, "scan_file", side_effect=_CountingScan(verdicts, delay=0.005)), \
+             patch.object(engine.Engine, "ensure_av", return_value=(True, None)), \
+             patch.object(engine.Engine, "_queue_yara", spy):
+            e._run(ctl)
+        self.assertEqual(queued, paths, "YARA 入队顺序必须等于枚举顺序（并发归并保证）")
+
+    def test_stop_midway_does_not_submit_new_files(self):
+        d, paths, verdicts = self._setup(60)
+        mock = _CountingScan(verdicts, delay=0.02)
+        e = _make_engine(d)
+        ctl = engine.Control([d], {"use_yara": False, "scan_cache": False, "use_heuri": False}, None, None)
+        stop_after = 10
+        real_scan = mock.__call__
+
+        def scan_then_stop(path, timeout=None, _retry=1):
+            r = real_scan(path, timeout, _retry)
+            if len(mock.calls) >= stop_after and not ctl.cancel_ev.is_set():
+                ctl.cancel_ev.set()
+            return r
+
+        with patch.dict(os.environ, {"RUNIU_AV_WORKERS": "4"}), \
+             patch.object(engine.clamd, "ping", return_value=True), \
+             patch.object(engine.clamd, "scan_file", side_effect=scan_then_stop), \
+             patch.object(engine.Engine, "ensure_av", return_value=(True, None)):
+            e._run(ctl)   # cancel 不抛：_run 捕 ScanAbort 后置 ctl.aborted=True
+        self.assertTrue(ctl.aborted, "取消后 ctl.aborted 必须为 True")
+        # 停止后允许窗口里已在飞的几个完成，但不能把 60 个全扫完
+        self.assertLess(len(mock.calls), 60, "停止后不应继续提交新文件")
+        self.assertGreaterEqual(len(mock.calls), stop_after)
+
+    def test_worker_exception_is_classified_not_fatal(self):
+        """scan_file 在工作线程里抛（桩/未来改动）→ 该文件记 error + av_error_kinds，整次扫描继续而不是炸掉。"""
+        d, paths, verdicts = self._setup(12)
+        boom = paths[5]
+
+        def sometimes_raises(path, timeout=None, _retry=1):
+            if path == boom:
+                raise RuntimeError("socket imploded")
+            return ("clean", "")
+
+        ctl = self._run(d, sometimes_raises, workers=4)
+        self.assertEqual(ctl.files_scanned, 12, "所有文件都要有结局")
+        self.assertEqual(ctl.av_errors, 1, "抛异常的那 1 个记为 error，且只记一次（不走 _inspect_post 的重复计数）")
+        kinds = list(ctl.av_error_kinds)
+        self.assertEqual(len(kinds), 1)
+        self.assertTrue(kinds[0].startswith("scan:worker-exception:RuntimeError:"), "av_error_kinds 要看得见异常类名：%s" % kinds[0])
+        self.assertEqual(len(ctl.findings), 0, "异常不是检出")
+
+    def test_cancel_preserves_completed_infected_verdict(self):
+        """审查 (3)：clamd 已返回 infected 的文件，取消落在它被消费前——必须进 findings。
+        构造：f00 infected 在工作线程立即返回；主线程在 _fill 预检 f01 时触发 cancel；
+        下一轮顶部 ctl.check() 抛 ScanAbort 时 f00 还在窗口里未消费 → finally _drain_infected 必须把它捞回来。"""
+        d, paths, verdicts = self._setup(6)
+        infected = paths[0]
+        verdicts[infected] = ("infected", "Eicar-Test-Signature")
+        e = engine.Engine(d)
+        e.rules.hashes = {}
+        ctl = engine.Control([d], {"use_yara": False, "scan_cache": False, "use_heuri": False}, None, None)
+        real_scan = _CountingScan(verdicts).__call__
+        pre_orig = engine.Engine._inspect_pre
+        state = {"pre_calls": 0}
+
+        def pre_and_cancel(self_, p, st, bucket, opts, ctl_):
+            state["pre_calls"] += 1
+            r = pre_orig(self_, p, st, bucket, opts, ctl_)
+            # f00 已提交到窗口（且 infected 已就绪），第二次预检（f01）时拉闸
+            if state["pre_calls"] == 2 and not ctl_.cancel_ev.is_set():
+                ctl_.cancel_ev.set()
+            return r
+
+        with patch.dict(os.environ, {"RUNIU_AV_WORKERS": "4"}), \
+             patch.object(engine.clamd, "ping", return_value=True), \
+             patch.object(engine.clamd, "scan_file", side_effect=real_scan), \
+             patch.object(engine.Engine, "ensure_av", return_value=(True, None)), \
+             patch.object(engine.Engine, "_inspect_pre", pre_and_cancel):
+            e._run(ctl)   # cancel 不抛：_run 捕 ScanAbort 后置 ctl.aborted=True
+        self.assertTrue(ctl.aborted)
+        self.assertEqual(len(ctl.findings), 1, "已完成的 infected 结果不能被取消丢掉（实际 %d）" % len(ctl.findings))
+        self.assertEqual(ctl.findings[0]["path"], infected)
+        self.assertEqual(ctl.findings[0]["engine"], "clamav")
+
+    def test_cancel_drops_uncompleted_results_silently(self):
+        """取消时还在飞（未 done）的 future 直接丢，不报成 error 也不炸——它们没有结论。"""
+        d, paths, verdicts = self._setup(20)
+        mock = _CountingScan(verdicts, delay=0.05)
+        e = engine.Engine(d)
+        e.rules.hashes = {}
+        ctl = engine.Control([d], {"use_yara": False, "scan_cache": False, "use_heuri": False}, None, None)
+
+        def scan_then_cancel(path, timeout=None, _retry=1):
+            r = mock(path, timeout, _retry)
+            if len(mock.calls) >= 6:
+                ctl.cancel_ev.set()
+            return r
+
+        with patch.dict(os.environ, {"RUNIU_AV_WORKERS": "4"}), \
+             patch.object(engine.clamd, "ping", return_value=True), \
+             patch.object(engine.clamd, "scan_file", side_effect=scan_then_cancel), \
+             patch.object(engine.Engine, "ensure_av", return_value=(True, None)):
+            e._run(ctl)   # cancel 不抛：_run 捕 ScanAbort 后置 ctl.aborted=True
+        self.assertTrue(ctl.aborted)
+        self.assertEqual(ctl.av_errors, 0, "未完成的 future 不是 error")
+        self.assertEqual(ctl.av_error_kinds, {})
+
+    def test_cancel_preserves_done_entry_with_hit(self):
+        """审查 F2：_inspect_pre 已出 hit（缓存命中 + 哈希黑名单）但没来得及 _settle 就被取消 → 也要进 findings。
+        构造：f00 是 done-entry 且带 hit；f01 预检时拉闸；f00 还在窗口里。"""
+        d, paths, verdicts = self._setup(6)
+        target = paths[0]
+        e = engine.Engine(d)
+        e.rules.hashes = {}
+        ctl = engine.Control([d], {"use_yara": False, "scan_cache": False, "use_heuri": False}, None, None)
+        fake_hit = {"path": target, "engine": "hash_blocklist", "name": "Test.Block", "score": 100, "official": True}
+        pre_orig = engine.Engine._inspect_pre
+        state = {"n": 0}
+
+        def pre_and_cancel(self_, p, st, bucket, opts, ctl_):
+            state["n"] += 1
+            if p == target:
+                return ("done", fake_hit)          # 已出结论，不需要 AV
+            r = pre_orig(self_, p, st, bucket, opts, ctl_)
+            if not ctl_.cancel_ev.is_set():
+                ctl_.cancel_ev.set()                  # f01 预检时拉闸
+            return r
+
+        with patch.dict(os.environ, {"RUNIU_AV_WORKERS": "4"}), \
+             patch.object(engine.clamd, "ping", return_value=True), \
+             patch.object(engine.clamd, "scan_file", side_effect=_CountingScan(verdicts)), \
+             patch.object(engine.Engine, "ensure_av", return_value=(True, None)), \
+             patch.object(engine.Engine, "_inspect_pre", pre_and_cancel):
+            e._run(ctl)
+        self.assertTrue(ctl.aborted)
+        self.assertEqual([f["path"] for f in ctl.findings], [target], "done-entry 的 hit 不能被取消丢掉")
+        self.assertEqual(ctl.findings[0]["engine"], "hash_blocklist")
+
+    def test_drain_does_not_inflate_av_timing(self):
+        """审查 F5：drain 的 future 在窗口里闲置的时间不算 AV 耗时（t0 传 None → add_timing 加 0）。
+        构造：f01 infected（worker 立即返回，done 后在窗口里闲置）；f00 clean 但 worker 睡 0.3s 后拉闸 →
+        主线程在 f00 的 b.result() 上等 0.3s（真实 AV 等待，应计入）→ 消费 f00 → 下一轮 ctl.check() 抛 → drain 捞 f01。
+        f01 的 t0 是提交时刻，距 drain 已过 ~0.3s；若 drain 错传 t0 就会把这 0.3s 再记一次。"""
+        d, paths, verdicts = self._setup(4)
+        infected = paths[1]
+        verdicts[infected] = ("infected", "Eicar-Test-Signature")
+        e = engine.Engine(d)
+        e.rules.hashes = {}
+        ctl = engine.Control([d], {"use_yara": False, "scan_cache": False, "use_heuri": False}, None, None)
+        real_scan = _CountingScan(verdicts).__call__
+
+        def scan_then_cancel(path, timeout=None, _retry=1):
+            r = real_scan(path, timeout, _retry)
+            if path == paths[0]:
+                time.sleep(0.3)          # f00 慢，让 f01 在窗口里闲置 0.3s
+                ctl.cancel_ev.set()
+            return r
+
+        with patch.dict(os.environ, {"RUNIU_AV_WORKERS": "4"}), \
+             patch.object(engine.clamd, "ping", return_value=True), \
+             patch.object(engine.clamd, "scan_file", side_effect=scan_then_cancel), \
+             patch.object(engine.Engine, "ensure_av", return_value=(True, None)):
+            e._run(ctl)
+        self.assertTrue(ctl.aborted)
+        self.assertEqual([f["path"] for f in ctl.findings], [infected], "f01 由 drain 捞回")
+        # f00 真实等待 ~0.3s 计入；f01 若被错记会再加 ~0.3s → >0.55。宽裕阈值 0.45。
+        self.assertLess(ctl.timings["av"], 0.45, "drain 不应把 future 闲置时间记进 timings.av（实际 %.3f）" % ctl.timings["av"])
+        self.assertGreaterEqual(ctl.timings["av"], 0.25, "f00 的真实 AV 等待应计入")
+
+
+class AvWorkersEnvTest(unittest.TestCase):
+    """审查 F6：RUNIU_AV_WORKERS 非常规数字不能让 _scan 在循环前就炸。"""
+
+    def test_unicode_digit_falls_through(self):
+        with patch.dict(os.environ, {"RUNIU_AV_WORKERS": "²"}):
+            n = engine.av_workers()        # 不抛，走 cpu/mem 推导
+        self.assertGreaterEqual(n, 1)
+        self.assertLessEqual(n, engine.AV_WORKERS_MAX)
+
+    def test_plain_digits_still_win(self):
+        with patch.dict(os.environ, {"RUNIU_AV_WORKERS": "7"}):
+            self.assertEqual(engine.av_workers(), 7)
+
+
+class OversizeCacheTest(unittest.TestCase):
+    """审查 (5a)：超限文件 YARA 开着且健康时不得入缓存。"""
+
+    def test_oversize_not_recorded_when_yara_enabled(self):
+        d = tempfile.mkdtemp(dir=ROOT)
+        self.addCleanup(_cleanup_dir, d)
+        big = Path(d) / "big.bin"
+        big.write_bytes(b"0" * 64)
+        recorded = []
+
+        class FakeCache:
+            def record(self, p, st, c):
+                recorded.append(p)
+
+            def maybe_save(self, interval=30.0):
+                pass
+
+        e = engine.Engine(d)
+        e.rules.hashes = {}
+        e.scan_cache = FakeCache()
+        ctl = engine.Control([d], {"use_yara": True, "scan_cache": True, "use_heuri": False}, None, None, engine=e)
+        ctl.engine = e
+        st = big.stat()
+        ctl._av_clean.add(str(big))
+        with patch.object(engine.engine_yara, "MAX_FILE", 8):
+            e._queue_yara(str(big), st, ctl)
+        self.assertEqual(recorded, [], "YARA 开着时超限文件不是终局，不得记 clean")
+        self.assertEqual(ctl.yara_skipped, 1)
+        self.assertEqual(ctl._av_clean, set(), "但要从未缓存集合剔除")
+
+    def test_oversize_recorded_when_yara_disabled(self):
+        """YARA 关闭 = 用户明确放弃 YARA → 超限与否无关，AV 判清即终局，正常入缓存。"""
+        d = tempfile.mkdtemp(dir=ROOT)
+        self.addCleanup(_cleanup_dir, d)
+        big = Path(d) / "big.bin"
+        big.write_bytes(b"0" * 64)
+        recorded = []
+
+        class FakeCache:
+            def record(self, p, st, c):
+                recorded.append(p)
+
+            def maybe_save(self, interval=30.0):
+                pass
+
+        e = engine.Engine(d)
+        e.rules.hashes = {}
+        e.scan_cache = FakeCache()
+        ctl = engine.Control([d], {"use_yara": False, "scan_cache": True, "use_heuri": False}, None, None, engine=e)
+        ctl.engine = e
+        st = big.stat()
+        ctl._av_clean.add(str(big))
+        with patch.object(engine.engine_yara, "MAX_FILE", 8):
+            e._queue_yara(str(big), st, ctl)
+        self.assertEqual(recorded, [str(big)], "YARA 关闭时超限文件也该入缓存")
+
+
+class FreshnessGuardTest(unittest.TestCase):
+    """审查 (5b)：_record_clean 必须跟 _yara_settle 一样守 cache_skip_fresh_sec。"""
+
+    def _engine_with_fake_cache(self, d):
+        e = engine.Engine(d)
+        e.rules.hashes = {}
+        recorded = []
+
+        class FakeCache:
+            def record(self, p, st, c):
+                recorded.append(p)
+
+            def maybe_save(self, interval=30.0):
+                pass
+
+        e.scan_cache = FakeCache()
+        return e, recorded
+
+    def test_fresh_file_not_recorded(self):
+        d = tempfile.mkdtemp(dir=ROOT)
+        self.addCleanup(_cleanup_dir, d)
+        f = Path(d) / "just-written.bin"
+        f.write_bytes(b"x")
+        e, recorded = self._engine_with_fake_cache(d)
+        ctl = engine.Control([d], {"scan_cache": True, "cache_skip_fresh_sec": 2.0}, None, None, engine=e)
+        ctl.engine = e
+        e._record_clean(ctl, str(f), f.stat())   # mtime = now → < 2s → 新鲜
+        self.assertEqual(recorded, [], "mtime 距 now < skip_fresh 的文件可能仍在写，不得记 clean")
+        self.assertEqual(ctl._av_clean, set(), "新鲜度跳过也要从 _av_clean 剔除（审查 F3：与 _yara_settle 对称）")
+
+    def test_stale_file_recorded(self):
+        d = tempfile.mkdtemp(dir=ROOT)
+        self.addCleanup(_cleanup_dir, d)
+        f = Path(d) / "old.bin"
+        f.write_bytes(b"x")
+        past = time.time() - 3600
+        os.utime(f, (past, past))
+        e, recorded = self._engine_with_fake_cache(d)
+        ctl = engine.Control([d], {"scan_cache": True, "cache_skip_fresh_sec": 2.0}, None, None, engine=e)
+        ctl.engine = e
+        e._record_clean(ctl, str(f), f.stat())
+        self.assertEqual(recorded, [str(f)], "1 小时前的文件应正常入缓存")
+
+    def test_no_guard_when_setting_absent(self):
+        """全盘扫描路径没有 cache_skip_fresh_sec → 不守（与 _yara_settle 行为一致）。"""
+        d = tempfile.mkdtemp(dir=ROOT)
+        self.addCleanup(_cleanup_dir, d)
+        f = Path(d) / "fresh.bin"
+        f.write_bytes(b"x")
+        e, recorded = self._engine_with_fake_cache(d)
+        ctl = engine.Control([d], {"scan_cache": True}, None, None, engine=e)
+        ctl.engine = e
+        e._record_clean(ctl, str(f), f.stat())
+        self.assertEqual(recorded, [str(f)])
+
+
+class YaraOffCacheTest(unittest.TestCase):
+    """YARA 关闭 → AV 判清文件必须进持久缓存（4.2.44 根因修复）。"""
+
+    def _run_with_yara(self, yara_on):
+        d = tempfile.mkdtemp(dir=ROOT)
+        self.addCleanup(_cleanup_dir, d)
+        for i in range(5):
+            (Path(d) / ("c%d.txt" % i)).write_bytes(b"clean" * 4)
+        (Path(d) / "bad.txt").write_bytes(b"bad" * 4)
+        e = _make_engine(d)
+        recorded = []
+        rc = engine.Control([d], {"use_yara": yara_on, "scan_cache": True, "use_heuri": False}, None, None, engine=e)
+        rc.engine = e
+
+        class FakeCache:
+            def lookup(self, p, st):
+                return "miss", "no-entry"
+
+            def record(self, p, st, conclusion):
+                recorded.append((p, conclusion))
+
+            def maybe_save(self, interval=30.0):
+                pass
+
+            def save(self):
+                pass
+
+        e.scan_cache = FakeCache()
+        verdicts = {str(Path(d) / "bad.txt"): ("infected", "Eicar-Test-Signature")}
+        with patch.dict(os.environ, {"RUNIU_AV_WORKERS": "2"}), \
+             patch.object(engine.clamd, "ping", return_value=True), \
+             patch.object(engine.clamd, "scan_file", side_effect=_CountingScan(verdicts)), \
+             patch.object(engine.Engine, "ensure_av", return_value=(True, None)), \
+             patch.object(engine.Engine, "ensure_yara", return_value=(False, "test: no yr")):
+            # 注意：_run 自己调 ensure_yara() 决定 yara_unavailable，会覆盖调用方预设的 ctl.yara_unavailable。
+            # 所以 yara_on=True 走的是 ensure_yara 返回 (False, reason) → ctl.yara_unavailable 被置位的路径。
+            e._run(rc)
+        return d, recorded, rc
+
+    def test_yara_off_records_clean_files(self):
+        d, recorded, rc = self._run_with_yara(False)
+        recorded_paths = [p for p, _ in recorded]
+        self.assertEqual(len(recorded_paths), 5, "5 个 AV 判清文件都应入缓存（实际 %d）" % len(recorded_paths))
+        self.assertNotIn(str(Path(d) / "bad.txt"), recorded_paths, "AV 检出文件永不缓存")
+        self.assertTrue(all(c == "clean" for _, c in recorded))
+
+    def test_yara_unavailable_does_not_record(self):
+        """YARA 开着但引擎不可用（坏 / 无规则）→ 文件不进缓存。
+        不是终局：YARA 恢复后这些文件仍要过一遍；记 clean 会让它们被缓存命中永久跳过 YARA。
+        这条断言锁的是安全语义，不是实现细节（4.2.44 曾错把这一分支也 record，审査时拦下）。"""
+        d, recorded, rc = self._run_with_yara(True)
+        self.assertEqual(len(recorded), 0, "YARA 开着但不可用时不得写缓存（实际 %d）" % len(recorded))
+        self.assertEqual(rc.yara_errors, 6, "6 = 5 个 AV-clean + 1 个 AV 检出（检出文件也要 YARA 合并标签，不可用同样记未完成）")
+        self.assertEqual(len(rc.findings), 1, "AV 检出照常上报")
+
+    def test_infected_never_recorded(self):
+        d, recorded, rc = self._run_with_yara(False)
+        self.assertEqual(len(rc.findings), 1)
+        self.assertEqual(rc.findings[0]["engine"], "clamav")
+
+
+if __name__ == "__main__":
+    unittest.main()

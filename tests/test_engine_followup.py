@@ -73,7 +73,7 @@ class FollowupTests(unittest.TestCase):
 
     def test_phase_timings_accumulate(self):
         """阶段计时：AV 时间是逐文件累加的墙钟（不是计数）；未知 key 忽略；snapshot 透传；total 由 _run 收尾写入。
-        定位性能瓶颈用（4.2.33）：没这个数据之前所有优化都是猜。"""
+        定位性能瓶颈用（4.2.33）：没这个数据之前所有优化都是猜。串行模式（RUNIU_AV_WORKERS=1）下 total ≥ av。"""
         with tempfile.TemporaryDirectory(dir=ROOT) as d:
             for i in range(3):
                 (Path(d) / ('f%d.txt' % i)).write_text('x' * 10)
@@ -88,7 +88,10 @@ class FollowupTests(unittest.TestCase):
 
             # ensure_av 必须 mock：CI 没有 clamd，真实调用返回 (False, 'ClamAV 未安装') → ctl.av_error 置位
             # → _inspect 跳过 AV 段 → timings['av'] 永远 0.0（本地有 clamd 才碰巧绿）。计时测试只测计时管道。
-            with patch.object(engine.clamd, 'ping', return_value=True), \
+            # RUNIU_AV_WORKERS=1 锁串行：并发窗口下 3 个 20ms 的 AV 重叠，av 累计 60ms 但 total 墙钟只 ~21ms，
+            # 「total ≥ av」在并发下本来就不成立（见 Control.timings 注释：流水重叠时二者之和可大于 total）。
+            with patch.dict(os.environ, {"RUNIU_AV_WORKERS": "1"}), \
+                 patch.object(engine.clamd, 'ping', return_value=True), \
                  patch.object(engine.clamd, 'scan_file', side_effect=slow_scan), \
                  patch.object(engine.Engine, 'ensure_av', return_value=(True, None)):
                 e._run(ctl)

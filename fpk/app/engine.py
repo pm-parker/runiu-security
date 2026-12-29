@@ -158,6 +158,41 @@ def _is_executable_candidate(path, st=None):
     return head[:2] in (b"MZ", b"#!") or head == b"\x7fELF"
 
 
+# AV 并发流水线（4.2.44）。clamd 单线程 INSTREAM 实测 ~15MB/s，每连接固定开销 ~0.25s；
+# 主循环串行喂它时 16 核机器只有 1 核在干活，生产机 565k 文件推算 39h。
+# 并发上限由 CPU 和内存共同决定：每个在飞的 INSTREAM 让 clamd 占 ~512MB 峰值
+# （MaxScanSize 400M + 解压缓冲），MaxThreads 默认 12。RUNIU_AV_WORKERS 环境变量可钳制/覆盖（测试用）。
+AV_WORKER_MEM = 512 * 1024 * 1024
+AV_WORKERS_MAX = 12
+
+
+def _available_bytes():
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def av_workers():
+    """返回 AV 阶段并发 INSTREAM 数，1..12。取 CPU 核数与 MemAvailable//512MB 的较小值。
+    环境变量 RUNIU_AV_WORKERS 优先（必须是 ≥1 的整数），供测试与低内存机器手动钳制。"""
+    env = os.environ.get("RUNIU_AV_WORKERS")
+    if env and env.isascii() and env.isdigit() and int(env) >= 1:   # isascii：'²'.isdigit() 为真但 int() 抛 ValueError
+        return min(int(env), AV_WORKERS_MAX)
+    try:
+        cpu = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        cpu = os.cpu_count() or 1
+    mem = _available_bytes()
+    if mem is not None:
+        cpu = min(cpu, max(1, mem // AV_WORKER_MEM))
+    return max(1, min(cpu, AV_WORKERS_MAX))
+
+
 def r_double_ext(path):
     """双扩展名伪装：发票.pdf.exe / 简历.docx.scr —— 最后一段是可执行，倒数第二段是文档"""
     parts = _name(path).split(".")
@@ -767,17 +802,24 @@ class Engine:
         self._report(ctl)
         last_report: float = time.monotonic()
         inflight = None   # 已 fork 未结算的 YARA 批（单 worker 流水线：yr 在跑时主循环继续做 ClamAV/启发式）
-        for p, st in files:
-            ctl.check()
-            if streaming:
-                count += 1
-                size += st.st_size
-            if time.monotonic() - last_report > 0.5:
-                self._report(ctl)
-                last_report = time.monotonic()
-            hit = self._inspect(p, st, bucket, opts, ctl)
+        # AV 并发窗口（4.2.44）：最多 N 个 clamd.scan_file 在飞；预检与归并都在主线程（ctl 计数器单线程安全），
+        # 只有 clamd.scan_file 扔进线程池（每次调用自建 socket，无共享状态，线程安全）。
+        # 结果按提交顺序归并 → _yara_pending 顺序 / files_scanned 口径与串行完全一致。
+        # N=1 退化为串行（旧行为）；RUNIU_AV_WORKERS=1 可强制串行排障。
+        n_workers = av_workers() if (opts.get("use_av", True) and not streaming) else 1
+        pool = None
+        if n_workers > 1:
+            from concurrent.futures import ThreadPoolExecutor
+            pool = ThreadPoolExecutor(max_workers=n_workers, thread_name_prefix="av")
+        it = iter(files)
+        window = []        # [("av", p, st, ctx, future) | ("done", p, st, hit)]，按提交顺序
+        exhausted = False
+
+        def _settle(p_cur, hit):
+            """结算一个文件：计数 + findings 登记 + stop_on_first + YARA 批推进（与旧循环逐句一致）。"""
+            nonlocal inflight
             # 普通二元组等 YARA 返回后才结算；已有 AV 命中立即结算。
-            if hit or not ctl._yara_pending or ctl._yara_pending[-1][0] != p:
+            if hit or not ctl._yara_pending or ctl._yara_pending[-1][0] != p_cur:
                 ctl.files_scanned += 1
             if hit:
                 ctl.findings.append(hit)
@@ -793,14 +835,104 @@ class Engine:
                 if inflight:
                     self._yara_settle(ctl, bucket, inflight)
                 inflight = self._yara_launch(ctl, bucket)
-        if streaming:
-            # 仅自然耗尽后发布分母；中断时沿用 snapshot 的未知进度（None）。
-            ctl.bytes_total = size
-            ctl.files_total = count
-        if inflight:
-            self._yara_settle(ctl, bucket, inflight)
-        self._report(ctl)
-        return None if streaming else files
+
+        def _fill():
+            """把窗口填到 n_workers：_inspect_pre 在主线程跑，AV 提交到线程池。"""
+            nonlocal exhausted
+            while len(window) < n_workers and not exhausted:
+                try:
+                    p_, st_ = next(it)
+                except StopIteration:
+                    exhausted = True
+                    break
+                pre = self._inspect_pre(p_, st_, bucket, opts, ctl)
+                if pre[0] == "av":
+                    window.append(("av", p_, st_, pre[1], pool.submit(clamd.scan_file, p_), time.perf_counter()))
+                else:
+                    window.append(("done", p_, st_, pre[1], None, None))
+
+        try:
+            if pool is None:
+                for p, st in it:
+                    ctl.check()
+                    if streaming:
+                        count += 1
+                        size += st.st_size
+                    if time.monotonic() - last_report > 0.5:
+                        self._report(ctl)
+                        last_report = time.monotonic()
+                    _settle(p, self._inspect(p, st, bucket, opts, ctl))
+            else:
+                while True:
+                    ctl.check()   # 取消/暂停时不冉提交新 AV（finally 里 cancel_futures）
+                    if time.monotonic() - last_report > 0.5:
+                        self._report(ctl)
+                        last_report = time.monotonic()
+                    _fill()
+                    if not window:
+                        break
+                    kind, p_, st_, a, b, t0_ = window.pop(0)
+                    if kind == "av":
+                        try:
+                            verdict_, sig_ = b.result()
+                        except Exception as e:  # noqa: BLE001 - scan_file 自身不抛，这里兑的是未来改动/桩的异常
+                            # 兜底：单个文件的意外异常不能炸掉整次扫描。只置 verdict='error'，
+                            # 计数与 av_error_kinds 由 _inspect_post 统一入账（那里会记 scan:<原文>，不重复计数）
+                            verdict_, sig_ = "error", "worker-exception:%s:%s" % (type(e).__name__, str(e)[:80])
+                        hit = self._inspect_post(p_, st_, bucket, opts, ctl, verdict_, sig_, a, t0_)
+                    else:
+                        hit = a
+                    _settle(p_, hit)
+            if streaming:
+                # 仅自然耗尽后发布分母；中断时沿用 snapshot 的未知进度（None）。
+                ctl.bytes_total = size
+                ctl.files_total = count
+            if inflight:
+                self._yara_settle(ctl, bucket, inflight)
+            self._report(ctl)
+            return None if streaming else files
+        finally:
+            if pool is not None:
+                self._drain_infected(window, bucket, ctl)
+                pool.shutdown(wait=False, cancel_futures=True)
+
+    def _drain_infected(self, window, bucket, ctl):
+        """取消/暂停收尾：耗干窗口里**已经出结论**的条目，只留有检出的进 findings（审查 (3)+(F2)）。
+        直接 shutdown 会把它丢掉：clamd 知道这个文件有毒，但用户永远看不到。串行模式不可能发生（取消在发送
+        前就被观察到，没有已知的阳性可丢），所以这是并发窗口独有的守门。
+        两类条目都要捞：
+        - ('av', …)：clamd 已 done 且 infected → 走完整 _inspect_post（不是只拼 finding）：裁决/信任/缓存剔除这些对一个
+          已知阳性文件都是对的，少了 _adjudicate_finding 会把本该被信任规则豁免的东西当检出报。
+          t0 传 None：future 在窗口里闲置的时间不是 AV 耗时，不能污染 timings（审查 F5）。
+          _queue_yara 会往 _yara_pending 塞一条，但 _run 的 except 跳过 flush → 这条是死状态；中止的扫描本来就不跑
+          YARA，finding 以 engine=clamav 单标签上报是对的，不在这里绕 _queue_yara（它还负责 yara_skipped 等计数）。
+        - ('done', …)：_inspect_pre 已出 hit（缓存命中 + 哈希黑名单）但没来得及 _settle → 直接进 findings（审查 F2）。
+        clean/error 结果跳过：对用户无信息量，且不走 clean 链（缓存 record / _yara_pending 入队）——不能把副作用带进一个
+        正在中止的任务。不走 _settle：那会 files_scanned += 1 与主循环口径不一致（中止的扫描 files_scanned 只算完整结算过的）。"""
+        for kind, p_, st_, a, b, t0_ in window:
+            if kind == "av":
+                if b is None or not b.done():
+                    continue
+                try:
+                    verdict_, sig_ = b.result()
+                except Exception:  # noqa: BLE001 - 收尾阶段，异常的文件已经不重要
+                    continue
+                if verdict_ != "infected":
+                    continue
+                try:
+                    hit = self._inspect_post(p_, st_, bucket, ctl.opts, ctl, verdict_, sig_, a, None)
+                except Exception:  # noqa: BLE001 - 不能让收尾异常盖掉原 ScanAbort
+                    continue
+            else:
+                hit = a
+            if hit:
+                ctl.findings.append(hit)
+                if ctl.on_finding:
+                    try:
+                        ctl.on_finding(hit)
+                    except Exception:  # noqa: BLE001
+                        pass
+        window.clear()
 
     def _scan_kvrt(self, ctl, files_all):
         """卡巴斯基引擎阶段（方案 P1）：把枚举到的文件清单交给 KVRT 整体扫一遍，命中合并进 findings。
@@ -879,6 +1011,19 @@ class Engine:
         return out
 
     def _inspect(self, p, st, bucket, opts, ctl):
+        """单文件全流水线（缓存 → ClamAV → 启发式 → 哈希黑名单 → YARA 入队），串行版。
+        落地监控 / 测试 / 非并发路径用；全盘主循环 _scan 走 _inspect_pre + 线程池 + _inspect_post 的并发版。"""
+        pre = self._inspect_pre(p, st, bucket, opts, ctl)
+        if pre[0] != "av":
+            return pre[1]
+        t0 = time.perf_counter()
+        verdict, sig = clamd.scan_file(p)
+        return self._inspect_post(p, st, bucket, opts, ctl, verdict, sig, pre[1], t0)
+
+    def _inspect_pre(self, p, st, bucket, opts, ctl):
+        """AV 之前的全部步骤（主线程）。返回：
+        ("done", hit_or_None) —— 缓存命中 / 不需要 AV / 身份已变，调用方直接拿结果；
+        ("av", None)        —— 需要送 clamd，调用方并发跑 clamd.scan_file 后把 (verdict, sig) 交给 _inspect_post。"""
         ctx = {"shared": "/共享" in p or "shared" in p.lower() or bool(opts.get("treat_as_shared"))}
         use_av = bool(opts.get("use_av", True)) and not ctl.av_error
         # 0) 持久缓存（m11723）：上次清洁结论 + 文件身份未变 → 跳过 ClamAV/启发/YARA，只留哈希黑名单。
@@ -898,14 +1043,14 @@ class Engine:
                         ctl.hash_skipped += 1
                     elif not digest:
                         ctl.identity_failed(p)
-                        return None
+                        return ("done", None)
                     elif digest in self.rules.hashes:
                         hit = self._finding(p, st, digest, "hash_blocklist", self.rules.hashes[digest], "high")
                         self._adjudicate_finding(hit, [V.ev_hash_blocklist(detail=self.rules.hashes[digest])], None)
-                        return hit
+                        return ("done", hit)
                 ctl.files_scanned += 1
                 ctl.check()
-                return None
+                return ("done", None)
             ctl.cache_misses += 1
         # 1) ClamAV（权威：Elastic Defend 同款引擎，3.6M 签名 + 勒索/蠕虫/木马家族 + 压缩包内部）
         # 不再用 keepalive.is_live() / ping() 门禁（根因修复，4.2.36）：clamd 忙着扫上一批时新连接 accept
@@ -920,54 +1065,63 @@ class Engine:
                 ctl.note_av_error("unavailable")
             else:
                 ctl.av_skipped += 1
+            return ("done", self._inspect_tail(p, st, bucket, opts, ctl, ctx))
+        try:
+            # 落地监控调用方传 bucket=None（不限速/不算哈希）；其他 bucket 使用点都已做 None 保护，这里之前漏了，
+            # 导致每个落地文件在 ClamAV 阶段 AttributeError 崩掉，落地监控实际从未检出过任何文件。
+            if bucket:
+                bucket.take(min(st.st_size, 4 * CHUNK))
+        except ScanAbort:
+            raise
+        if not same_version(p, st):
+            ctl.identity_failed(p, av=True)
+            return ("done", None)
+        return ("av", ctx)
+
+    def _inspect_post(self, p, st, bucket, opts, ctl, verdict, sig, ctx=None, t0=None):
+        """AV 之后的全部步骤（主线程）。verdict/sig 来自 clamd.scan_file（可能在工作线程里跑的）。
+        所有 ctl 计数器只在这里改，工作线程不碰 ctl。t0 是 AV 提交时刻（计时含线程池排队 + INSTREAM 墙钟）。"""
+        if ctx is None:
+            ctx = {"shared": "/共享" in p or "shared" in p.lower() or bool(opts.get("treat_as_shared"))}
+        ctl.add_timing("av", time.perf_counter() - (t0 if t0 is not None else time.perf_counter()))
+        digest = verified_digest(p, st, bucket, ctl._digests) if verdict == "infected" else None
+        if (verdict == "infected" and not digest) or not same_version(p, st):
+            ctl.identity_failed(p, av=True)
+            return None
+        if verdict in ("clean", "infected"):
+            ctl.av_checked += 1
+        elif verdict == "skipped":
+            ctl.av_skipped += 1
+        elif verdict == "unavailable":
+            # clamd 真没在跑（connect 拒 / socket 不在）——这是「unavailable」唯一准确的来源。
+            # 引擎整体不可用（没装/标不可用）不补查，补了也没用；只有「暂时不在」的才进补查队列，
+            # 由实时路径 server._av_rescan_enqueue 在 AV 就绪后补查。批量扫描路径同样入队，
+            # 但 _run 不消费（扫描结束即止），所以批量下它只是一个准确的 av_errors 计数。
+            ctl.note_av_error("unavailable")
+            if not ctl.av_error:
+                ctl.av_pending.append(p)
         else:
-            _av_t0 = time.perf_counter()
-            try:
-                # 落地监控调用方传 bucket=None（不限速/不算哈希）；其他 bucket 使用点都已做 None 保护，这里之前漏了，
-                # 导致每个落地文件在 ClamAV 阶段 AttributeError 崩掉，落地监控实际从未检出过任何文件。
-                if bucket:
-                    bucket.take(min(st.st_size, 4 * CHUNK))
-            except ScanAbort:
-                raise
-            if not same_version(p, st):
-                ctl.identity_failed(p, av=True)
-                return None
-            verdict, sig = clamd.scan_file(p)   # 无 RUNIU_SINGLE_PING 了：门禁已拆，flag 没有可省的 ping
-            ctl.add_timing("av", time.perf_counter() - _av_t0)
-            digest = verified_digest(p, st, bucket, ctl._digests) if verdict == "infected" else None
-            if (verdict == "infected" and not digest) or not same_version(p, st):
-                ctl.identity_failed(p, av=True)
-                return None
-            if verdict in ("clean", "infected"):
-                ctl.av_checked += 1
-            elif verdict == "skipped":
-                ctl.av_skipped += 1
-            elif verdict == "unavailable":
-                # clamd 真没在跑（connect 拒 / socket 不在）——这是「unavailable」唯一准确的来源。
-                # 引擎整体不可用（没装/标不可用）不补查，补了也没用；只有「暂时不在」的才进补查队列，
-                # 由实时路径 server._av_rescan_enqueue 在 AV 就绪后补查。批量扫描路径同样入队，
-                # 但 _run 不消费（扫描结束即止），所以批量下它只是一个准确的 av_errors 计数。
-                ctl.note_av_error("unavailable")
-                if not ctl.av_error:
-                    ctl.av_pending.append(p)
-            else:
-                ctl.note_av_error("scan:" + str(sig))
-            if verdict == "infected":
-                pua = clamd.is_pua(sig)
-                thirdparty = (not pua) and _is_thirdparty_sig(sig)
-                ev = V.ev_clamav(sig, thirdparty=thirdparty, pua=pua)
-                hit = self._finding(p, st, digest, "clamav", ("ClamAV PUA：" if pua else "ClamAV 检出：") + sig,
-                                    "medium" if pua else "high")
-                tev, allow = self._trust_of(p, digest, st)
-                self._adjudicate_finding(hit, [ev] + ([tev] if tev else []), allow)
-                # 双引擎时也让 YARA 看一眼（家族归属 / 更细规则），但不再重复上报同一条：
-                # 把 hit 暂存到 pending 批次的附加上下文，由 _flush_yara 合并 engine 标签。
-                ctl._av_clean.discard(p)   # AV 检出：永不缓存
-                self._queue_yara(p, st, ctl, hit)
-                return hit
-            if verdict == "clean" and cache_enabled and ctl.engine is not None:
-                ctl._av_clean.add(p)   # AV 权威判清；等启发/YARA 全走完再入持久缓存（防 YARA 才能抓的文件被记 clean）
-            ctl.check()
+            ctl.note_av_error("scan:" + str(sig))
+        if verdict == "infected":
+            pua = clamd.is_pua(sig)
+            thirdparty = (not pua) and _is_thirdparty_sig(sig)
+            ev = V.ev_clamav(sig, thirdparty=thirdparty, pua=pua)
+            hit = self._finding(p, st, digest, "clamav", ("ClamAV PUA：" if pua else "ClamAV 检出：") + sig,
+                                "medium" if pua else "high")
+            tev, allow = self._trust_of(p, digest, st)
+            self._adjudicate_finding(hit, [ev] + ([tev] if tev else []), allow)
+            # 双引擎时也让 YARA 看一眼（家族归属 / 更细规则），但不再重复上报同一条：
+            # 把 hit 暂存到 pending 批次的附加上下文，由 _flush_yara 合并 engine 标签。
+            ctl._av_clean.discard(p)   # AV 检出：永不缓存
+            self._queue_yara(p, st, ctl, hit)
+            return hit
+        if verdict == "clean" and ctl.engine is not None and ctl.opts.get("scan_cache", True):
+            ctl._av_clean.add(p)   # AV 权威判清；等启发/YARA 全走完再入持久缓存（防 YARA 才能抓的文件被记 clean）
+        ctl.check()
+        return self._inspect_tail(p, st, bucket, opts, ctl, ctx)
+
+    def _inspect_tail(self, p, st, bucket, opts, ctl, ctx):
+        """AV 之后的尾部（AV 关闭时直接从这进）：启发式 → 哈希黑名单 → YARA 入队。"""
         # 2) 启发式（便宜，对 ClamAV 覆盖弱的 NAS 场景：勒索信 / 脚本下载器 / 双扩展名）
         #    开关 engine_heuri（用户 m06438 ①：关掉 YARA 后仍见「内置规则」命中，分不清来源；现可单独关）
         if not same_version(p, st):
@@ -1013,12 +1167,44 @@ class Engine:
         return None
 
     def _queue_yara(self, p, st, ctl, prior=None):
-        if not ctl.opts.get("use_yara", True) or st.st_size > engine_yara.MAX_FILE:
+        if not ctl.opts.get("use_yara", True):
             ctl.yara_skipped += 1
+            # YARA 被用户关闭：AV 判清 + 启发式、哈希都没命中 → 这就是最终结论，直接入持久缓存。
+            # 之前只走 _yara_settle 里的 record()，而 YARA 关闭时文件根本不进 _yara_pending → record() 永不调用
+            # → 生产机（engine_yara=False）全盘扫完 scan-cache.json 不存在，每次都全量重扫（4.2.44 根因）。
+            # 安全语义不变：用户明确关闭 YARA 等于放弃 YARA 才能抓的威胁，AV 判清即为终局。
+            if prior is None and p in ctl._av_clean:
+                self._record_clean(ctl, p, st)
+        elif st.st_size > engine_yara.MAX_FILE:
+            # 超限文件：YARA 本来就不看它，但这**不是**终局——用户调大 DEFEND_YARA_MAX_FILE 后它应该被重新过一遍。
+            # 所以只计 skipped，不入缓存（审查 (5a)：OR 条件让「YARA 开着且健康」的超限文件也被记 clean）。
+            ctl.yara_skipped += 1
+            if p in ctl._av_clean:
+                ctl._av_clean.discard(p)
         elif ctl.yara_unavailable:
             ctl.yara_failed(p, ctl.yara_unavailable)
+            # 不入缓存：用户开着 YARA 只是此刻引擎坏了，恢复后这些文件仍需 YARA 过一遍；记 clean 会让它们被缓存命中永久跳过。
+            # 只有「用户明确关闭 YARA」才是终局（第一分支）。_yara_settle 的批次失败分支同理不记。
+            if p in ctl._av_clean:
+                ctl._av_clean.discard(p)
         else:
             ctl._yara_pending.append((p, st, prior) if prior else (p, st))
+
+    def _record_clean(self, ctl, p, st):
+        """AV 判清且下游全部走完 → 入持久缓存 + 增量落盘。失败不能影响扫描主流程。
+        必须跟 _yara_settle 一样守新鲜度门（审查 (5b)）：realtime 路径 mtime 距 now < cache_skip_fresh_sec 的文件
+        可能仍在写入，只扫不缓存。_yara_settle 守了，这里不守 = YARA 关闭的机器上 realtime 把写了一半的文件记 clean。"""
+        if ctl.engine is None or not ctl.opts.get("scan_cache", True):
+            return
+        ctl._av_clean.discard(p)   # 无论是否 record 都剔除：_yara_settle 两个分支都剔，这里不剔 = 留个「该入缓存了」的假暗示（审查 F3）
+        skip_fresh = ctl.opts.get("cache_skip_fresh_sec", 0) or 0
+        if skip_fresh > 0 and (time.time() - st.st_mtime) < skip_fresh:
+            return   # 不 record：等写入稳定后由后续扫描入库
+        try:
+            ctl.engine.scan_cache.record(p, st, "clean")
+            ctl.engine.scan_cache.maybe_save()
+        except Exception:  # noqa: BLE001 - 缓存是加速层，写不进去只是下次重扫
+            pass
 
     def _flush_yara(self, ctl, bucket):
         """把 pending 的文件交给 engine_yara.scan_batch（一次 fork，路径走 stdin），同步等结果并结算。

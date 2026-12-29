@@ -133,8 +133,10 @@ class EnginePipelineCacheTest(unittest.TestCase):
         import inspect
         src = inspect.getsource(engine.Engine._yara_settle)
         self.assertIn("_av_clean", src, "YARA 结算必须消费 _av_clean（全流水线走完才缓存）")
-        src_h = inspect.getsource(engine.Engine._inspect)
+        src_h = (inspect.getsource(engine.Engine._inspect_post) + inspect.getsource(engine.Engine._inspect_tail))
+        # 4.2.44：_inspect 拆为 _inspect_pre/_inspect_post/_inspect_tail，检出分支在 _inspect_post，启发式命中在 _inspect_tail
         self.assertIn("_av_clean.discard(p)", src_h, "启发式/AV 检出分支必须把文件从待缓存集合剔除")
+        self.assertEqual(src_h.count("_av_clean.discard(p)"), 2, "AV 检出 + 启发式命中两处都要剔除")
 
     def test_engine_has_cache_invalidate_wiring(self):
         import inspect

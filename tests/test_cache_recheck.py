@@ -129,9 +129,11 @@ class RealisticCacheGatingTest(unittest.TestCase):
         self.assertEqual(src.count("scan_cache.record"), 1, "record 只能有一个调用点")
 
     def test_error_paths_not_recorded(self):
-        """av error/skip/unavailable → 不进 _av_clean → 不 record（源码级）。"""
+        """av error/skip/unavailable → 不进 _av_clean → 不 record（源码级）。
+        4.2.44 把 _inspect 拆成 _inspect_pre（主线程，AV 前）+ _inspect_post（主线程，AV 后）+ _inspect_tail；
+        旧版是一个函数。拼起来就是同一流水线，断言不变。"""
         import inspect
-        src = inspect.getsource(engine.Engine._inspect)
+        src = inspect.getsource(engine.Engine._inspect_pre) + inspect.getsource(engine.Engine._inspect_post) + inspect.getsource(engine.Engine._inspect_tail)
         idx_add = src.find("_av_clean.add")
         self.assertEqual(src.count("_av_clean.add"), 1, "_av_clean.add 只能有一个入口")
         seg = src[max(0, idx_add - 600):idx_add]
