@@ -533,6 +533,12 @@ class Engine:
             self.av_unavailable = "病毒库未下载：请先在「病毒库」页更新"
             return False, self.av_unavailable
         if clamd.ping():
+            # 存活的 clamd 可能是上一代 server 留下的，配置已漂移（升级后并发/PUA/MaxScanSize 变更）。
+            # 配置一致时零开销；不一致才 stop/start。
+            ok, msg = clamd.reconfigure(only_if_changed=True)
+            if not ok:
+                self.av_unavailable = "ClamAV 重载失败：" + msg
+                return False, self.av_unavailable
             self.av_unavailable = ""
             return True, ""
         ok, msg = clamd.start()

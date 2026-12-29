@@ -35,7 +35,7 @@ def _fake_freshclam(body):
 
 def _run(fake, timeout, on_log=None):
     with mock.patch.object(clamd, "available", return_value=True), \
-         mock.patch.object(clamd, "_write_conf", return_value=(None, "/dev/null")), \
+         mock.patch.object(clamd, "_write_conf", return_value=(None, "/dev/null", False)), \
          mock.patch.object(clamd, "CAV_DIR", os.path.dirname(fake)), \
          mock.patch.object(clamd, "DB_DIR", tempfile.gettempdir()), \
          mock.patch.object(clamd, "RUN_DIR", tempfile.gettempdir()), \

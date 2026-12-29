@@ -242,6 +242,7 @@ class ClamdReconfigure(unittest.TestCase):
         import clamd
         with mock.patch.object(clamd, "_write_conf") as wc, mock.patch.object(clamd, "ping", return_value=True), \
              mock.patch.object(clamd, "stop") as st, mock.patch.object(clamd, "start", return_value=(True, "ok")):
+            wc.return_value = ("/dev/null", "/dev/null", False)  # (clamd_conf, fresh_conf, same)
             self.assertEqual(clamd.reconfigure(), (True, "ok"))
         wc.assert_called_once()
         st.assert_called_once()
@@ -250,6 +251,7 @@ class ClamdReconfigure(unittest.TestCase):
         import clamd
         with mock.patch.object(clamd, "_write_conf") as wc, mock.patch.object(clamd, "ping", return_value=False), \
              mock.patch.object(clamd, "start") as st:
+            wc.return_value = ("/dev/null", "/dev/null", False)
             ok, msg = clamd.reconfigure()
         self.assertTrue(ok)
         wc.assert_called_once()

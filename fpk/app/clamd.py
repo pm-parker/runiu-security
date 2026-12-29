@@ -393,9 +393,22 @@ def _write_conf():
         "%s"
         % (user, MIRROR, custom)
     )
-    _write_text(clamd_conf, clamd_text)
-    _write_text(fresh_conf, fresh_text)
-    return clamd_conf, fresh_conf
+    # 返回「磁盘上是否真的是这份文本」：内容相同不重写（mtime 不动），调用方据此决定要不要重启 clamd。
+    # 升级后 server 重启但 clamd 是独立进程不会跟着死 → 若不比对，新配置（并发/PUA/MaxScanSize）
+    # 会被存活 clamd 静默吞掉，直到下次冷启动（4.2.40 测试机实测：StreamConcurrency 40 分钟没生效）。
+    same = _file_is(clamd_conf, clamd_text) and _file_is(fresh_conf, fresh_text)
+    if not same:
+        _write_text(clamd_conf, clamd_text)
+        _write_text(fresh_conf, fresh_text)
+    return clamd_conf, fresh_conf, same
+
+
+def _file_is(path, text):
+    try:
+        with open(path, "rb") as f:
+            return f.read() == text.encode("utf-8")
+    except OSError:
+        return False
 
 
 def _write_text(path, text):
@@ -520,7 +533,7 @@ def start(timeout=180):
             except OSError:
                 pass
         try:
-            clamd_conf, _ = _write_conf()
+            clamd_conf, _, _ = _write_conf()
         except OSError as e:
             return False, "无法写入 clamd 配置：%s" % e
         try:
@@ -688,10 +701,14 @@ def reload():
     return False
 
 
-def reconfigure():
-    """DetectPUA / ExcludePUA 等 clamd.conf 级设置变更后立即生效（用户 m06438 ①）。
-    RELOAD 只重读病毒库不重读 clamd.conf，必须重启。clamd 没在跑 → 只重写配置，下次 start 自然生效。"""
-    _write_conf()
+def reconfigure(only_if_changed=False):
+    """clamd.conf 级设置变更后立即生效（用户 m06438 ①）。
+    RELOAD 只重读病毒库不重读 clamd.conf，必须重启。clamd 没在跑 → 只重写配置，下次 start 自然生效。
+    only_if_changed=True：磁盘配置与应生成的完全一致时不动（不 stop/start，省 ~15s 签名加载 + 400M 内存峰值）；
+    用于 ensure_av() 这类「每次扫描前都调」的热路径，让升级后存活的 clamd 也能吃到新配置。"""
+    _, _, same = _write_conf()
+    if only_if_changed and same:
+        return True, "配置未变"
     if not ping():
         return True, "已写入配置，下次启动生效"
     stop()
@@ -813,7 +830,7 @@ def update(on_log=None, timeout=900):
     循环卡在 readline 永远查不到（timeout=900 形同虚设）。现改为 reader 线程逐行读，主线程 wait(timeout)，到点 kill。"""
     if not available():
         return False, {"error": "ClamAV 二进制缺失"}
-    _, fresh_conf = _write_conf()
+    _, fresh_conf, _ = _write_conf()
     cmd = [os.path.join(CAV_DIR, "freshclam"), "--config-file=" + fresh_conf, "--datadir=" + DB_DIR, "--stdout"]
     env = dict(ENV)
     log_lines = []
