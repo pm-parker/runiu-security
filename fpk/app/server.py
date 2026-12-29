@@ -1479,8 +1479,11 @@ def yara_update(source="manual"):
         _engine.end_update()
     if ok:
         _append_history({"kind": "yara_update", "source": source, **info})
-        # B1-⑤：规则变了，旧 clean 结论（YARA 无命中段）不再成立。realtime 无 _sync 兜底，显式清。
-        _engine.cache_invalidate()
+        # B1-⑤：规则**真的变了**，旧 clean 结论（YARA 无命中段）不再成立。realtime 无 _sync 兜底，显式清。
+        # 必须看 changed：此前只要 ok 就清 → 每次重启触发的 scheduled yara_update（changed=False）都把
+        # 33k 条持久缓存全清（history.jsonl 实测 27 次 yara_update 里 25 次是 changed=False 的白清）。
+        if info.get("changed"):
+            _engine.cache_invalidate()
     else:
         _append_history({"kind": "yara_update_failed", "source": source, "error": info.get("error", "")})
     return ok, info
@@ -1727,9 +1730,25 @@ _yara_last_day = [0]         # 与 ClamAV 分开记，避免同一分钟只触�
 _yara_bootstrapped = [False]
 
 
+def _last_scheduled_day(kind, scan=400):
+    """history.jsonl 里最近一次 source=schedule 的 <kind> 是哪天（tm_yday）；没有返回 0。
+    每日更新的 last_day 守卫必须跨重启存活：进程内局部变量每次重启都归零，叠加
+    `hhmm >= 设定时刻` 的窗口语义 → 每次重启的第一拍都重跑一轮更新（history 实测 10 次）。"""
+    try:
+        day = 0
+        for e in _history(scan):  # _history 返回旧->新，要最后一条匹配
+            if e.get("kind") == kind and e.get("source") == "schedule":
+                day = time.localtime(int(e["ts"])).tm_yday
+        return day
+    except Exception:  # noqa: BLE001 - 读不到历史就当今天没跑（退回旧行为：宁可多跑一次）
+        return 0
+
+
 def _av_housekeeping():
     """后台循环：每日定时更新两套库；clamd 空闲自动退出释放内存；YARA 首次启动自动拉库。"""
-    last_day = None
+    # 从历史恢复「今天是否已跑」，否则每次重启都会在第一拍重跑一轮（两套库各一次）
+    last_day = _last_scheduled_day("av_update")
+    _yara_last_day[0] = _last_scheduled_day("yara_update")
     while True:
         time.sleep(30)
         try:
