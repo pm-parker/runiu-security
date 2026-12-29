@@ -165,6 +165,13 @@ def _is_executable_candidate(path, st=None):
 AV_WORKER_MEM = 512 * 1024 * 1024
 AV_WORKERS_MAX = 12
 
+# 大文件限流（4.2.45）：生产机实测（16 核 / 12 并发 / 照片目录）——小文件单流 14MB/s，49MB 文件单流
+# 掉到 0.8MB/s；clamd 12 线程里 10 个睡在 S（等解压锁），只有 2 个 R。大文件把线程池占满后吞吐从
+# 89 文件/秒退到 2 文件/秒（比串行还慢）。大文件单独限在飞数，小文件照常用满 N。
+# 阈值 10MiB：实测 1.3MB / 5.9MB 文件在并发下吞吐几乎不掉，49MB 掉 17×；10MiB 是两者的分水岭。
+BIG_AV_BYTES = 10 * 1024 * 1024
+BIG_AV_WORKERS = 2
+
 
 def _available_bytes():
     try:
@@ -812,6 +819,7 @@ class Engine:
             from concurrent.futures import ThreadPoolExecutor
             pool = ThreadPoolExecutor(max_workers=n_workers, thread_name_prefix="av")
         it = iter(files)
+        held: Optional[tuple] = None   # 4.2.45 大文件槽满时暂存的 (p, st, pre)，下轮 _fill 优先消费；不进 it，不改 files 形状
         window = []        # [("av", p, st, ctx, future) | ("done", p, st, hit)]，按提交顺序
         exhausted = False
 
@@ -837,16 +845,32 @@ class Engine:
                 inflight = self._yara_launch(ctl, bucket)
 
         def _fill():
-            """把窗口填到 n_workers：_inspect_pre 在主线程跑，AV 提交到线程池。"""
-            nonlocal exhausted
+            """把窗口填到 n_workers：_inspect_pre 在主线程跑，AV 提交到线程池。
+            4.2.45 大文件限流：clamd **正在处理**的大文件数 ≤ BIG_AV_WORKERS。做法是「提交前先数」——
+            _inspect_pre 判定要送 AV 且是大文件、而大文件槽已满时，把 (p, st, pre) 三元组暂存到 held 单槽，下轮 _fill 优先提交。
+            暂存的是**已算好的 pre**，不重跑 _inspect_pre：它有副作用（cache_checked/cache_misses += 1、bucket.take），
+            重跑会双计数。不碰 it、不重排：window 仍是严格提交序，归并 / _yara_pending 顺序 / 取消清理全部不变。
+            数的是 future.done()==False 的（clamd 还没返回的），不是 window 里未结算的：一个早已扫完、只因为排在慢小文件
+            后面还没归并的大文件，不占大文件槽——否则 window=[慢小,大,大] 时后续大文件被无谓卡住（审查 §3）。"""
+            nonlocal exhausted, held
+            big_inflight = sum(1 for w in window if w[0] == "av" and w[2].st_size >= BIG_AV_BYTES and w[4] is not None and not w[4].done())
             while len(window) < n_workers and not exhausted:
-                try:
-                    p_, st_ = next(it)
-                except StopIteration:
-                    exhausted = True
-                    break
-                pre = self._inspect_pre(p_, st_, bucket, opts, ctl)
+                if held is not None:
+                    p_, st_, pre = held
+                    held = None
+                else:
+                    nxt = next(it, None)
+                    if nxt is None:
+                        exhausted = True
+                        break
+                    p_, st_ = nxt
+                    pre = self._inspect_pre(p_, st_, bucket, opts, ctl)
                 if pre[0] == "av":
+                    if st_.st_size >= BIG_AV_BYTES:
+                        if big_inflight >= BIG_AV_WORKERS:
+                            held = (p_, st_, pre)
+                            break
+                        big_inflight += 1
                     window.append(("av", p_, st_, pre[1], pool.submit(clamd.scan_file, p_), time.perf_counter()))
                 else:
                     window.append(("done", p_, st_, pre[1], None, None))

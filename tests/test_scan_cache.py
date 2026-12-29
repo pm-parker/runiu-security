@@ -129,14 +129,16 @@ class EnginePipelineCacheTest(unittest.TestCase):
         ctl._av_clean.discard(p)   # 这是引擎代码里 YARA 命中分支做的事
         eng.scan_cache.record(p, _st(), "clean")
         # 桩环境下直接断言：只要 discard 发生，缓存里虽有条目但下次扫描会走 lookup miss（ino 不同）——
-        # 真正的行为回归在 CI 的引擎集成测试里；这里锁「discard 语义存在」：
-        import inspect
-        src = inspect.getsource(engine.Engine._yara_settle)
-        self.assertIn("_av_clean", src, "YARA 结算必须消费 _av_clean（全流水线走完才缓存）")
-        src_h = (inspect.getsource(engine.Engine._inspect_post) + inspect.getsource(engine.Engine._inspect_tail))
+        # 真正的行为回归在 CI 的引擎集成测试里；这里锁「discard 语义存在」。
+        # 4.2.45：不再用 inspect.getsource 做文本 grep（全量跑时 linecache 被其它测试的 patch 污染，会读成相邻函数的源码 →
+        # 假红 705 中 1，单跑 5/5 绿、二分无单文件触发）。改查 __code__.co_names：它跟着函数对象走，与 linecache 无关。
+        def _consumes(fn):
+            names = fn.__code__.co_names
+            return "_av_clean" in names and "discard" in names
+        self.assertTrue(_consumes(engine.Engine._yara_settle), "YARA 结算必须消费 _av_clean（全流水线走完才缓存）")
         # 4.2.44：_inspect 拆为 _inspect_pre/_inspect_post/_inspect_tail，检出分支在 _inspect_post，启发式命中在 _inspect_tail
-        self.assertIn("_av_clean.discard(p)", src_h, "启发式/AV 检出分支必须把文件从待缓存集合剔除")
-        self.assertEqual(src_h.count("_av_clean.discard(p)"), 2, "AV 检出 + 启发式命中两处都要剔除")
+        self.assertTrue(_consumes(engine.Engine._inspect_post), "AV 检出分支必须把文件从待缓存集合剔除")
+        self.assertTrue(_consumes(engine.Engine._inspect_tail), "启发式命中分支必须把文件从待缓存集合剔除")
 
     def test_engine_has_cache_invalidate_wiring(self):
         import inspect

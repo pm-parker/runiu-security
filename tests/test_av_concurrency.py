@@ -111,21 +111,29 @@ def _make_engine(d):
 
 
 class _CountingScan:
-    """mock clamd.scan_file：按路径给 verdict，记录调用线程与并发峰值。"""
+    """mock clamd.scan_file：按路径给 verdict，记录调用线程与并发峰值。
+    4.2.45 加 big_peak：同时在飞的 st_size ≥ BIG_AV_BYTES 文件数峰值（大文件限流断言用）。"""
 
-    def __init__(self, verdicts=None, delay=0.0):
+    def __init__(self, verdicts=None, delay=0.0, big_bytes=None):
         self.verdicts = verdicts or {}
         self.delay = delay
+        self.big_bytes = engine.BIG_AV_BYTES if big_bytes is None else big_bytes
         self.calls = []
         self.lock = threading.Lock()
         self.inflight = 0
         self.peak = 0
+        self.big_inflight = 0
+        self.big_peak = 0
 
     def __call__(self, path, timeout=None, _retry=1):
+        is_big = os.path.getsize(path) >= self.big_bytes
         with self.lock:
             self.calls.append((path, threading.current_thread().name))
             self.inflight += 1
             self.peak = max(self.peak, self.inflight)
+            if is_big:
+                self.big_inflight += 1
+                self.big_peak = max(self.big_peak, self.big_inflight)
         try:
             if self.delay:
                 time.sleep(self.delay)
@@ -133,6 +141,8 @@ class _CountingScan:
         finally:
             with self.lock:
                 self.inflight -= 1
+                if is_big:
+                    self.big_inflight -= 1
 
 
 class ConcurrencyParityTest(unittest.TestCase):
@@ -584,6 +594,114 @@ class YaraOffCacheTest(unittest.TestCase):
         d, recorded, rc = self._run_with_yara(False)
         self.assertEqual(len(rc.findings), 1)
         self.assertEqual(rc.findings[0]["engine"], "clamav")
+
+
+class BigFileThrottleTest(unittest.TestCase):
+    """4.2.45 大文件限流：窗口里 ≥ BIG_AV_BYTES 的在飞数 ≤ BIG_AV_WORKERS；小文件照常用满 N。
+    生产机实测（照片目录 / 12 并发）：大文件把池占满后 clamd 10/12 线程睡在解压锁上，吞吐 89→2 文件/秒。"""
+
+    BIG = engine.BIG_AV_BYTES + 1
+    SMALL = 4096
+
+    def _setup(self, n_small, n_big):
+        d = tempfile.mkdtemp(dir=ROOT)
+        self.addCleanup(_cleanup_dir, d)
+        paths = []
+        for i in range(n_big):
+            p = Path(d) / ("big%02d.bin" % i)
+            with open(p, "wb") as f:
+                f.truncate(self.BIG)      # 稀疏文件：不占磁盘，st_size 真实
+            paths.append(str(p))
+        for i in range(n_small):
+            p = Path(d) / ("small%02d.txt" % i)
+            p.write_bytes(b"c" * self.SMALL)
+            paths.append(str(p))
+        return d, paths
+
+    def _run(self, d, scan_mock, workers):
+        e = _make_engine(d)
+        ctl = engine.Control([d], {"use_yara": False, "scan_cache": True, "use_heuri": False}, None, None, engine=e)
+        with patch.dict(os.environ, {"RUNIU_AV_WORKERS": str(workers)}), \
+             patch.object(engine.clamd, "ping", return_value=True), \
+             patch.object(engine.clamd, "scan_file", side_effect=scan_mock), \
+             patch.object(engine.Engine, "ensure_av", return_value=(True, None)):
+            e._run(ctl)
+        return ctl
+
+    def test_big_inflight_capped_but_small_fill_pool(self):
+        d, paths = self._setup(n_small=12, n_big=8)
+        mock = _CountingScan(delay=0.03)
+        ctl = self._run(d, mock, workers=4)
+        self.assertLessEqual(mock.big_peak, engine.BIG_AV_WORKERS,
+                             "大文件同时在飞 %d > BIG_AV_WORKERS %d" % (mock.big_peak, engine.BIG_AV_WORKERS))
+        self.assertGreaterEqual(mock.peak, engine.BIG_AV_WORKERS + 1,
+                                "小文件应继续填满剩余槽（peak=%d），否则限流把整个池卡住了" % mock.peak)
+        self.assertEqual(ctl.files_scanned, 20, "所有文件都要被扫，限流不是跳过")
+
+    def test_held_file_not_double_counted(self):
+        """被暂存的大文件下轮重提时不得重跑 _inspect_pre：cache_checked/cache_misses 必须等于文件数。"""
+        d, paths = self._setup(n_small=6, n_big=6)
+        ctl = self._run(d, _CountingScan(delay=0.02), workers=4)
+        self.assertEqual(ctl.cache_checked, 12, "held 重提不得重跑 _inspect_pre（cache_checked 双计数）")
+        self.assertEqual(ctl.cache_misses, 12)
+
+    def test_submit_order_preserved_with_mixed_sizes(self):
+        """限流靠暂存重提，不是重排：**提交顺序**必须仍 = 枚举顺序（_yara_pending / 取消清理依赖它）。
+        不能用 mock.calls：它在 worker 线程里 append，量的是线程启动序不是提交序（审查 §D，50% 假红）。
+        在 ThreadPoolExecutor.submit 处同步记录才是提交序；mock.calls 只用来断言无丢失/无重复（§E：不假设文件系统序，
+        期望序直接取 engine._enumerate 的真实输出）。"""
+        import concurrent.futures as cf
+        d, paths = self._setup(n_small=5, n_big=5)
+        # 期望序 = 引擎真实枚举序（不假设文件系统序）。opts 与 _run 一致，否则筛选范围不同。
+        _ctl = engine.Control([d], {"use_yara": False, "scan_cache": False, "use_heuri": False}, None, None)
+        expected = [p for p, _ in _make_engine(d)._enumerate(_ctl, _ctl.opts)]
+        self.assertEqual(set(expected), set(paths), "夹具自检：枚举必须覆盖全部文件")
+        submitted = []
+        real_pool = cf.ThreadPoolExecutor
+
+        class RecordingPool(real_pool):
+            def submit(self, fn, *a, **kw):
+                submitted.append(a[0])
+                return super().submit(fn, *a, **kw)
+
+        mock = _CountingScan(delay=0.02)
+        with patch.object(cf, "ThreadPoolExecutor", RecordingPool):
+            self._run(d, mock, workers=3)
+        self.assertEqual(submitted, expected, "提交顺序变了——held 重提破坏了 FIFO")
+        called = [p for p, _ in mock.calls]
+        self.assertEqual(len(called), len(expected), "有文件被扫了两次")
+        self.assertEqual(set(called), set(expected), "有文件丢了")
+
+    def test_held_flushed_on_exhaustion(self):
+        """最后一个文件是大文件且槽满 → 必须被 held 并最终扫掉，不能丢。"""
+        d, paths = self._setup(n_small=3, n_big=3)
+        # 把一个额外大文件放到末尾
+        tail = Path(d) / "zz_tail_big.bin"
+        with open(tail, "wb") as f:
+            f.truncate(self.BIG)
+        paths.append(str(tail))
+        ctl = self._run(d, _CountingScan(delay=0.02), workers=2)
+        self.assertEqual(ctl.files_scanned, 7, "held 的大文件在迭代器耗尽后必须被消费")
+        self.assertEqual(ctl.av_checked, 7)
+
+    def test_single_big_does_not_block_small(self):
+        """只有 1 个大文件时 BIG_AV_WORKERS=2 未满，小文件应与它并发而不是排队等它。"""
+        d, paths = self._setup(n_small=10, n_big=1)
+        mock = _CountingScan(delay=0.05)
+        self._run(d, mock, workers=4)
+        self.assertGreaterEqual(mock.peak, 3, "1 大 + 小文件应并发（peak=%d）" % mock.peak)
+
+
+class BigFileConstantsTest(unittest.TestCase):
+
+    def test_threshold_matches_production_finding(self):
+        """10MiB 分水岭：实测 5.9MB 并发不掉速、49MB 掉 17×。常量被人改坏时这里红。"""
+        self.assertEqual(engine.BIG_AV_BYTES, 10 * 1024 * 1024)
+        self.assertGreaterEqual(engine.BIG_AV_BYTES, 6 * 1024 * 1024, "阈值不得低于 6MiB：5.9MB 文件实测并发下安全")
+        self.assertLess(engine.BIG_AV_BYTES, 20 * 1024 * 1024, "阈值不得高于 20MiB：再大就放过实测掉速的区间")
+        self.assertEqual(engine.BIG_AV_WORKERS, 2)
+        self.assertGreaterEqual(engine.BIG_AV_WORKERS, 1)
+        self.assertLess(engine.BIG_AV_WORKERS, engine.AV_WORKERS_MAX, "大文件上限必须 < 总上限，否则限流无意义")
 
 
 if __name__ == "__main__":
