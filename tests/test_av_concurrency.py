@@ -226,37 +226,16 @@ class ConcurrencyParityTest(unittest.TestCase):
              patch.object(engine.Engine, "ensure_av", return_value=(True, None)), \
              patch.object(engine.Engine, "_queue_yara", spy):
             e._run(ctl)
-        if queued != paths:
-            # CI 专用取证：本地 5/5 复现不了，把分支走向与控制态一起打出来（不要猜）
-            pre_orig = engine.Engine._inspect_pre
-            branches = []
-
-            def pre_spy(self_, p, st, bucket, opts, ctl_):
-                r = pre_orig(self_, p, st, bucket, opts, ctl_)
-                branches.append((os.path.basename(p), r[0], ctl_.av_error, ctl_.yara_unavailable, len(ctl_._yara_pending)))
-                return r
-            queued2 = []
-
-            def spy2(self_, p, st, ctl_, prior=None):
-                queued2.append(os.path.basename(p))
-                return orig(self_, p, st, ctl_, prior)
-            d2, paths2, verdicts2 = self._setup(20)
-            e2 = _make_engine(d2)
-            ctl2 = engine.Control([d2], {"use_yara": True, "scan_cache": False, "use_heuri": False}, None, None)
-            with patch.dict(os.environ, {"RUNIU_AV_WORKERS": "4"}), \
-                 patch.object(engine.clamd, "ping", return_value=True), \
-                 patch.object(engine.clamd, "scan_file", side_effect=_CountingScan(verdicts2, delay=0.005)), \
-                 patch.object(engine.Engine, "ensure_av", return_value=(True, None)), \
-                 patch.object(engine.Engine, "_queue_yara", spy2), \
-                 patch.object(engine.Engine, "_inspect_pre", pre_spy):
-                e2._run(ctl2)
+        # 期望值是 _enumerate 的真实输出顺序，不是 paths 创建顺序：
+        # os.walk → scandir 返回的是目录物理顺序（ext4 htree 哈希序 / tmpfs 创建序），从来没承诺过创建序。
+        # CI(overlayfs) 首元素是 f007，本地(tmpfs) 是 f000——不是实现 bug，是测试假设错（run 52511219940 取证）。
+        # _scan 的归并保的就是「收到的顺序」：pre branches 与 queued 逐项一致即证明。
+        expected = [p for p, _st in e._enumerate(ctl, {"use_yara": True, "scan_cache": False, "use_heuri": False})]
+        if queued != expected:
             self.maxDiff = None
-            self.fail("YARA 入队顺序必须等于枚举顺序（并发归并保证）\\nqueued[:8]=%s\\nexpect[:8]=%s\\n"
-                     "pre branches (file, kind, av_error, yara_unavail, len(pending))[:10]=%s\\n"
-                     "2nd run queued[:8]=%s\\nfinal av_error=%r yara_unavail=%r" % (
-                         [os.path.basename(x) for x in queued[:8]], [os.path.basename(x) for x in paths[:8]],
-                         branches[:10], queued2[:8], ctl2.av_error, ctl2.yara_unavailable))
-        self.assertEqual(queued, paths, "YARA 入队顺序必须等于枚举顺序（并发归并保证）")
+            self.fail("YARA 入队顺序必须等于 _enumerate 输出顺序（并发归并保证）\nqueued[:8]=%s\nexpected[:8]=%s\nlen=%d/%d" % (
+                [os.path.basename(x) for x in queued[:8]], [os.path.basename(x) for x in expected[:8]], len(queued), len(expected)))
+        self.assertEqual(queued, expected, "YARA 入队顺序必须等于 _enumerate 输出顺序（并发归并保证）")
 
     def test_stop_midway_does_not_submit_new_files(self):
         d, paths, verdicts = self._setup(60)
