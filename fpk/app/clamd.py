@@ -737,6 +737,24 @@ def _retryable_err(sig):
     return any(k in s for k in ("connection", "reset", "broken", "refused", "timed out", "超时", "loading"))
 
 
+def _stream_timeout(size):
+    """INSTREAM 读超时预算（方案 A，4.2.45）：并发感知。
+    实测（16 核 / 12 并发，生产机 4.2.44 首扫）：1.3MB 文件 14MB/s，5.9MB 8.6MB/s，**49MB 0.81MB/s**。
+    大文件吞吞不是 1/N 线性下降（签名匹配 + 解压随大小超线性），所以预算不能只靠除 N。
+    模型：预算 = size / 单线程基准(2MB/s) × 并发系数，并发系数 = N 的平方根（实测 49MB 在 12 并发下是
+    单线程预估的 30/0.81≈37 倍慢——远超 N=12，但对小文件过度宽松；√N 是「大文件够用、小文件不失控」的折中）。
+    仍保留 30s 下限（小文件固定开销）与 900s 上限（ clamd ReceiveTimeout 60 的 15 倍，再大也没意义）。
+    av_workers() 来自 engine（与 INSTREAM 并发同源）；导入失败回退单线程预算。"""
+    solo = size / (2 * 1024 * 1024)              # 单线程估算秒数
+    try:
+        from engine import av_workers
+        n = max(1, int(av_workers()))
+    except Exception:
+        n = 1
+    factor = n ** 0.5 if n > 1 else 1.0
+    return max(30.0, min(900.0, solo * factor))
+
+
 def _scan_file_after_ping(path, timeout=None):
     """连 clamd 流式扫单文件。历史上要求调用方先 ping，现在 scan_file 直接调它：
     clamd 不在时 connect() 对 unix socket 立刻 ECONNREFUSED → OSError → 'error'（可重试），语义足够。"""
@@ -746,7 +764,7 @@ def _scan_file_after_ping(path, timeout=None):
         return "error", "stat 失败"
     if size > MAX_STREAM:
         return "skipped", "超过大小上限"
-    timeout = timeout or max(30, min(900, size / (2 * 1024 * 1024)))  # 至少 30s，按 2MB/s 估算
+    timeout = timeout or _stream_timeout(size)  # 4.2.45：并发感知预算（原为固定 2MB/s 估算，12 并发下大文件必超时）
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.settimeout(timeout)

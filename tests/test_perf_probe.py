@@ -43,7 +43,10 @@ class InspectInstreamTests(unittest.TestCase):
         self.sock.recv.side_effect = [response, b'']
         ctl = engine.Control([], self.opts, None, None)
         ctl.av_error = av_error
-        with patch.object(clamd, 'ping', side_effect=AssertionError("_inspect 路径不应再 ping")) as ping:
+        # 4.2.45：超时预算随 av_workers() 缩放，而 av_workers() 读 CPU/env。本用例锁「单线程 → 30s」的
+        # 基线，所以显式钉 N=1；否则 CI runner 与本机核数不同会让 settimeout(30) 的断言随机红。
+        with patch.object(engine, 'av_workers', return_value=1), \
+             patch.object(clamd, 'ping', side_effect=AssertionError("_inspect 路径不应再 ping")) as ping:
             hit = self.eng._inspect(str(self.path), self.path.stat(), None, self.opts, ctl)
         ping.assert_not_called()
         return hit, ctl

@@ -122,5 +122,93 @@ class ConnectRefusedIsUnavailableTest(unittest.TestCase):
         self.assertEqual((verdict, sig), ("unavailable", "clamd 未运行"))
 
 
+
+class StreamTimeoutConcurrencyTest(unittest.TestCase):
+    """4.2.45 方案 A：INSTREAM 超时预算随并发放大。
+
+    实测（生产机 16 核 / 12 并发，4.2.44 首扫）：49MB 文件 60.8s 才扫完（0.81MB/s），
+    旧公式 max(30, min(900, size/2MB)) 给 30s → 必超时 → av_errors=7「ClamAV 未完成」。
+    新公式：solo × √N，N=av_workers()。本用例把实测点锁进预算，防止再回到单线程常量。"""
+
+    MB = 1024 * 1024
+
+    def _budget(self, size, workers):
+        import engine
+        with mock.patch.object(engine, "av_workers", return_value=workers):
+            return clamd._stream_timeout(size)
+
+    def test_single_thread_unchanged(self):
+        """N=1 时与旧公式逐字相同（30 下限 / 900 上限 / 2MB/s）。"""
+        self.assertEqual(self._budget(49 * self.MB, 1), 30.0)
+        self.assertEqual(self._budget(5.9 * self.MB, 1), 30.0)
+        self.assertEqual(self._budget(200 * self.MB, 1), 100.0)
+        self.assertEqual(self._budget(50 * 1024, 1), 30.0)
+
+    def test_measured_point_49MB_at_12_workers(self):
+        """49MB 在 12 并发下实测 60.8s → 预算必须 ≥ 60.8s 且 ≤ 2×（不能靠无限宽松蒙混）。"""
+        t = self._budget(49 * self.MB, 12)
+        self.assertGreaterEqual(t, 60.8, "12 并发 49MB 预算 %.1fs < 实测 60.8s，会复现 av_errors" % t)
+        self.assertLessEqual(t, 120.0, "预算 %.1fs 过宽，公式可能退化" % t)
+
+    def test_scales_with_sqrt(self):
+        """N=4 → ×2，N=12 → ×√12 ≈ 3.46（对同一 49MB：30→49→84.9）。"""
+        self.assertAlmostEqual(self._budget(49 * self.MB, 4), 49.0, places=0)
+        self.assertAlmostEqual(self._budget(49 * self.MB, 12), 84.9, places=0)
+
+    def test_floor_and_cap_held(self):
+        """小文件仍 30s 下限；200MB 在 12 并发下 ≈ 346s 仍 < 900 上限；超大不超 900。"""
+        self.assertEqual(self._budget(0.1 * self.MB, 12), 30.0)
+        self.assertAlmostEqual(self._budget(200 * self.MB, 12), 346.4, places=0)
+        self.assertEqual(self._budget(2 * 1024 * self.MB, 12), 900.0)
+
+    def test_import_failure_falls_back(self):
+        """engine 导入失败（独立工具链跑 clamd 模块）→ 单线程预算，不抛。"""
+        with mock.patch.dict("sys.modules", {"engine": None}):
+            t = clamd._stream_timeout(200 * self.MB)
+        self.assertEqual(t, 100.0)
+
+    def test_scan_file_uses_budget(self):
+        """scan_file 真把预算传给 settimeout（不是只算不用）。"""
+        cfg = {"t": 0.0}
+
+        class FakeSock:
+            def __init__(self, *a, **k):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def settimeout(self, t):
+                cfg["t"] = t
+
+            def connect(self, addr):
+                pass
+
+            def sendall(self, b):
+                pass
+
+            def recv(self, n):
+                return b""
+
+        import tempfile
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, "big.bin")
+        self.addCleanup(os.rmdir, d)
+        self.addCleanup(os.unlink, p)
+        with open(p, "wb") as f:
+            f.truncate(49 * self.MB)
+        with mock.patch.object(clamd.socket, "socket", FakeSock), \
+             mock.patch.object(engine_mod(), "av_workers", return_value=12):
+            clamd.scan_file(p)
+        self.assertGreaterEqual(cfg["t"], 60.8, "settimeout 收到 %.1fs，预算没传下去" % cfg["t"])
+
+
+def engine_mod():
+    import engine
+    return engine
+
 if __name__ == "__main__":
     unittest.main()
