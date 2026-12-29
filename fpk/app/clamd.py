@@ -410,6 +410,8 @@ def orphan_pids():
     /proc/<pid>/status 的 Uid 行对其他用户进程也可读，这里把 uid 一并返回，让调用方决定杀不杀得了。"""
     binpath = os.path.realpath(os.path.join(CAV_DIR, "clamd"))
     mine = _proc.pid if _proc is not None else None
+    # 本应用自己的 clamd.conf（start() 用 --config-file= 它拉起；LocalSocket/LogFile 都写在它里面）
+    my_conf = os.path.realpath(os.path.join(RUN_DIR, "clamd.conf"))
     out = []
     try:
         pids = [d for d in os.listdir("/proc") if d.isdigit()]
@@ -425,6 +427,13 @@ def orphan_pids():
             if not argv or not argv[0]:
                 continue
             if os.path.realpath(argv[0].decode("utf-8", "replace")) != binpath:
+                continue
+            # 同二进制但 --config-file 不是我们的 → 它的 LocalSocket/LogFile 都在别处，占不到我们的锁，
+            # 不是我们的孤儿。不能杀：4.2.38 测试机实测，另一个会话（无 TRIM_PKGVAR）拉起的 clamd
+            # 监听 @appcenter/…/var/，本进程对它 EPERM，却因为把它算成孤儿而每次 start() 都报「无权结束」
+            # → ClamAV 永久不可用。没有 --config-file 的（老版本/异常）仍算候选，保守处理。
+            conf = next((a.split(b"=", 1)[1] for a in argv[1:] if a.startswith(b"--config-file=")), None)
+            if conf is not None and os.path.realpath(conf.decode("utf-8", "replace")) != my_conf:
                 continue
             uid = None
             with open("/proc/%s/status" % d, "r", encoding="utf-8") as f:

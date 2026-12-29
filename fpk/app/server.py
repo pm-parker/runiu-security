@@ -1778,6 +1778,7 @@ def status(uid=None):
         print("ensure_db_seed(clamav) 失败：SEED_DIR=%s DB_DIR=%s" % (clamd.SEED_DIR, clamd.DB_DIR), file=sys.stderr)
     if engine_yara.available() and not engine_yara.db_ready():
         engine_yara.ensure_db_seed()
+    av_running = clamd.ping()
     return {
         "version": _pkg_version(),
         "buildTime": _pkg_build_time(),
@@ -1792,7 +1793,9 @@ def status(uid=None):
         "settings": s,
         "rules": {"heuristic": len(engine.HEURISTICS), "hash_blocklist": _engine.rules.count(), "clamav": True, "clamav_sigs": (clamd.db_version() or {}).get("sigs", 0),
                   "yara": True, "yara_rules": (engine_yara.db_version() or {}).get("rules", 0)},
-        "av": {"engine": "clamav", "enabled": bool(s.get("engine_av", True)), "available": clamd.available(), "running": clamd.ping(), "db_ready": clamd.db_ready(), "unavailable_reason": _engine.av_unavailable},
+        "av": {"engine": "clamav", "enabled": bool(s.get("engine_av", True)), "available": clamd.available(), "running": av_running, "db_ready": clamd.db_ready(),
+                # running 为真时旧故障已过去（控制接口手动拉起 / 下一轮 keepalive 自愈），不能再展示上次失败原因
+                "unavailable_reason": "" if av_running else _engine.av_unavailable},
         "yara": {"engine": "yara-x", "enabled": bool(s.get("engine_yara", True)), "available": engine_yara.available(), "db_ready": engine_yara.db_ready(), "db": engine_yara.db_version(), "unavailable_reason": _engine.yara_unavailable},
         "capabilities": {
             "local_scan": True, "realtime_file_watch": True, "schedule": True, "signature_db_update": True,

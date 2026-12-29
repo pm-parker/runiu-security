@@ -45,14 +45,16 @@ class OrphanAcrossUid(unittest.TestCase):
     """① 卸载重装后 runiu-security 用户被删重建、uid 变化；老 clamd 属主是旧 uid。"""
 
     def _fake_proc(self, procs):
-        """procs: {pid: (argv0, uid)}；模拟 /proc 布局。"""
+        """procs: {pid: (argv0, uid)} 或 {pid: (argv0, uid, extra_argv)}；模拟 /proc 布局。"""
         def open_patch(path, *a, **kw):
             p = str(path)
             if "/cmdline" in p:
                 pid = int(p.split("/")[2])
                 if pid not in procs:
                     raise OSError("no such process")
-                return _FakeFile(os.fsencode(procs[pid][0]) + b"\0")
+                argv0, _uid, *extra = procs[pid]
+                blob = os.fsencode(argv0) + b"\0" + b"".join(os.fsencode(a) + b"\0" for a in extra)
+                return _FakeFile(blob)
             if "/status" in p:
                 pid = int(p.split("/")[2])
                 if pid not in procs:
@@ -60,6 +62,27 @@ class OrphanAcrossUid(unittest.TestCase):
                 return _FakeFile("Name:\tclamd\nUid:\t%d\t%d\t%d\t%d\n" % ((procs[pid][1],) * 4))
             raise OSError("unexpected " + p)
         return open_patch
+
+    def test_own_conf_orphan_is_found(self):
+        """同二进制 + 我们的 --config-file → 是我们的孤儿（占我们的 LocalSocket/LogFile）。"""
+        me = os.getuid()
+        binpath = os.path.realpath(os.path.join(clamd.CAV_DIR, "clamd"))
+        my_conf = os.path.join(clamd.RUN_DIR, "clamd.conf")
+        with patch.object(os, "listdir", return_value=["4242"]), \
+             patch("builtins.open", side_effect=self._fake_proc({4242: (binpath, me + 999, "--config-file=" + my_conf)})), \
+             patch.object(clamd, "_proc", None):
+            self.assertEqual(clamd.orphan_pids(), [(4242, me + 999)])
+
+    def test_other_conf_clamd_is_not_orphan(self):
+        """同二进制但 --config-file 指向别处 → 监听别的 sock / 占别的日志锁，不是我们的孤儿，不能算。
+        4.2.38 测试机实测：另一会话无 TRIM_PKGVAR 拉起的 clamd 监听 @appcenter/…/var/，本进程 EPERM，
+        被误算成孤儿后 start() 永远报「无权结束」→ ClamAV 永久不可用。"""
+        me = os.getuid()
+        binpath = os.path.realpath(os.path.join(clamd.CAV_DIR, "clamd"))
+        with patch.object(os, "listdir", return_value=["4242"]), \
+             patch("builtins.open", side_effect=self._fake_proc({4242: (binpath, me + 999, "--config-file=/elsewhere/clamd.conf")})), \
+             patch.object(clamd, "_proc", None):
+            self.assertEqual(clamd.orphan_pids(), [])
 
     def test_orphan_with_different_uid_is_found(self):
         me = os.getuid()
