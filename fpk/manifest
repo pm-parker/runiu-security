@@ -1,5 +1,5 @@
 appname               = runiu-security
-version = "4.2.51"
+version = "4.2.52"
 display_name          = Runiu Antivirus
 desc                  = Runiu Antivirus 儒牛安全：本地文件安全扫描与实时监控工具。集成 ClamAV 病毒引擎、YARA-X 规则引擎与 Kaspersky 引擎（可选启用）三重检测，内置启发式扫描；支持快速扫描、全盘扫描、指定目录扫描与定时任务；仅在用户授权的目录范围内工作，非 root 权限运行，不开放网络端口，不修改系统配置
 maintainer            = pm-parker
@@ -13,4 +13,4 @@ desktop_uidir         = ui
 desktop_applaunchname = runiu-security.main
 micro_app             = true
 ctl_stop              = true
-changelog             = V4.2.51: 扫描结果弹窗区分「完成」与「部分完成」（超时/截断/引擎离线单独提示）;V4.2.50: 首页显示 KSN 云引擎连接状态;V4.2.49: 容器截断不再入缓存（安全修复）
+changelog             = V4.2.52: Kaspersky 全盘扫描提速数十倍（按目录分批，不再每 2000 文件重启引擎）;V4.2.51: 扫描结果区分「完成」与「部分完成」;V4.2.50: 首页显示 KSN 云引擎连接状态
