@@ -4,7 +4,7 @@
    - 忽略 = status:ignored，不计入待处置角标，记录保留可审计；已隔离项去隔离区恢复/删除
    - 批量接口 POST /detections/actions {action, ids}，仅提交确认的 ID */
 import { ref, reactive, computed, watch } from 'vue'
-import { fmt, fmtSize, num, SOURCE_LABEL, DISPOSITION_LABEL, onPoll, modal, confirm, toast, refreshActive } from '../core.js'
+import { fmt, fmtSize, num, esc, SOURCE_LABEL, DISPOSITION_LABEL, onPoll, modal, confirm, toast, refreshActive } from '../core.js'
 import { get, post } from '../api.js'
 import { signatureLabel, detectionLabel, evidence } from '../detectionDisplay.js'
 import { useRoute, goto } from '../router.js'
@@ -43,6 +43,7 @@ async function loadPage(target) {
     return
   }
   if (page.value !== target) selected.value = new Set()
+  else selected.value = new Set(r.data.items.filter(t => selected.value.has(t.id) && isOpen(t)).map(t => t.id))
   page.value = target
   next.value = r.data.nextCursor
   Object.assign(all, { items: r.data.items, filtered: r.data.filtered, err: '', refreshFailed: '', loadedAt: Date.now() })
@@ -63,13 +64,16 @@ async function jump() {
   const target = Math.min(totalPages.value, Math.max(1, parseInt(jumpTo.value, 10) || 1))
   jumpTo.value = ''
   if (target === page.value + 1 || moving.value || busy.value) return
-  if (target < page.value + 1) { cursors = cursors.slice(0, target); await loadPage(target - 1); return }   // 回退：cursor 已有
+  if (target < page.value + 1) { moving.value = true; cursors = cursors.slice(0, target); await loadPage(target - 1); return }   // 回退：cursor 已有
   if (target - page.value - 1 > 50) { toast('只能逐页前进，单次最多 50 页', 'warn'); return }
   moving.value = true
   for (let p = page.value; p < target - 1; p++) {          // 前进：逐页取 nextCursor，直到目标页
-    cursors[p + 1] = next.value
-    await loadPage(p + 1)
     if (!next.value) break
+    moving.value = true
+    cursors[p + 1] = next.value
+    const request = seq + 1
+    await loadPage(p + 1)
+    if (seq !== request || page.value !== p + 1) return
   }
   moving.value = false
 }
@@ -81,7 +85,6 @@ const SEV = { high: '高危', low: '低危', medium: '中危' }
 const methodLine = (t) => [detectionLabel(t).split(' · ')[0], SEV[t.severity] || '中危'].join(' · ')
 const SOURCE = { scan: '扫描任务', monitor: '实时监控' }
 const OPEN = new Set(['not_quarantined', 'quarantine_failed'])
-const esc = (s) => String(s ?? '').replace(/[&<>]/g, '')
 const isOpen = (t) => OPEN.has(t.status)
 onPoll(() => { if (!busy.value && !moving.value) load() })
 
@@ -94,35 +97,13 @@ function toggleAll() {
   const ids = rows.value.filter(isOpen).map((t) => t.id)
   selected.value = selectedRows.value.length === ids.length ? new Set() : new Set(ids)
 }
-function clearFilters() { f.value = { q: '', status: scanId.value ? '' : 'open', source: '' } }
+function clearFilters() { f.value = { q: '', status: '', source: '' } }
 
-/* ---------- 范围说明 + 「处理全部筛选结果」 ---------- */
-/* UX-01 延伸：确认框必须说清楚「这次处理哪些、不处理哪些」。三种范围：
-   - 本页：当前页可见的待处置项（游标分页一页 200）
-   - 所选：用户勾选的项
-   - 全部筛选结果：跨页的当前筛选条件下全部待处置项（服务端枚举 ids → 确认 → 提交） */
-function scopeNote(n, scope) {
-  if (scope === '全部筛选结果') return `<p class="muted">范围：当前筛选条件下<b>全部</b> ${num(n)} 项待处置（含未翻到的页）。不属于此筛选条件的记录不受影响。</p>`
-  if (scope === '所选') return `<p class="muted">范围：你勾选的 ${num(n)} 项。</p>`
-  return openCount.value > n ? `<p class="muted">仅处理当前列表中可见的 ${num(n)} 项；其余 ${num(openCount.value - n)} 项待处置不在本次范围。</p>` : ''
-}
-
-const resolving = ref('')   // 正在向服务端枚举 ids 的动作：'quarantine' | 'ignore'
-/* 「全部筛选结果」入口仅在 status=open 且筛选后总数 > 本页待处置数时显示：
-   filtered 已是筛选后总数；status 非 open 时 filtered 含非待处置项，不显示入口 */
-async function disposeAllFiltered(action) {
-  if (resolving.value) return
-  resolving.value = action
-  const r = await get('/detections/ids?' + filters.value)
-  resolving.value = ''
-  if (!r.ok) {
-    if (r.error.code === 'TOO_MANY') { toast(`筛选结果 ${num(r.error.fields.filtered)} 项超过单次上限，请先缩小筛选范围（如按来源或关键词）再处理`, 'warn'); return }
-    toast(`无法确定处理范围：${r.error.message}`, 'danger'); return
-  }
-  const ids = r.data.ids
-  if (!ids.length) { toast('当前筛选条件下没有待处置项', 'info'); await load(); return }
-  if (action === 'ignore') await ignoreMany(ids, '全部筛选结果')
-  else await quarantineMany(ids, '全部筛选结果')
+function scopeNote(ids) {
+  const files = ids.map(id => all.items.find(t => t.id === id)).filter(Boolean)
+  return '<p>仅处理第 ' + num(page.value + 1) + ' 页勾选的 ' + num(ids.length) + ' 项' +
+    (scanId.value ? ' · 任务 ' + esc(scanId.value) : '') + '。</p><ul class="sc-review">' +
+    files.map(t => '<li>' + esc(t.displayPath || t.fileName) + '</li>').join('') + '</ul>'
 }
 
 const tone = (s) => {
@@ -222,11 +203,11 @@ async function quarantineOne(t) {
   await load(); refreshActive()
 }
 
-async function quarantineMany(ids, scope = '本页') {
+async function quarantineMany(ids) {
   ids = [...new Set(ids)]
   const ok = await confirm({
     title: `隔离 ${num(ids.length)} 个文件`, eyebrow: '批量隔离', danger: true, confirmLabel: `隔离这 ${num(ids.length)} 个`,
-    body: `<p>文件将改名并移入隔离区（原目录不再保留副本），可在隔离区恢复。</p><ul class="adm-list">${ids.slice(0, 5).map((i) => { const t = all.items.find((x) => x.id === i); return t ? `<li>${esc(t.fileName)}</li>` : '' }).join('')}${ids.length > 5 ? `<li class="muted">…以及另外 ${ids.length - 5} 个</li>` : ''}</ul>${scopeNote(ids.length, scope)}`,
+    body: `<p>文件将改名并移入隔离区（原目录不再保留副本），可在隔离区恢复。</p>${scopeNote(ids)}`,
     onConfirm: async () => {
       if (!stillActionable(ids)) return false
       const r = await post('/detections/actions', { action: 'quarantine', ids })
@@ -249,11 +230,11 @@ async function ignoreOne(t) {
   await load(); refreshActive()
 }
 
-async function ignoreMany(ids, scope = '本页') {
+async function ignoreMany(ids) {
   ids = [...new Set(ids)]
   await confirm({
     title: `忽略 ${num(ids.length)} 项威胁`, eyebrow: '批量忽略', confirmLabel: `忽略这 ${num(ids.length)} 项`,
-    body: `<p>忽略后不再计入待处置，文件保持原位。记录会保留，之后仍可改为隔离。</p>${scopeNote(ids.length, scope)}`,
+    body: `<p>忽略后不再计入待处置，文件保持原位。记录会保留，之后仍可改为隔离。</p>${scopeNote(ids)}`,
     onConfirm: async () => {
       if (!stillActionable(ids)) return false
       const r = await post('/detections/actions', { action: 'ignore', ids })
@@ -267,40 +248,11 @@ async function ignoreMany(ids, scope = '本页') {
 </script>
 
 <template>
-  <div class="wb-page adm-page is-fixscroll">
-    <div class="page-heading">
-      <div><h1>威胁记录</h1><p>扫描或监控检出的文件列在这里，由你确认处理：隔离、忽略，或先不管。</p></div>
-      <div v-if="openCount" class="adm-bulk">
-        <span class="adm-bulk-n">本页 {{ num(openCount) }} 项待处置</span>
-        <button type="button" class="btn danger" :disabled="!!busy || !visibleOpen.length" @click="quarantineMany(visibleOpen.map((t) => t.id))"><Ic k="vault" :n="14" />隔离本页待处置项</button>
-        <button type="button" class="btn quiet" :disabled="!!busy || !visibleOpen.length" @click="ignoreMany(visibleOpen.map((t) => t.id))">忽略本页待处置项</button>
-        <template v-if="f.status === 'open' && all.filtered > openCount">
-          <span class="adm-bulk-sep"></span>
-          <span class="adm-bulk-n muted">筛选共 {{ num(all.filtered) }} 项待处置</span>
-          <button type="button" class="btn danger" :disabled="!!busy || !!resolving" @click="disposeAllFiltered('quarantine')"><Ic k="vault" :n="14" />{{ resolving === 'quarantine' ? '正在统计…' : '隔离全部筛选结果' }}</button>
-          <button type="button" class="btn quiet" :disabled="!!busy || !!resolving" @click="disposeAllFiltered('ignore')">{{ resolving === 'ignore' ? '正在统计…' : '忽略全部筛选结果' }}</button>
-        </template>
-      </div>
-    </div>
-
-    <section class="panel adm-panel">
-      <div class="panel-head"><div><h2>检出记录</h2><p>忽略的记录会保留但不再提醒；已隔离的文件可在「隔离区」恢复或彻底删除。</p></div>
-        <div class="adm-selbar" :class="{ 'is-empty': !selectedRows.length }" :aria-hidden="!selectedRows.length">
-          <span>已选 {{ num(selectedRows.length) }} 项</span>
-          <button type="button" class="btn danger" :disabled="!!busy || !selectedRows.length" @click="quarantineMany(selectedRows.map((t) => t.id))">隔离所选</button>
-          <button type="button" class="btn quiet" :disabled="!!busy || !selectedRows.length" @click="ignoreMany(selectedRows.map((t) => t.id))">忽略所选</button>
-          <button type="button" class="btn quiet" :disabled="!selectedRows.length" @click="selected = new Set()">取消选择</button>
-        </div>
-        <nav v-if="all.loadedAt && rows.length" class="adm-pager" aria-label="翻页">
-          <span class="muted">第 <b>{{ num(page + 1) }}</b> / {{ num(totalPages) }} 页 · 筛选共 {{ num(all.filtered) }} 条</span>
-          <button type="button" class="btn quiet sm" :disabled="!page || moving || !!busy" @click="turn(-1)">上一页</button>
-          <button type="button" class="btn quiet sm" :disabled="!next || moving || !!busy" @click="turn(1)">下一页</button>
-          <form class="adm-jump" @submit.prevent="jump"><input v-model="jumpTo" inputmode="numeric" aria-label="跳转到页" :placeholder="'1-' + num(totalPages)"><button type="submit" class="btn quiet sm" :disabled="moving || !!busy">跳转</button></form>
-        </nav>
-      </div>
-      <div v-if="scanId" class="adm-toolbar"><span>任务范围：{{ scanId }}</span><button type="button" class="btn quiet" @click="goto('threats', { status: f.status })">清除任务范围</button></div>
-      <div class="adm-toolbar">
-        <label class="adm-search"><Ic k="search" :n="16" /><input type="search" v-model="f.q" aria-label="搜索威胁记录" placeholder="搜索文件、检出名或方式"></label>
+  <div class="wb-page sc-page">
+    <section class="sc-box sc-grid">
+      <div v-if="scanId" class="sc-toolbar sc-scope"><span>任务范围：{{ scanId }}</span><button type="button" class="btn quiet" @click="goto('threats', { status: f.status })">清除任务范围</button></div>
+      <div class="sc-toolbar">
+        <label class="sc-search"><Ic k="search" :n="16" /><input type="search" v-model="f.q" aria-label="搜索威胁记录" placeholder="搜索文件、检出名或方式"></label>
         <select v-model="f.status" aria-label="按处置筛选"><option v-for="(v, k) in STATUS" :key="k" :value="k">{{ v }}</option></select>
         <select v-model="f.source" aria-label="按来源筛选"><option value="">全部来源</option><option v-for="(v, k) in SOURCE" :key="k" :value="k">{{ v }}</option></select>
         <button type="button" class="btn quiet" @click="clearFilters">清除筛选</button>
@@ -310,59 +262,39 @@ async function ignoreMany(ids, scope = '本页') {
       <Empty v-else-if="all.err" title="加载失败" :body="all.err" retry-label="重试" @retry="load" />
       <Empty v-else-if="!rows.length && (f.q || scanId || f.source || f.status)" title="没有匹配的记录" body="请更换关键词或清除筛选条件。" />
       <Empty v-else-if="!rows.length" title="暂无威胁记录" body="监控或扫描检出威胁后，会在这里留下记录。" />
-      <div v-else class="table-wrap adm-scroll adm-fixscroll"><table class="adm-table"><thead><tr>        <th class="adm-chk"><input type="checkbox" aria-label="全选当前列表中的待处置项" :checked="rows.filter(isOpen).length > 0 && selectedRows.length === rows.filter(isOpen).length" @change="toggleAll"></th>
-        <th>文件 / 原路径</th><th>检出名 / 方式</th><th>来源</th><th>检出时间</th><th>处置</th><th>操作</th></tr></thead>
-        <tbody><tr v-for="t in rows" :key="t.id" :class="{ 'is-open': isOpen(t), 'is-dim': !isOpen(t) }">
-          <td class="adm-chk" data-l="选择"><input v-if="isOpen(t)" type="checkbox" :aria-label="`选择 ${t.fileName}`" :checked="selected.has(t.id)" @change="toggle(t.id)"></td>
-          <td data-l="文件"><div class="adm-file"><span class="adm-glyph"><Ic k="file" :n="16" /></span><div><strong>{{ t.fileName }}</strong><small class="adm-path" :title="t.displayPath">{{ t.displayPath || '（路径不可见）' }}</small></div></div></td>
-          <td data-l="检出名"><span class="adm-sign" :title="signatureLabel(t.signature)">{{ signatureLabel(t.signature) }}</span><small>{{ methodLine(t) }}</small></td>
+      <div v-else class="sc-scroll" :key="page"><table class="sc-table"><thead><tr>        <th class="sc-check"><input type="checkbox" aria-label="全选当前列表中的待处置项" :checked="openCount > 0 && selectedRows.length === openCount" :disabled="!openCount || moving || !!busy" :indeterminate="selectedRows.length > 0 && selectedRows.length < openCount" @change="toggleAll"></th>
+        <th class="sc-wide">文件 / 原路径</th><th>检出名 / 方式</th><th>来源</th><th>检出时间</th><th>处置</th><th class="sc-tools">操作</th></tr></thead>
+        <tbody><tr v-for="t in rows" :key="t.id" :class="{ 'sc-selected': isOpen(t) && selected.has(t.id) }">
+          <td class="sc-check" data-l="选择"><input v-if="isOpen(t)" :disabled="!!busy || moving" type="checkbox" :aria-label="`选择 ${t.fileName}`" :checked="selected.has(t.id)" @change="toggle(t.id)"></td>
+          <td data-l="文件"><div class="sc-file"><span class="sc-glyph"><Ic k="file" :n="16" /></span><div><strong>{{ t.fileName }}</strong><small class="sc-path" :title="t.displayPath">{{ t.displayPath || '（路径不可见）' }}</small></div></div></td>
+          <td data-l="检出名"><span class="sc-sign" :title="signatureLabel(t.signature)">{{ signatureLabel(t.signature) }}</span><small>{{ methodLine(t) }}</small></td>
           <td data-l="来源">{{ SOURCE[t.source] || t.source }}</td>
           <td class="mono" data-l="检出时间">{{ fmt(t.detectedAt) }}</td>
-          <td data-l="处置"><Badge :tone="tone(t.status)">{{ DISPOSITION_LABEL[t.status] || t.status }}</Badge><small v-if="t.quarantineError" class="adm-err">{{ t.quarantineError.message }}</small></td>
-          <td data-l="操作">
-            <div v-if="isOpen(t)" class="adm-actions">
-              <button type="button" class="btn primary sm" :disabled="!!busy" @click="quarantineOne(t)"><Ic k="vault" :n="14" />{{ busy === t.id ? '处理中…' : '隔离' }}</button>
-              <button type="button" class="btn quiet sm" :disabled="!!busy" @click="ignoreOne(t)">忽略</button>
+          <td data-l="处置"><Badge :tone="tone(t.status)">{{ DISPOSITION_LABEL[t.status] || t.status }}</Badge><small v-if="t.quarantineError" class="sc-err">{{ t.quarantineError.message }}</small></td>
+          <td data-l="操作"><div class="sc-actions">
+            <div v-if="isOpen(t)" class="sc-actions">
+              <button type="button" class="btn quiet sm" :disabled="!!busy || moving" @click="quarantineOne(t)">{{ busy === t.id ? '处理中…' : '隔离' }}</button>
+              <button type="button" class="btn quiet sm" :disabled="!!busy || moving" @click="ignoreOne(t)">忽略</button>
             </div>
-            <button v-else-if="t.status === 'ignored'" type="button" class="btn quiet sm" :disabled="!!busy" @click="quarantineOne(t)">改为隔离</button>
-            <button v-if="isOpen(t) || t.status === 'ignored'" type="button" class="btn quiet sm" :disabled="!!busy" @click="confirmTrust(t)">信任</button>
-            <button type="button" class="btn quiet sm" @click="detail(t)"><Ic k="eye" :n="14" />详情</button>
+            <button v-else-if="t.status === 'ignored'" type="button" class="btn quiet sm" :disabled="!!busy || moving" @click="quarantineOne(t)">改为隔离</button>
+            <button v-if="isOpen(t) || t.status === 'ignored'" type="button" class="btn quiet sm" :disabled="!!busy || moving" @click="confirmTrust(t)">信任</button>
+            <button type="button" class="btn quiet sm" @click="detail(t)">详情</button></div>
           </td>
         </tr></tbody></table>
+      </div>
+      <div v-if="openCount || page || rows.length" class="sc-foot">
+        <template v-if="openCount">
+          <label><input type="checkbox" :checked="selectedRows.length === openCount" :indeterminate="selectedRows.length > 0 && selectedRows.length < openCount" :disabled="!!busy || moving" @change="toggleAll">本页待处置 {{ openCount }} · 已选 {{ selectedRows.length }}</label>
+          <button class="btn primary" :disabled="!!busy || moving || !selectedRows.length" @click="quarantineMany(selectedRows.map(t => t.id))">隔离所选</button>
+          <button class="btn" :disabled="!!busy || moving || !selectedRows.length" @click="ignoreMany(selectedRows.map(t => t.id))">忽略所选</button>
+        </template>
+        <nav v-if="all.loadedAt && (rows.length || page)" class="sc-pager" aria-label="翻页">
+          <span class="muted">第 <b>{{ num(page + 1) }}</b> / {{ num(totalPages) }} 页 · 筛选共 {{ num(all.filtered) }} 条</span>
+          <button type="button" class="btn quiet sm" :disabled="!page || moving || !!busy" @click="turn(-1)">上一页</button>
+          <button type="button" class="btn quiet sm" :disabled="!next || moving || !!busy" @click="turn(1)">下一页</button>
+          <form class="sc-jump" @submit.prevent="jump"><input v-model="jumpTo" inputmode="numeric" aria-label="跳转到页" :placeholder="'1-' + num(totalPages)"><button type="submit" class="btn quiet sm" :disabled="moving || !!busy">跳转</button></form>
+        </nav>
       </div>
     </section>
   </div>
 </template>
-
-<style scoped>
-/* m08614 真机：固定区（标题/批量/翻页/已选/筛选/表头）堆到 400px，列表只剩 2 行。紧凑化：
-   page-heading 与 panel-head 间距缩到 10px；selbar 空态不再占位；panel-head 不换行让翻页器贴右；筛选栏 padding 减半。 */
-.is-fixscroll .page-heading { margin-bottom: 10px; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
-.is-fixscroll .page-heading h1 { font-size: 20px; }
-.is-fixscroll .page-heading p { font-size: 12px; }
-.adm-bulk { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.adm-bulk-n { font-size: 13px; color: var(--warn, #b45309); font-weight: 600; margin-right: 4px; }
-.adm-bulk-n.muted { color: var(--sub); font-weight: 400; }
-.adm-bulk-sep { width: 1px; height: 18px; background: var(--line); margin: 0 4px; }
-/* selbar 未选中时收起（display:none），选中后与翻页器同行。空态占位在窄屏会把翻页器挤成第二行，白吃一行高度。 */
-.adm-selbar { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2, rgba(127,127,127,.06)); flex: none; }
-.adm-selbar.is-empty { display: none; }
-.is-fixscroll .panel-head { flex-wrap: nowrap; gap: 12px; padding: 8px 0 6px; }
-.is-fixscroll .panel-head h2 { font-size: 15px; }
-.is-fixscroll .panel-head p { display: none; }   /* 说明文案已在 page-heading 讲过一遍，固定区不重复占高度 */
-.is-fixscroll .adm-toolbar { padding: 2px 0 8px; }
-.is-fixscroll .adm-toolbar select { padding: 4px 8px; }
-@media (max-width: 650px) {
-  .panel-head { flex-wrap: wrap; }
-  .adm-selbar { flex-basis: 100%; justify-content: flex-start; flex-wrap: wrap; }
-  .adm-bulk { flex-basis: 100%; flex-wrap: wrap; }
-}
-.adm-chk { width: 36px; text-align: center; }
-.adm-chk input { width: 14px; height: 14px; accent-color: var(--accent, #2563eb); cursor: pointer; }
-tr.is-open td { background: rgba(220, 38, 38, .035); }
-tr.is-dim td { opacity: .72; }
-.adm-actions { display: flex; gap: 6px; }
-.adm-err { display: block; color: var(--danger, #dc2626); font-size: 11.5px; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.adm-list { margin: 8px 0 0; padding-left: 18px; }
-.btn.sm { padding: 4px 10px; font-size: 12.5px; }
-</style>

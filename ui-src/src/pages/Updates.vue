@@ -2,14 +2,20 @@
 /* 8 · 更新：引擎版本 + 病毒库版本（Kaspersky 库也算一种病毒库）+ 一个「检查并更新」按钮 + 最近 2 条日志。
    用户 m08306：原「病毒库」页信息不全（只有 ClamAV daily）、更新入口分散、日志太长。 */
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
-import { fmt, onPoll, toast, modal, esc } from '../core.js'
+import { store, fmt, onPoll, toast, modal, esc } from '../core.js'
 import { get, post, ENGINE_LABEL } from '../api.js'
 import Ic from '../components/Ic.vue'
 import Badge from '../components/Badge.vue'
 import Empty from '../components/Empty.vue'
 
 const defs = ref(null), logs = ref({ items: [], loading: true })
-const checking = ref(false)
+const checking = ref(false), installing = ref(false)
+const loadError = ref(''), result = ref(''), failed = ref(false)
+function report(text, error = true) {
+  result.value = text
+  failed.value = error
+  toast(text, error ? 'danger' : 'success')
+}
 const check = ref(null)  // /definitions/check 的回执：{ status, engines: {name: {current, updateAvailable}}, checkedAt }
 const job = ref(null)    // 安装任务（轮询到终态）
 let jobTimer = null
@@ -18,7 +24,7 @@ let disposed = false, generation = 0, loading = false
 
 const recentLogs = computed(() => (logs.value.items || []).slice(0, 2))   // 只保留最新两条
 const anyUpdateAvailable = computed(() => [...engineRows.value, ...dbRows.value].some((e) => e?.updateAvailable === true))
-const checkFailed = computed(() => !!check.value?.error)   // #71：检查失败 ≠ 已是最新，必须如实提示
+const checkFailed = computed(() => check.value?.status === 'error' || !!check.value?.error)   // #71：检查失败 ≠ 已是最新，必须如实提示
 // 扫描进行中不得重载病毒库（clamd reload 期间拒服务 → 剩余文件静默退化到启发式）。检查仍可做（只读上游），安装被拒
 const scanBusy = computed(() => defs.value?.blockedBy === 'scan')
 // 引擎 = 可执行程序（有版本号，可升级）；病毒库 = 签名/规则数据。Kaspersky 是后者（用户 m08306：卡巴斯基也算一种病毒库）
@@ -26,15 +32,15 @@ const engineRows = computed(() => {
   const eng = defs.value?.engines || {}
   const c = check.value?.engines || {}
   return [
-    { key: 'clamav', label: 'ClamAV', ...eng.clamav, ...(c.clamav || {}) },
-    { key: 'yara', label: 'YARA-X', ...eng.yara, ...(c.yara || {}) },
+    { key: 'clamav', label: 'ClamAV', ...eng.clamav, bundled: true },
+    { key: 'yara', label: 'YARA-X', ...c.yara, ...eng.yara },
     // m08788 ②：引擎块也含 Kaspersky（用户视角它就是引擎）；check 回执里的 kaspersky 结果同时喂引擎块和病毒库块
-    { key: 'kaspersky-engine', label: 'Kaspersky Anti-Virus', ...eng.kaspersky_engine, ...(c.kaspersky || {}) },
-  ].filter((e) => e.enabled !== false)
+    { key: 'kaspersky-engine', label: 'Kaspersky（KVRT）', ...c.kaspersky, ...eng.kaspersky_engine },
+  ]
 })
 const dbRows = computed(() => [
-  { key: 'clamav-db', label: 'ClamAV（main + daily）', current: defs.value?.dbVersion?.main ? `${defs.value.dbVersion.main} / ${defs.value.dbVersion.daily || '—'}` : (defs.value?.currentVersion || '—'), ...(check.value?.engines?.clamav || {}) },
-  { key: 'kaspersky', label: 'Kaspersky Anti-Virus', ...defs.value?.engines?.kaspersky, ...(check.value?.engines?.kaspersky || {}) },
+  { key: 'clamav-db', label: 'ClamAV（main / daily）', ...check.value?.engines?.clamav, current: defs.value?.dbVersion?.main ? `${defs.value.dbVersion.main} / ${defs.value.dbVersion.daily || '—'}` : (defs.value?.currentVersion || '—') },
+  { key: 'kaspersky', label: 'Kaspersky（KVRT）', ...defs.value?.engines?.kaspersky, ...(check.value?.engines?.kaspersky || {}) },
 ])
 
 async function load() {
@@ -43,33 +49,42 @@ async function load() {
   const [d, l] = await Promise.all([get('/definitions'), get('/definitions/logs')])
   if (request === generation) loading = false
   if (disposed || request !== generation) return
+  loadError.value = d.ok ? '' : d.error.message
+  logs.value.err = l.ok ? '' : l.error.message
   if (d.ok) defs.value = d.data
   logs.value.loading = false
   if (l.ok) logs.value.items = l.data.items || []
   if (d.ok && d.data.activeInstallJobId) follow(d.data.activeInstallJobId)
 }
-onMounted(load)
+onMounted(async () => {
+  const requested = store.updateFromHome === true
+  store.updateFromHome = false
+  await load()
+  if (requested && !disposed && !job.value && defs.value && !loadError.value) await updateAll()
+})
 onPoll(() => { if (!loading && !job.value && !checking.value) load() })
 onBeforeUnmount(() => { disposed = true; clearTimeout(jobTimer) })
 
 /* 统一入口：检查 +（有更新才）安装。一个按钮，用户不用理解「检查」和「安装」是两件事。 */
 async function updateAll() {
   if (disposed || checking.value || job.value) return
+  result.value = ''; check.value = null; installing.value = false
   checking.value = true
   try {
     const r = await post('/definitions/check')
     if (disposed) return
     checking.value = false
-    if (!r.ok) { toast(r.error.message || '检查失败', 'danger'); return }
+    if (!r.ok) { report(r.error.message || '检查失败'); return }
     check.value = r.data
-    if (r.data.status === 'error') { toast(`检查失败：${r.data.error?.message || '上游不可达'}`, 'danger'); return }
-    if (!anyUpdateAvailable.value) { toast('引擎与病毒库均已是最新版本', 'success'); await load(); return }
+    if (checkFailed.value) { toast(`检查失败：${r.data.error?.message || '上游不可达'}`, 'danger'); return }
+    if (!anyUpdateAvailable.value) { report(r.data.status === 'upToDate' ? '未发现可用更新' : '检查结果不完整，请重试', r.data.status !== 'upToDate'); await load(); return }
     await install()
-  } catch { checking.value = false }
+  } catch { checking.value = false; report('更新请求异常，请重试') }
 }
 async function install() {
   if (disposed || checking.value || job.value) return   // follow() 在 post 返回后才置 job，这里必须用 checking 做同步锁
-  if (scanBusy.value) { toast('扫描进行中，暂不能更新病毒库。等扫描结束后再试', 'warn'); return }
+  if (scanBusy.value) { result.value = '有更新，扫描结束后请再次检查并更新'; failed.value = false; return }
+  installing.value = true
   generation++; loading = false
   checking.value = true
   try {
@@ -80,10 +95,10 @@ async function install() {
       // 409（INSTALL_IN_PROGRESS / UPDATE_BUSY）带 jobId：不要只 toast，要接管那个任务继续展示进度
       const jid = r.error?.fields?.jobId
       if (r.status === 409 && jid) { toast(r.error.message || '已有更新任务在进行', 'warn'); follow(jid); return }
-      toast(r.error.message || '更新失败', 'danger'); return
+      report(r.error.message || '更新失败'); return
     }
     follow(r.data.id)
-  } catch { checking.value = false }
+  } catch { checking.value = false; report('更新请求异常，请重试') }
 }
 function follow(id) {
   if (disposed || !id || job.value) return
@@ -97,7 +112,7 @@ async function pollJob(id) {
   const r = await get(`/definitions/jobs/${encodeURIComponent(id)}`)
   if (disposed || job.value?.id !== id) return
   if (!r.ok) {
-    if (r.status === 404) { job.value = null; toast(r.error.message || '更新任务不存在'); return }
+    if (r.status === 404) { job.value = null; report(r.error.message || '更新任务不存在'); return }
     jobRetry.value += 1
     jobTimer = setTimeout(() => pollJob(id), Math.min(30000, 1000 * 2 ** jobRetry.value))
     return
@@ -108,74 +123,62 @@ async function pollJob(id) {
   job.value = null
   const e = r.data.error
   const lbl = (k) => (k === 'yara' ? 'YARA-X' : ENGINE_LABEL[k] || k)
-  toast(r.data.state === 'completed' ? `更新完成 ${r.data.version ? '· ' + r.data.version : ''}`
+  report(r.data.state === 'completed' ? `更新完成 ${r.data.version ? '· ' + r.data.version : ''}`
     : `更新失败：${e?.message || ''}${e?.okEngines?.length ? '（' + e.okEngines.map(lbl).join('、') + '已更新）' : ''}`,
-    r.data.state === 'completed' ? 'success' : 'danger')
+    r.data.state !== 'completed')
   check.value = null
   await load()
 }
 function showLog(l) {
   modal({ title: l.version ? `版本 ${l.version}` : '更新日志', eyebrow: '更新日志', body: `<p class="muted">安装时间 ${fmt(l.installedAt)}</p><ul class="adm-notes">${(l.notes || []).map((n) => `<li>${esc(String(n))}</li>`).join('')}</ul>` })
 }
+const phase = computed(() => {
+  if (jobRetry.value && job.value) return '进度暂不可用，正在重连…'
+  if (job.value) return job.value.state === 'queued' ? '等待安装…' : '安装中…'
+  if (checking.value) return installing.value ? '提交更新…' : '检查中…'
+  return '检查并更新'
+})
+const groups = computed(() => [
+  { title: '引擎版本', rows: engineRows.value },
+  { title: '病毒库', rows: dbRows.value },
+])
 </script>
 
 <template>
-  <div class="wb-page adm-page adm-stack upd-page">
-    <div class="page-heading"><div><h1>更新</h1><p>检查并更新扫描引擎与病毒库（Kaspersky 的库也在这里一起更新）。</p></div>
-      <button type="button" class="btn primary" :disabled="checking || !!job" @click="updateAll">
-        <Ic k="refresh" :n="15" />{{ job ? '更新中…' : (checking ? '正在检查…' : '检查并更新') }}
-      </button>
-    </div>
-    <!-- #71：检查失败 ≠ 已是最新。不能因为回包不完整就显示「最新」或什么都不显示。 -->
-    <div v-if="checkFailed" class="ops-note warn"><Ic k="alert" :n="16" /><span>检查失败：{{ check.error?.message || '上游不可达' }}。这不代表已是最新版本，请稍后重试。</span></div>
-    <div v-else-if="scanBusy" class="ops-note"><Ic k="shield" :n="16" /><span>扫描进行中：可以检查更新，但病毒库和引擎要等扫描结束后才能安装（避免扫描中途重载）。</span></div>
-
-    <Empty v-if="!defs && loading" title="加载中" />
-    <template v-else>
-      <!-- 分组卡片（与设置页同一套 adm-stack）：组头 → 组内行，行与行之间细线，不再给每一项画方框 -->
-      <section class="panel adm-panel adm-primary">
-        <div class="panel-head"><div><h2>引擎</h2><p>扫描程序本体。随应用一起更新，这里展示当前版本与上游状态。</p></div>
-          <span v-if="check" class="adm-meta">最近检查 {{ fmt(check.checkedAt) }}</span></div>
-        <div class="upd-rows">
-          <div v-for="e in engineRows" :key="e.key" class="adm-line upd-row">
-            <span class="upd-text"><strong>{{ e.label }}</strong><small class="mono">{{ e.current || '—' }}</small></span>
-            <Badge v-if="e.updateAvailable === true" tone="warn">有更新</Badge>
-            <Badge v-else-if="e.updateAvailable === false" tone="ok">最新</Badge>
-            <Badge v-else tone="muted">未检查</Badge>
-          </div>
+  <div class="wb-page mg mg-stack">
+    <section class="panel">
+      <header class="mg-row mg-update">
+        <span role="status"><strong :class="{ 'mg-bad': failed && !job && !checking }">{{ job || checking ? phase : result || '引擎与病毒库更新' }}</strong>
+          <small>最近检查 {{ fmt(check?.checkedAt || defs?.lastCheckedAt) }} · 上次安装 {{ fmt(defs?.installedAt) }}</small>
+          <small v-if="scanBusy">扫描期间仅可检查，结束后才能安装。</small>
+        </span>
+        <button class="btn primary" :disabled="checking || !!job" @click="updateAll"><Ic k="refresh" :n="15" />{{ job || checking ? '更新中…' : '检查并更新' }}</button>
+      </header>
+      <progress v-if="checking || job" max="100" :value="job?.progressPercent > 0 ? job.progressPercent : null" :aria-label="phase"></progress>
+      <div v-if="checkFailed" class="mg-row mg-warn">检查失败：{{ check.error?.message || '上游不可达' }}，版本是否最新尚未确认。</div>
+      <div v-if="loadError" class="mg-row mg-warn">读取版本失败：{{ loadError }}<button class="btn" @click="load">重试</button></div>
+    </section>
+    <Empty v-if="!defs && !loadError" title="加载中" />
+    <template v-else-if="defs">
+      <details open class="panel" v-for="group in groups" :key="group.title">
+        <summary>{{ group.title }}</summary>
+        <div class="mg-row" v-for="e in group.rows" :key="e.key">
+          <span><strong>{{ e.label }}</strong><small>{{ e.current || '—' }}</small></span>
+          <Badge v-if="e.disabled || e.enabled === false" tone="muted">未开启</Badge>
+          <small v-else-if="e.bundled">随应用更新</small>
+          <Badge v-else-if="checkFailed" tone="warn">未确认</Badge>
+          <Badge v-else-if="e.updateAvailable === true" tone="warn">有更新</Badge>
+          <Badge v-else-if="e.updateAvailable === false" tone="ok">最新</Badge>
+          <Badge v-else tone="muted">未检查</Badge>
         </div>
-      </section>
-      <section class="panel adm-panel">
-        <div class="panel-head"><div><h2>病毒库</h2><p>特征库版本。ClamAV 的 main/daily 与 Kaspersky 反病毒库都在这里更新。</p></div>
-          <span v-if="defs?.installedAt" class="adm-meta">上次安装 {{ fmt(defs.installedAt) }}</span></div>
-        <div class="upd-rows">
-          <div v-for="r in dbRows" :key="r.key" class="adm-line upd-row">
-            <span class="upd-text"><strong>{{ r.label }}</strong><small class="mono">{{ r.current }}</small></span>
-            <Badge v-if="r.disabled" tone="muted">未开启</Badge>
-            <Badge v-else-if="r.updateAvailable === true" tone="warn">有更新</Badge>
-            <Badge v-else-if="r.updateAvailable === false" tone="ok">最新</Badge>
-            <Badge v-else tone="muted">未检查</Badge>
-          </div>
-        </div>
-        <p v-if="job" class="ops-note"><Ic k="refresh" :n="15" />更新任务 {{ job.state === 'queued' ? '排队中' : '进行中' }}…完成后自动刷新版本。</p>
-      </section>
-
-      <section class="panel adm-panel">
-        <div class="panel-head"><div><h2>最近更新</h2><p>只显示最新两条；更早的记录在「活动记录」。</p></div></div>
-        <Empty v-if="logs.loading" title="加载中" />
-        <Empty v-else-if="!recentLogs.length" title="暂无更新记录" body="执行「检查并更新」后将在这里记录。" />
-        <div v-else class="upd-rows">
-          <div v-for="(l, i) in recentLogs" :key="i" class="adm-line upd-row upd-log"><div class="upd-text"><strong class="mono">{{ l.version || '（版本未记录）' }}</strong><small>{{ fmt(l.installedAt) }}</small></div><button type="button" class="btn quiet" @click="showLog(l)"><Ic k="history" :n="14" />查看日志</button></div>
-        </div>
-      </section>
+      </details>
     </template>
+    <details open class="panel">
+      <summary>最近更新</summary>
+      <div v-if="logs.err" class="mg-row mg-warn">{{ logs.err }}<button class="btn" @click="load">重试</button></div>
+      <Empty v-else-if="logs.loading" title="加载中" />
+      <Empty v-else-if="!recentLogs.length" title="暂无更新记录" />
+      <div v-for="(l,i) in recentLogs" :key="i" class="mg-row"><span><strong>{{ l.version || '版本未记录' }}</strong><small>{{ fmt(l.installedAt) }}</small></span><button class="btn" @click="showLog(l)">查看日志</button></div>
+    </details>
   </div>
 </template>
-
-<style scoped>
-/* 行内文字列：名称在上、版本在下；版本号用等宽字体，不用再单独画一层卡片 */
-.upd-row .upd-text { display: grid; gap: 1px; min-width: 0 }
-.upd-row .upd-text strong { font-weight: 520; font-size: 13.5px }
-.upd-row .upd-text small { font-size: 13px; margin: 0; max-width: none }
-.upd-log .upd-text strong { font-size: 13.5px }
-</style>

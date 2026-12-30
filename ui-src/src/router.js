@@ -3,7 +3,7 @@
    ?query 仍按原样解析（threats?scanId=…）。 */
 import { reactive, readonly } from 'vue'
 
-const ROUTES = ['home', 'scan', 'plans', 'monitor', 'threats', 'vault', 'settings', 'updates', 'about']
+const ROUTES = ['home', 'scan', 'plans', 'monitor', 'threats', 'vault', 'logs', 'settings', 'updates', 'advanced', 'about']
 export function parse(hash) {
   const raw = String(hash == null ? '' : hash).replace(/^#\/?/, '')
   const [path, query] = raw.split('?')

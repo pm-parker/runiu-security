@@ -1,8 +1,12 @@
 <script setup>
-/* 儒牛安全 · 银雾版窗口外壳：烟灰顶栏（三项主导航）+ 二级栏 + 跨页任务条 + 页脚 + 对话框 + toast */
+/* 儒牛安全 · 晴蓝版。业务保留宿主/任务协议，预览在构建时替换传输与宿主。 */
+import SkyGlyph from './components/SkyGlyph.vue'
+import { pref, restoreAppearance } from './preferences.js'
+import PageLogs from './pages/Logs.vue'
+import PageAdvanced from './pages/Advanced.vue'
 import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { useRoute, goto } from './router.js'
-import { store, scanTerminal, showTaskSlot, MODE_LABEL, refreshActive, bootstrap, stopPoll, startedScan, scanControl, scanCommandText, scanControlHint, modal, useToasts, dlg, closeModal, _dlgConfirm, icon, esc, fmt, fmtNext, toast, dismissToastKey, watchScanOutcome } from './core.js'
+import { store, scanTerminal, refreshActive, bootstrap, stopPoll, startedScan, scanControl, modal, useToasts, dlg, closeModal, _dlgConfirm, icon, esc, fmt, fmtNext, toast, dismissToastKey, watchScanOutcome } from './core.js'
 import { get, post, EMBEDDED } from './api.js'
 import { takeLaunchRequest, launchFailure } from './launch.js'
 import { initHost, setTitle, setExitTips, inHost, pickAuthorizedDirs } from './host.js'
@@ -23,11 +27,35 @@ import PageAbout from './pages/About.vue'
 const route = useRoute()
 const view = computed(() => route.view)
 /* 页面切换过渡时长（与 glass.css .page-leave-active 一致）：out-in 模式下离场结束后再聚焦，避免过渡中抢焦点 */
-const PAGE_LEAVE_MS = 100
-const GROUPS = [['home', '总览', 'home'], ['av', '防病毒', 'scan'], ['mg', '设置', 'settings']]
+const GROUPS = [['home','总览'], ['scan','扫描与清理'], ['vault','隔离区'], ['logs','日志'], ['settings','设置']]
 const ROUTES = {
-  home: ['总览', 'home'], scan: ['扫描中心', 'av'], plans: ['定时计划', 'av'], monitor: ['目录防护', 'av'],
-  threats: ['威胁记录', 'av'], vault: ['隔离区', 'av'], settings: ['引擎设置', 'mg'], updates: ['更新', 'mg'], about: ['关于', 'mg'],
+  home:['总览','home'], scan:['新建扫描','scan'], threats:['威胁记录','scan'], plans:['定时计划','scan'],
+  vault:['隔离区','vault'], logs:['日志','logs'], settings:['引擎设置','settings'], monitor:['目录防护','settings'],
+  updates:['更新','settings'], advanced:['高级设置','settings'], about:['关于','about'],
+}
+const demo = window.__RUNIU_DEMO__ === true
+const drawer = ref(false), scenarioMenu = ref(false)
+const framed=ref(true)
+const compactScreen=window.matchMedia('(max-width: 730px)')
+const isNarrow=ref(compactScreen.matches)
+function resizeMenu(){isNarrow.value=compactScreen.matches; drawer.value=false}
+const expanded=computed(()=>!isNarrow.value && pref.expand)
+function toggleMenu(){ if(isNarrow.value)drawer.value=!drawer.value;else pref.expand=!pref.expand }
+function toggleTheme(){ pref.theme=document.documentElement.dataset.theme==='dark'?'light':'dark' }
+function scene(key){
+  if(!demo)return
+  try{localStorage.removeItem('runiu-sky-state-v1'); if(key==='reset')restoreAppearance()}catch{}
+  const url=new URL(location.href);url.hash='';url.searchParams.delete('path');url.searchParams.set('scenario',key==='reset'?'normal':key)
+  if(url.href===location.href)location.reload();else location.href=url.href
+}
+function nav(key){
+  drawer.value=false;scenarioMenu.value=false
+  if(key==='scan' && active.value && view.value!=='scan')return showDetails()
+  goto(key)
+}
+function keyHandler(e){if(e.key==='Escape'){drawer.value=false;scenarioMenu.value=false}}
+function guide(){
+  modal({title:'使用帮助',body:`<div class="guide"><h3>从哪里开始？</h3><p>在「扫描与清理」中选择快速、全盘或自定义扫描。全盘扫描只覆盖飞牛已授权的数据卷。</p><h3>发现威胁后怎么做？</h3><p>先在「威胁记录」核对原路径和检测方式，再决定隔离或忽略。已隔离的文件可以在「隔离区」恢复。</p><h3>保护新的共享目录</h3><p>先通过飞牛授权，再到「设置 → 目录防护」选择目录。新文件写入后将被检查。</p>${demo?'<p class="muted">这是离线演示。点标题栏的「演示」可以切换情景或重置，不会读取、移动或删除真实文件。</p>':''}</div>`,actions:[{label:'管理目录防护',onClick:()=>{closeModal();goto('monitor')}}]})
 }
 /* 窗口标题跟随页面：飞牛多窗口标题 / 浏览器标签。右键扫描等带 query 的启动态不影响。
    注意：必须声明在 ROUTES 之后——watch immediate 会同步求值，引用 TDZ 里的 const 会让整个 setup 抛错、app 挂不上（CI E2E 抓到的就是这个）。 */
@@ -36,15 +64,13 @@ const windowTitle = computed(() => { const r = ROUTES[view.value]; return r ? `$
 watch(windowTitle, (t) => setTitle(t), { immediate: true })
 /* 离开提示：引擎设置页有未保存开关（store.settingsDirty）时，飞牛关闭窗口会弹确认；其它情况取消 */
 watch(() => !!store.settingsDirty, (dirty) => setExitTips(dirty ? { title: '有未保存的设置', content: '引擎开关尚未保存，离开后修改会丢失。' } : null), { immediate: true })
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const PAGES = { home: PageHome, scan: PageScan, plans: PagePlans, monitor: PageMonitor, threats: PageThreats, vault: PageVault, settings: PageSettings, updates: PageUpdates, about: PageAbout }
+const PAGES = { home: PageHome, scan: PageScan, plans: PagePlans, monitor: PageMonitor, threats: PageThreats, vault: PageVault, settings: PageSettings, updates: PageUpdates, about: PageAbout, logs: PageLogs, advanced: PageAdvanced }
 const group = computed(() => (ROUTES[view.value] || ROUTES.home)[1])
 const subTabs = computed(() => Object.entries(ROUTES).filter(([, v]) => v[1] === group.value && group.value !== 'home').map(([k, [label]]) => ({ key: k, label })))
 const toasts = useToasts()
 const dismissToast = (id) => { toasts.value = toasts.value.filter((t) => t.id !== id) }
 watchScanOutcome({ isTaskPage: (key) => route.view === 'scan' && route.param === key, navigate: goto })
 const active = computed(() => store.active && !scanTerminal(store.active) ? store.active : null)
-const activePct = computed(() => typeof active.value?.progressPercent === 'number' ? Math.max(0, Math.min(100, Math.round(active.value.progressPercent))) : null)
 const pageTitle = computed(() => (view.value === 'scan' && route.param) ? '扫描详情' : (ROUTES[view.value]?.[0] || '总览'))
 /* 未授权引导横幅（m09292）：授权目录为空时全页顶部常驻，直到用户在飞牛授权（overview 轮询会自动消失）。
    飞牛没给应用内跳转「应用访问权限」的 API，只能 window.open 到应用中心 + 可复制文字指引兑底。 */
@@ -84,7 +110,6 @@ const nodeInfo = computed(() => {
 })
 
 /* 任务条操作：暂停/继续/停止（等待同一任务 ID 的回执） */
-const ctlBusy = computed(() => scanCommandText(active.value))
 const nodeOpen = ref(false)
 const nodeDlg = ref(null)
 const mainDlg = ref(null)
@@ -99,25 +124,14 @@ function syncNodeDlg(v) {
 function syncMainDlg(v) {
   const el = mainDlg.value
   if (!el) return
-  if (v && !el.open) el.showModal()
+  if (v && !el.open) { el.showModal(); if (dlg.danger) nextTick(()=>el.querySelector('.dialog-footer button')?.focus()) }
   if (!v && el.open) el.close()
 }
 watch(nodeOpen, syncNodeDlg)
 watch(() => dlg.open, syncMainDlg)
 function showNode() { nodeOpen.value = true }
-const ACT_KIND = { scan: '扫描', schedule: '计划', protection: '目录防护', detection: '检出', quarantine: '隔离处置', definitions: '病毒库', setting: '设置' }
-let activityGeneration = 0
-async function openActivities() {
-  const generation = ++activityGeneration
-  const r = await get('/activities?limit=200')
-  if (generation !== activityGeneration || dlg.open || nodeOpen.value) return
-  const rows = r.ok ? (r.data.items || []) : []
-  const OUTCOME = { success: '成功', skipped: '跳过', failed: '失败' }
-  const body = rows.length
-    ? `<ul class="event-log">${rows.map((x) => `<li><time>${fmt(x.at)}</time><div><strong>${ACT_KIND[x.kind] || x.kind} · ${OUTCOME[x.outcome] || x.outcome}</strong><p>${esc(x.summary)}</p></div></li>`).join('')}</ul>`
-    : '<div class="empty"><strong>没有这类活动</strong></div>'
-  modal({ title: '活动记录', eyebrow: '最近操作', body })
-}
+const logUnread=ref(demo && view.value!=='logs')
+watch(view, v=>{if(v==='logs')logUnread.value=false})
 function hideNode() { nodeOpen.value = false }
 
 /* 切页聚焦 main；hash 定位 */
@@ -131,14 +145,13 @@ function showDetails() {
   goto('scan', id ? String(id) : '', {})
 }
 watch(view, async (v, old) => {
-  activityGeneration++
+  drawer.value=false; scenarioMenu.value=false
   const task = detailFocus && v === 'scan'
   detailFocus = false
   if (v !== old) {
-    // 滚动容器是 main.page（body 不滚），切页时回到顶部；等离场动画结束（out-in）再聚焦
+    // 滚动容器是 main.page（body 不滚），切页时回到顶部并移交焦点
     if (mainEl.value) mainEl.value.scrollTop = 0
     await nextTick()
-    await sleep(view.value !== v ? 0 : PAGE_LEAVE_MS)
     if (view.value !== v) return
     if (task) pageComponent.value?.focusTask()
     else mainEl.value?.focus({ preventScroll: true })
@@ -166,37 +179,54 @@ async function launchFromFileScan() {
 
 let visibleHandler = null
 onMounted(() => {
+  compactScreen.addEventListener?.('change',resizeMenu)
+  window.addEventListener('keydown',keyHandler)
   void initHost()
   void bootstrap().then((ready) => { if (ready) return launchFromFileScan() }).catch(() => {})
   visibleHandler = () => { if (!document.hidden) refreshActive() }
   document.addEventListener('visibilitychange', visibleHandler)
 })
-onBeforeUnmount(() => { activityGeneration++; stopPoll(); if (visibleHandler) document.removeEventListener('visibilitychange', visibleHandler) })
+onBeforeUnmount(() => { compactScreen.removeEventListener?.('change',resizeMenu); window.removeEventListener('keydown',keyHandler); stopPoll(); if (visibleHandler) document.removeEventListener('visibilitychange', visibleHandler) })
 </script>
 
 <template>
   <a class="skip-link" href="#page" @click.prevent="mainEl?.focus()">跳到主内容</a>
-  <div class="desk">
-    <div class="window" id="app-window" :data-group="group">
-      <header class="mast" id="mast">
-        <div class="wordmark" aria-label="Runiu Antivirus">
-          <svg class="brand-mark" viewBox="4 9.5 50 46" width="57" height="51" aria-hidden="true" focusable="false"><path transform="translate(1 1)" fill="#FFFFFF" d="M11 53V21.6C7.6 19.9 5.3 16.2 5.1 10.9 8.2 14.4 11.2 15.3 16.1 15H27c4.5 0 9.1.8 13.3 2.2 5-.3 9.6-3.1 13-8.2.8 6.3-1.6 11.5-7 15 1.4 6.4-1.4 12.5-7.9 15.4L51.8 53H38.5L25.1 38.2v-5.6h4.8c5.1 0 7.9-1.6 7.9-5.1s-2.8-5.3-8.2-5.3H21V53Z"/></svg>
-          <strong><span class="sr-only">R</span>uniu Antivirus</strong>
+  <div class="sky-desk" @keydown.esc="keyHandler">
+    <div class="sky-window" id="app-window" :class="{framed:framed && !isNarrow, expanded, drawer}" :data-group="group">
+      <header class="sky-mast" id="mast">
+        <button class="sky-hamburger" :aria-expanded="drawer || expanded" aria-label="切换导航栏" @click="toggleMenu"><SkyGlyph name="menu" :size="22"/></button>
+        <button class="sky-word" aria-label="Runiu Antivirus 总览" @click="nav('home')"><svg class="brand-mark" viewBox="2 6 57 51" role="img" aria-hidden="true"><path transform="translate(1 1)" fill="currentColor" d="M11 53V21.6C7.6 19.9 5.3 16.2 5.1 10.9 8.2 14.4 11.2 15.3 16.1 15H27c4.5 0 9.1.8 13.3 2.2 5-.3 9.6-3.1 13-8.2.8 6.3-1.6 11.5-7 15 1.4 6.4-1.4 12.5-7.9 15.4L51.8 53H38.5L25.1 38.2v-5.6h4.8c5.1 0 7.9-1.6 7.9-5.1s-2.8-5.3-8.2-5.3H21V53Z"/></svg><span class="brand-type"><b>RUNIU</b><small>ANTIVIRUS</small></span></button>
+        <div class="sky-window-actions">
+          <button v-if="demo" class="demo-open" :aria-expanded="scenarioMenu" @click="scenarioMenu=!scenarioMenu">演示<Ic k="chevron-down" :n="11"/></button>
+          <button v-else class="sky-node-link" @click="showNode"><Ic k="server"/> 本机 NAS</button>
+          <!-- 飞牛宿主在应用外层提供统一的关闭/最小化/最大化顶栏，这里不再绘制窗口控件 -->
         </div>
-        <nav class="primary-nav" aria-label="主导航">
-          <button v-for="[key, title, to] in GROUPS" :key="key" type="button" class="mast-tab" :class="{ active: group === key }" :aria-current="group === key ? 'true' : undefined" @click="goto(to)">{{ title }}</button>
-        </nav>
-        <button type="button" class="mast-node" aria-label="查看当前节点信息" @click="showNode">
-          <svg class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.1m-.1 11h.1m6-11h4m-4 11h4"/></svg>
-          <span>本机 NAS</span>
-          <svg class="icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 9 7 7 7-7"/></svg>
-        </button>
+        <template v-if="scenarioMenu">
+          <button class="sky-shade menu-close" aria-label="关闭演示选项" @click="scenarioMenu=false"></button>
+          <div class="scene-pop"><strong>离线演示</strong><p>切换情景会重置模拟数据，不会访问 NAS。</p>
+            <button v-for="[k,label] in [['normal','正常防护'],['alert','有威胁待处置'],['empty','首次授权'],['offline','连接失败与重试']]" :key="k" @click="scene(k)">{{ label }}</button>
+            <hr><button @click="toggleTheme();scenarioMenu=false">切换浅色 / 深色</button><button @click="scenarioMenu=false;showNode()">查看本机 NAS</button><button @click="scene('reset')">重置演示</button>
+          </div>
+        </template>
       </header>
-
+      <button v-if="drawer" class="sky-shade drawer-close" aria-label="收起导航" @click="drawer=false"></button>
+      <nav class="primary-nav sky-rail" aria-label="主导航">
+        <button v-for="[key,label] in GROUPS" :key="key" :data-route="key" :title="label" :aria-label="label" :aria-current="group===key?'page':undefined" class="rail-control" @click="nav(key)">
+          <SkyGlyph :name="key" :size="21"/><span>{{label}}</span>
+          <i v-if="key==='scan' && (active || store.overview?.openDetectionCount)" :class="{busy:!store.overview?.openDetectionCount}"></i>
+          <i v-if="key==='logs' && logUnread" class="unread"></i>
+        </button>
+        <div class="rail-space"></div>
+        <button class="rail-control" title="本机 NAS 信息" aria-label="本机 NAS 信息" @click="drawer=false;showNode()"><SkyGlyph name="message" :size="21"/><span>本机信息</span></button>
+        <button class="rail-control" title="使用帮助" aria-label="使用帮助" @click="drawer=false;guide()"><SkyGlyph name="help" :size="21"/><span>使用帮助</span></button>
+      </nav>
+      <div class="sky-content">
       <nav v-if="group !== 'home'" class="subnav" id="subnav" aria-label="二级导航">
         <button v-for="t in subTabs" :key="t.key" type="button" class="sub-tab" :class="{ active: view === t.key }" :aria-current="view === t.key ? 'page' : undefined" @click="goto(t.key)">
-          {{ t.label }}<small v-if="t.key === 'vault' && store.quarantineCount">{{ store.quarantineCount }}</small>
+          {{ t.label }}<small v-if="t.key==='threats' && store.overview?.openDetectionCount">{{ store.overview.openDetectionCount }}</small>
         </button>
+        <button v-if="group==='settings'" class="sub-tab" @click="goto('about')">关于</button>
+        <button v-if="group==='about'" class="sub-tab" @click="goto('settings')">返回设置</button>
       </nav>
 
       <div v-if="authBanner && !(authDismissed && authBanner.dismissible)" class="auth-banner" :class="authBanner.tone" role="status" aria-live="polite" id="auth-banner">
@@ -208,24 +238,7 @@ onBeforeUnmount(() => { activityGeneration++; stopPoll(); if (visibleHandler) do
         </div>
       </div>
 
-      <div v-if="showTaskSlot()" class="task-slot"><div v-if="active" class="task-strip" id="mini-task" aria-label="当前扫描">
-        <div class="task-caption" v-html="icon('scan', 16)"></div>
-        <div class="task-caption"><span>{{ MODE_LABEL[active.mode] }} · <span role="status">{{ ctlBusy || (active.state === 'paused' ? '已暂停' : '进行中') }}</span></span></div>
-        <div class="task-meter"><div class="mini-track" aria-hidden="true"><i v-if="activePct !== null" :style="{ width: activePct + '%' }"></i></div><b>{{ activePct === null ? '—' : activePct + '%' }}</b></div>
-        <div class="task-commands">
-          <button type="button" :aria-label="active.state === 'paused' ? '继续扫描' : '暂停扫描'" :title="scanControlHint(active, active.state === 'paused' ? 'resume' : 'pause')" :disabled="!!ctlBusy" @click="scanControl(active, active.state === 'paused' ? 'resume' : 'pause')">
-            <svg v-if="active.state === 'paused'" class="icon" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><path d="m7 4 13 8-13 8z"/></svg>
-            <svg v-else class="icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M8 5v14m8-14v14"/></svg>
-            <span>{{ active.state === 'paused' ? '继续' : '暂停' }}</span>
-          </button>
-          <button type="button" aria-label="停止扫描" :title="scanControlHint(active, 'stop')" :disabled="!!ctlBusy" @click="scanControl(active, 'stop')">
-            <svg class="icon" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="1.5"/></svg><span>停止</span>
-          </button>
-          <button type="button" aria-label="查看扫描详情" :title="scanControlHint(active, 'details')" @click="showDetails">
-            <svg class="icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6"/></svg><span>详情</span>
-          </button>
-        </div>
-      </div></div>
+      <!-- 顶部任务条已按定案移除：扫描状态与控制统一由扫描详情/结果页承担，避免重复信息 -->
 
       <main class="page" id="page" :data-view="view" ref="mainEl" tabindex="-1">
         <div v-if="!store.ready && !store.failed" class="empty">加载中…</div>
@@ -234,23 +247,12 @@ onBeforeUnmount(() => { activityGeneration++; stopPoll(); if (visibleHandler) do
           <p class="conn-hint">如果刚刚打开应用，服务可能还在启动，几秒后会自动恢复；也可以手动重试。若反复出现，请在飞牛「应用中心」里重启或重装本应用。</p>
           <p style="margin-top:8px"><button type="button" class="btn" @click="bootstrap()">重试</button></p>
         </div>
-        <Transition v-else name="page" mode="out-in">
-          <component ref="pageComponent" :is="PAGES[view] || PageHome" :key="view + (route.param ? '/' + route.param : '')" />
-        </Transition>
+        <component v-else ref="pageComponent" :is="PAGES[view] || PageHome" :key="view + (route.param ? '/' + route.param : '')" />
       </main>
 
       <div v-if="store.stale" class="stale-bar" role="status">数据可能已过时（{{ fmt(store.staleAt) }}）{{ store.pollError ? ' · ' + store.pollError : '' }} <button type="button" class="btn quiet" @click="bootstrap()">重试</button></div>
 
-      <footer class="window-foot" id="window-foot">
-        <span class="foot-signature"><svg class="foot-brand-mark" viewBox="4 9.5 50 46" aria-hidden="true" focusable="false"><path fill="currentColor" d="M11 53V21.6C7.6 19.9 5.3 16.2 5.1 10.9 8.2 14.4 11.2 15.3 16.1 15H27c4.5 0 9.1.8 13.3 2.2 5-.3 9.6-3.1 13-8.2.8 6.3-1.6 11.5-7 15 1.4 6.4-1.4 12.5-7.9 15.4L51.8 53H38.5L25.1 38.2v-5.6h4.8c5.1 0 7.9-1.6 7.9-5.1s-2.8-5.3-8.2-5.3H21V53Z"/></svg>uniu Antivirus</span>
-        <div class="foot-actions">
-          <span class="demo-label"><i></i>{{ store.overview?.productVersion ? 'v' + store.overview.productVersion : '' }}</span>
-          <span class="foot-divider"></span>
-          <button type="button" @click="openActivities"><span v-html="icon('history', 14)"></span>活动记录</button>
-          <span class="foot-divider"></span>
-          <button type="button" @click="goto('about')">关于</button>
-        </div>
-      </footer>
+      </div>
     </div>
   </div>
 
@@ -258,7 +260,7 @@ onBeforeUnmount(() => { activityGeneration++; stopPoll(); if (visibleHandler) do
   <dialog class="dialog" ref="nodeDlg" @close="hideNode" @cancel.prevent="hideNode" @click.self="hideNode">
     <div class="dialog-head"><div><h2 id="dialog-title">当前节点</h2></div><button class="icon-btn" type="button" aria-label="关闭弹窗" @click="hideNode" v-html="icon('x')"></button></div>
     <div class="dialog-body">
-      <div class="node-summary"><span v-html="icon('server', 28)"></span><div><strong>本机 NAS</strong><p>飞牛 fnOS · 由飞牛应用网关接入</p></div></div>
+      <div class="node-summary"><span v-html="icon('server', 28)"></span><div><strong>本机 NAS</strong><p>{{demo?'飞牛 fnOS · 模拟节点':'飞牛 fnOS · 由飞牛应用网关接入'}}</p></div></div>
       <dl class="keyvals">
         <dt>产品版本</dt><dd>{{ nodeInfo.version }}</dd>
         <dt>时区</dt><dd>{{ nodeInfo.tz }}</dd>
@@ -289,7 +291,7 @@ onBeforeUnmount(() => { activityGeneration++; stopPoll(); if (visibleHandler) do
 
   <div class="toasts" id="toasts" role="status" aria-live="polite">
     <!-- 普通 toast 3.8s 自动消失；t.sticky 的（扫描终态跨页通知）不自动消失，带「查看」跳转 + 手动关闭，用户选 A（m01313） -->
-    <div v-for="t in toasts" :key="t.id" class="toast" :class="{ sticky: t.sticky }">
+    <div v-for="t in toasts" :key="t.id" class="toast" :class="[t.tone,{ sticky:t.sticky }]">
       <span v-html="icon(t.icon || 'info', 17)"></span><span class="toast-text">{{ t.text }}</span>
       <button v-if="t.action" type="button" class="btn quiet small" @click="t.action.onClick()">{{ t.action.label }}</button>
       <button v-if="t.sticky" type="button" class="icon-btn small" aria-label="关闭提示" @click="dismissToast(t.id)"><Ic k="x" :n="13" /></button>

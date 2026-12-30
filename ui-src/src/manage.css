@@ -1,0 +1,63 @@
+/* Management surfaces: inherit the shell's spacing and palette. */
+.mg { --mg-pad: 30px; min-width: 0; color: var(--ink); font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; container-type: inline-size }
+.mg-stack { display: flex; flex-direction: column; gap: 14px; min-width: 0 }
+.mg .panel { display: block; margin: 0; padding: 0; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); flex: none }
+.mg summary, .mg .mg-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 11px var(--mg-pad); min-width: 0 }
+.mg summary { cursor: pointer; font-size: 15px; font-weight: 600; min-height: 46px; list-style: none; justify-content: flex-start }
+.mg summary::-webkit-details-marker { display: none }
+.mg summary::after { content: ''; margin-left: auto; width: 8px; height: 8px; flex: none; border: solid var(--primary); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg) translate(-2px,-2px) }
+.mg details[open] > summary::after { transform: rotate(225deg) translate(-2px,-2px) }
+.mg .panel > * + .mg-row { border-top: 1px solid var(--line) }
+.mg summary:hover, .mg article:hover, .mg label.mg-row:hover, .mg .mg-check:hover, .mg .path-row:hover { background: var(--hover) }
+.mg .mg-row > *, .mg label > *, .mg .mg-actions > * { min-width: 0 }
+.mg strong { font-size: 14px; font-weight: 550 }
+.mg header strong { font-size: 15px; font-weight: 600 }
+.mg small { display: block; margin: 2px 0 0; font-size: 13px; font-weight: 400; color: var(--muted); white-space: normal }
+.mg .mg-good { color: var(--good) }
+.mg .mg-warn { color: var(--warn) }
+.mg .mg-bad { color: var(--bad) }
+.mg .mg-tip { color: var(--primary); margin-top: 6px }
+.mg .mg-check > label, .mg article > label, .mg .path-row { display: flex; align-items: flex-start; gap: 12px; cursor: pointer; flex: 1 }
+.mg input:is([type=checkbox],[type=radio]) { appearance: auto; accent-color: var(--primary); width: 16px; height: 16px; min-height: 0; margin: 2px 0 0; padding: 0; flex: none; cursor: pointer }
+.page .wb-page.mg input[type=checkbox],.page .sc-table input[type=checkbox],.page .sc-foot input[type=checkbox] { appearance: none; display: inline-grid; place-content: center; width: 18px; height: 18px; vertical-align: middle; border: 1px solid var(--primary); border-radius: 2px; background: var(--panel); cursor: pointer; flex: none; padding: 0 }
+.page .wb-page.mg input[type=checkbox]:checked,.page .sc-table input[type=checkbox]:is(:checked,:indeterminate),.page .sc-foot input[type=checkbox]:is(:checked,:indeterminate) { background: var(--blueLine);border-color:var(--blueLine) }
+.page :is(.mg,.sc-table,.sc-foot) input[type=checkbox]:checked::after { content: ''; width: 5px; height: 10px; border: solid white; border-width: 0 2px 2px 0; transform: translateY(-1px) rotate(45deg) }
+.page :is(.sc-table,.sc-foot) input[type=checkbox]:indeterminate::after { content: ''; width: 10px; height: 2px; background: white; border: 0; transform:none }
+.page :is(.sc-table,.sc-foot) input[type=checkbox]:disabled { opacity: .5; cursor: default }
+.mg .mg-help { width: 20px; height: 20px; flex: none; border-radius: 50%; border: 1px solid currentColor; background: var(--panel); color: var(--muted); cursor: pointer; padding: 0; font: 600 13px/18px sans-serif }
+.mg .mg-help:hover, .mg .mg-help[aria-expanded=true] { color: var(--primary); background: var(--soft) }
+.mg .btn { flex: none; border-radius: 4px; white-space: nowrap }
+.mg select, .mg .btn:not(.quiet,.primary,.danger) { border: 1px solid var(--primary); border-radius: 4px; background-color: var(--panel); color: var(--ink) }
+.mg .btn:not(.quiet,.primary,.danger):hover { background-color: var(--soft) }
+.mg .mg-limit select { width: 192px; max-width: 100%; min-height: 32px }
+.mg .mg-consent { background: var(--soft); padding-left: calc(var(--mg-pad) + 28px) }
+.mg .mg-save { position: sticky; bottom: 0; z-index: 2; font-size: 13px; color: var(--muted) }
+.mg .mg-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px }
+.mg .mg-plan { display: grid; grid-template-columns: minmax(0,1fr) minmax(145px,.68fr) auto }
+.mg .dialog { max-width: calc(100vw - 24px); max-height: 92dvh; overflow: auto }
+.mg .mg-form, .mg .ops-field { display: grid; grid-template-columns: minmax(0,1fr); gap: 8px }
+.mg .mg-form { gap: 14px }
+.mg .mg-form :is(input,select) { width: 100%; min-width: 0; box-sizing: border-box }
+.mg .mg-form .mg-actions input { flex: 1 }
+.mg .path-row { padding: 10px; border-bottom: 1px solid var(--line); white-space: normal }
+.mg .path-row.selected { background: var(--soft) }
+.mg .path-row .mono { white-space: normal; overflow-wrap: anywhere }
+.mg .mg-brand { justify-content: flex-start; padding-block: 22px }
+.mg .mg-brand strong { font-size: 20px }
+.mg .mg-brand img { flex: none }
+.mg progress { display: block; width: 100%; height: 5px; accent-color: var(--primary) }
+html[data-theme=dark] .mg { color-scheme: dark }
+@container (max-width: 720px) {
+  .mg .panel { --mg-pad: 15px }
+  .mg .mg-plan { grid-template-columns: minmax(0,1fr) minmax(0,1fr) }
+  .mg .mg-plan .mg-actions { grid-column: 1 / -1 }
+}
+@container (max-width: 500px) {
+  .mg .mg-row, .mg summary { gap: 9px }
+  .mg .mg-plan, .mg .mg-limit, .mg .mg-consent, .mg .mg-save, .mg .mg-watch, .mg .mg-update { display: flex; flex-direction: column; align-items: stretch }
+  .mg .mg-limit select { width: 100% }
+  .mg .mg-actions { justify-content: flex-end }
+  .mg .mg-save { padding-block: 8px }
+  .mg .mg-consent { padding-left: var(--mg-pad) }
+  .mg .mg-brand strong { font-size: 17px }
+}

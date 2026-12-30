@@ -22,6 +22,6 @@ defineExpose({
 </script>
 
 <template>
-  <ScanTask v-if="taskId" :id="taskId" @back="back" />
+  <ScanTask v-if="taskId" :key="taskId" :id="taskId" @back="back" />
   <ScanLaunch v-else />
 </template>
