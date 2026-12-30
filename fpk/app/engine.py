@@ -90,7 +90,7 @@ _capability_settings_loader = None
 # 只放数值/计数字段。*_error（单条长文本，给人看的）不进：它们在 snapshot()['error'] → task.error，不属数值面板。
 STATS_KEYS = (
     "identity_errors",
-    "av_checked", "av_errors", "av_skipped", "av_error_kinds",
+    "av_checked", "av_errors", "av_skipped", "av_error_kinds", "av_error_files",
     "yara_checked", "yara_errors", "yara_skipped",
     "kvrt_checked", "kvrt_errors", "kvrt_requested", "kvrt_attempted",
     "kvrt_unknown", "kvrt_coverage", "kvrt_skipped",
@@ -1134,7 +1134,7 @@ class Engine:
             # 三种不扫的原因分开计：用户关了 → skipped；引擎整体不可用（没装/标不可用）→ errors（必须计，
             # 否则实时扫描静默退化到启发式+YARA，调用方无从得知 AV 段实际没跑，#3 C1 真机锚点）。
             if opts.get("use_av", True):
-                ctl.note_av_error("unavailable")
+                ctl.note_av_error("unavailable", p, st.st_size)
             else:
                 ctl.av_skipped += 1
             return ("done", self._inspect_tail(p, st, bucket, opts, ctl, ctx))
@@ -1168,14 +1168,18 @@ class Engine:
             ctl.av_skipped += 1
         elif verdict == "unavailable":
             # clamd 真没在跑（connect 拒 / socket 不在）——这是「unavailable」唯一准确的来源。
-            # 引擎整体不可用（没装/标不可用）不补查，补了也没用；只有「暂时不在」的才进补查队列，
-            # 由实时路径 server._av_rescan_enqueue 在 AV 就绪后补查。批量扫描路径同样入队，
-            # 但 _run 不消费（扫描结束即止），所以批量下它只是一个准确的 av_errors 计数。
-            ctl.note_av_error("unavailable")
+            # 引擎整体不可用（没装/标不可用）不补查，补了也没用；只有「暂时不在」的才进补查队列：
+            # 实时路径由 server._av_rescan_enqueue 直接投递；批量路径由 server._on_progress 终态分支从 snapshot['av_pending'] 投递。
+            ctl.note_av_error("unavailable", p, st.st_size)
             if not ctl.av_error:
                 ctl.av_pending.append(p)
         else:
-            ctl.note_av_error("scan:" + str(sig))
+            # 超时 / INSTREAM 异常等「暂时性」错误：文件可读、引擎在，只是这一轮没拿到结论 → 与 unavailable 对齐进补查队列。
+            # 此前只有 unavailable 进队列，超时文件只计数就丢了（生产机 4.2.46/47 两轮「ClamAV 未完成 5 项」是同一批文件
+            # 反复超时，路径不落盘无从定位）。av_error 已置位（引擎整体不可用）时不进：补了也没用。
+            ctl.note_av_error("scan:" + str(sig), p, st.st_size)
+            if not ctl.av_error:
+                ctl.av_pending.append(p)
         if verdict == "infected":
             pua = clamd.is_pua(sig)
             thirdparty = (not pua) and _is_thirdparty_sig(sig)
@@ -1498,6 +1502,7 @@ class Control:
         self.av_error = ""
         # av_errors 的错误类型直方图（sig 前 60 字）。没有它 av_errors 只是个数字，实机 1248 个错全靠猜。
         self.av_error_kinds = {}   # {kind: count}
+        self.av_error_files = []  # 最近 N 个出错文件 [(kind, path尾160, size)]，只留尾 20：诊断用，不进 UI 主面板
         self.av_pending = []          # clamd 不在而没跑 AV 段的路径（文件可读，引擎冷启动窗口落地）→ AV 就绪后补查
         self.av_skipped = 0
         self.yara_skipped = 0
@@ -1537,11 +1542,16 @@ class Control:
         if key in self.timings:
             self.timings[key] = self.timings[key] + seconds
 
-    def note_av_error(self, kind):
-        """记一次 AV 段错误及其类型。kind 用 clamd 响应原文前缀，便于直方图聚合。"""
+    def note_av_error(self, kind, path=None, size=None):
+        """记一次 AV 段错误及其类型。kind 用 clamd 响应原文前缀，便于直方图聚合。
+        path/size 可选：给了就追加到 av_error_files（尾 20，FIFO），让「5 项超时」能定位到具体文件。
+        4.2.47 之前只记计数不记路径，实机连续三轮只能看到数字查不到原因。"""
         self.av_errors += 1
         k = (kind or "").strip()[:60] or "(空)"
         self.av_error_kinds[k] = self.av_error_kinds.get(k, 0) + 1
+        if path is not None:
+            self.av_error_files.append((k, str(path)[-160:], int(size) if size is not None else -1))
+            del self.av_error_files[:-20]
 
     def identity_failed(self, path, av=False):
         self.identity_errors += 1
@@ -1658,6 +1668,9 @@ class Control:
             "av_skipped": self.av_skipped, "yara_skipped": self.yara_skipped, "av_error": self.av_error,
             "identity_errors": self.identity_errors,
             "av_checked": self.av_checked, "av_errors": self.av_errors, "av_error_kinds": dict(self.av_error_kinds),
+            "av_error_files": list(self.av_error_files),
+            # 补查队列（暂时性 AV 错误的路径）：server 终态分支消费后清空，engine 不自己投递（分层同 _capability_settings_loader）
+            "av_pending": list(self.av_pending),
             "yara_checked": self.yara_checked, "yara_errors": self.yara_errors, "yara_error": self.yara_error,
             "kvrt_requested": self.kvrt_requested, "kvrt_attempted": self.kvrt_attempted,
             "kvrt_unknown": self.kvrt_unknown, "kvrt_coverage": self.kvrt_coverage, "kvrt_skipped": self.kvrt_skipped,

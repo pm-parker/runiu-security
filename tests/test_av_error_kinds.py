@@ -107,3 +107,130 @@ class ScanPathRecordsKind(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AvErrorFiles(unittest.TestCase):
+    """av_error_files：出错文件路径尾 20（用户 m06213「为什么还是 5 项」——三轮只看到数字查不到文件）。
+
+    契约：
+    - note_av_error(kind) 不带 path → 只计数，av_error_files 不变（向后兼容，identity_changed 等无路径调用）
+    - note_av_error(kind, path, size) → 追加 (kind, path尾160, size)，尾 20 FIFO
+    - _inspect_post 的 error / unavailable 两分支都带 path（4.2.47 前只记 kind，路径被丢弃）
+    - snapshot / STATS_KEYS 透传
+    """
+
+    def _ctl(self):
+        return engine.Control([], {}, None, None, engine=engine.Engine(tempfile.mkdtemp()))
+
+    def test_no_path_keeps_files_empty(self):
+        c = self._ctl()
+        c.note_av_error("scan:x")
+        c.note_av_error("unavailable")
+        self.assertEqual(c.av_errors, 2)
+        self.assertEqual(c.av_error_files, [])
+
+    def test_path_appended_with_kind_and_size(self):
+        c = self._ctl()
+        c.note_av_error("scan:clamd 响应超时", "/vol1/a/b/c.jpg", 12345)
+        self.assertEqual(c.av_error_files, [("scan:clamd 响应超时", "/vol1/a/b/c.jpg", 12345)])
+
+    def test_tail_20_fifo(self):
+        c = self._ctl()
+        for i in range(25):
+            c.note_av_error("k", "/p/%d" % i, i)
+        self.assertEqual(len(c.av_error_files), 20)
+        self.assertEqual([f[1] for f in c.av_error_files][0], "/p/5", "最老的 5 个被挤掉")
+        self.assertEqual(c.av_errors, 25, "计数不丢")
+
+    def test_path_truncated_to_160(self):
+        c = self._ctl()
+        c.note_av_error("k", "/" + "x" * 500, 1)
+        self.assertEqual(len(c.av_error_files[0][1]), 160)
+        self.assertTrue(c.av_error_files[0][1].endswith("x"))
+
+    def test_size_none_recorded_as_minus_1(self):
+        c = self._ctl()
+        c.note_av_error("k", "/p", None)
+        self.assertEqual(c.av_error_files[0][2], -1)
+
+    def test_snapshot_and_stats_keys(self):
+        c = self._ctl()
+        c.note_av_error("k", "/p", 7)
+        snap = c.snapshot()
+        self.assertEqual(snap["av_error_files"], [("k", "/p", 7)])
+        self.assertIn("av_error_files", engine.STATS_KEYS)
+        snap["av_error_files"].append(("x", "y", 0))
+        self.assertEqual(len(c.av_error_files), 1, "snapshot 给副本")
+
+    def _inspect_with(self, verdict, sig, use_av=True):
+        e = engine.Engine(tempfile.mkdtemp())
+        ctl = engine.Control([], {}, None, None, engine=e)
+        ctl.engine._keepalive = None
+        p = os.path.join(tempfile.mkdtemp(), "slow.zip")
+        with open(p, "w") as f:
+            f.write("hello")
+        st = os.stat(p)
+        with patch.object(engine.clamd, "ping", return_value=True), \
+             patch.object(engine.clamd, "scan_file", return_value=(verdict, sig)):
+            e._inspect(p, st, None, {"use_av": use_av, "scan_cache": False, "use_heuri": False, "use_yara": False}, ctl)
+        return p, st, ctl
+
+    def test_timeout_branch_records_path(self):
+        p, st, ctl = self._inspect_with("error", "clamd 响应超时")
+        self.assertEqual(ctl.av_error_files, [("scan:clamd 响应超时", p, st.st_size)])
+
+    def test_unavailable_branch_records_path(self):
+        p, st, ctl = self._inspect_with("unavailable", "")
+        self.assertEqual(ctl.av_error_files, [("unavailable", p, st.st_size)])
+        self.assertEqual(ctl.av_pending, [p], "unavailable 仍进补查队列（原有行为）")
+
+
+class ScanErrorGoesToRescanQueue(unittest.TestCase):
+    """暂时性 AV 错误（超时 / unavailable）必须进 av_pending，否则批量路径的补查队列永远空。
+
+    回归锚：生产机 4.2.46/47 两轮「ClamAV 未完成 5 项」是同一批 ≤200MB 文件反复超时；
+    超时分支此前只 note_av_error 计数就丢，连路径都没进队列，UI「建议补查」承诺的能力对超时从未生效。
+    """
+
+    def _ctl_with_av_error_off(self):
+        return engine.Control([], {}, None, None, engine=engine.Engine(tempfile.mkdtemp()))
+
+    def test_timeout_error_appends_path(self):
+        c = self._ctl_with_av_error_off()
+        c.note_av_error("scan:clamd 响应超时", "/tmp/a.jpg", 1024)
+        # 模拟 _inspect_post 超时分支的后半段（av_error 未置位 → 进队列）
+        if not c.av_error:
+            c.av_pending.append("/tmp/a.jpg")
+        self.assertEqual(c.av_pending, ["/tmp/a.jpg"])
+
+    def test_av_error_set_blocks_queue(self):
+        c = self._ctl_with_av_error_off()
+        c.av_error = "ClamAV 未安装"   # 引擎整体不可用：补了也没用
+        c.note_av_error("scan:x", "/tmp/a.jpg", 1)
+        if not c.av_error:
+            c.av_pending.append("/tmp/a.jpg")
+        self.assertEqual(c.av_pending, [], "引擎整体不可用时不进补查队列")
+
+    def test_snapshot_exposes_av_pending_copy(self):
+        c = self._ctl_with_av_error_off()
+        c.av_pending.append("/x")
+        snap = c.snapshot()
+        self.assertEqual(snap["av_pending"], ["/x"])
+        snap["av_pending"].append("/y")
+        self.assertEqual(c.av_pending, ["/x"], "snapshot 给副本")
+
+    def test_inspect_post_timeout_branch_appends(self):
+        """真实通路：clamd.scan_file 返回 ('error', 'clamd 响应超时') → av_errors=1 且路径在 av_pending。"""
+        e = engine.Engine(tempfile.mkdtemp())
+        ctl = engine.Control([], {}, None, None, engine=e)
+        ctl.engine._keepalive = None
+        p = os.path.join(tempfile.mkdtemp(), "slow.jpg")
+        with open(p, "wb") as f:
+            f.write(b"x" * 4096)
+        st = os.stat(p)
+        with patch.object(engine.clamd, "ping", return_value=True), \
+             patch.object(engine.clamd, "scan_file", return_value=("error", "clamd 响应超时")):
+            e._inspect(p, st, None, {"use_av": True, "scan_cache": False, "use_heuri": False, "use_yara": False}, ctl)
+        self.assertEqual(ctl.av_errors, 1)
+        self.assertIn(p, ctl.av_pending, "超时文件必须进补查队列")
+        self.assertEqual(ctl.av_error_files, [("scan:clamd 响应超时", p, 4096)], "且 (kind, path, size) 必须落盘供诊断")

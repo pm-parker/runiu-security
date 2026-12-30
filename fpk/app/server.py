@@ -496,11 +496,22 @@ def _on_progress(snap):
                           detected_files=snap.get("findings", 0), current_file_path=snap.get("current") or None)
     # 终态落一条 history（UI「上次扫描」面板与日志页都消费它）；每秒多次回调只会在跨到终态时触发一次
     if snap.get("state") in ("done", "cancelled") and prev not in ("done", "cancelled"):
+        # 批量路径补查投递（4.2.48）：engine 把暂时性 AV 错误（unavailable / 超时）的路径放在 snapshot['av_pending']，
+        # 这里交给 _av_rescan_enqueue，由 av-wake 线程在 clamd 就绪后 _av_rescan_drain 消费。
+        # 实时路径自己投递（不经过这里）；stopped/cancelled 同样投递——已扫过的超时文件仍值得补查。
+        # 必须在 _tasks.finish 之后的这个一次性块里：每次扫描只投一次，不会因进度回调重复入队（enqueue 内部也有去重）。
+        av_pending = list(snap.get("av_pending") or [])
+        if av_pending:
+            try:
+                _av_rescan_enqueue(av_pending)
+            except Exception as e:  # noqa: BLE001 - 补查投递失败不能影响终态落盘
+                _append_history({"kind": "av_rescan_failed", "mode": _last.get("mode"), "phase": "enqueue", "error": repr(e)[:200]})
         _append_history({
             "kind": "scan_done", "scan_id": tid, "engine_stats": stats, "mode": _last.get("mode"), "state": snap["state"],
             "files": snap.get("files", 0), "skipped": snap.get("skipped", 0),
             "findings": snap.get("findings", 0), "findings_detail": list(_findings)[:50],
             "duration": snap.get("elapsed", 0), "error": snap.get("error"),
+            "rescan_queued": len(av_pending),
         })
 
 
