@@ -169,8 +169,38 @@ AV_WORKERS_MAX = 12
 # 掉到 0.8MB/s；clamd 12 线程里 10 个睡在 S（等解压锁），只有 2 个 R。大文件把线程池占满后吞吐从
 # 89 文件/秒退到 2 文件/秒（比串行还慢）。大文件单独限在飞数，小文件照常用满 N。
 # 阈值 10MiB：实测 1.3MB / 5.9MB 文件在并发下吞吐几乎不掉，49MB 掉 17×；10MiB 是两者的分水岭。
-BIG_AV_BYTES = 10 * 1024 * 1024
-BIG_AV_WORKERS = 2
+BIG_AV_BYTES = 10 * 1024 * 1024    # ≥ 此大小的文件视为「大文件」：clamd 单线程 ~15MB/s，大文件互拖显著
+BIG_AV_WORKERS_FLOOR = 2
+BIG_AV_WORKERS_DIV = 3
+
+
+def big_av_workers(n_workers: int) -> int:
+    """大文件槽位：max(2, ceil(n_workers/3))，但不超过 n_workers（n=1 串行模式实际不走 _fill，返回 1 保持不变量 cap ≤ n）。
+    4.2.45 首版固定 2 → 生产机 12 线程时窗口只填到 3 项就 break（42% 文件 ≥10MB 的目录），有效并发 ~3。
+    必须向上取整：n//3 在 n≤8 时恒 ≤2，与 FLOOR 相等 → 3..8 核机器和 4.2.45 行为字节级一致，门控形同虚设（review 三轮 #1）。
+    实际表：n=1→1, 2→2, 3..4→2, 5..8→2..3（(n+2)//3）, 9..12→3..4。
+    n=2 时 cap==n，门控永不触发（2 核机退化为纯并发，与 4.2.44 之前一致）。"""
+    return min(n_workers, max(BIG_AV_WORKERS_FLOOR, (n_workers + BIG_AV_WORKERS_DIV - 1) // BIG_AV_WORKERS_DIV))
+
+
+def _timed_scan(path):
+    """worker 侧：只量 clamd.scan_file 本身的墙钟，返回 (verdict, sig, elapsed)。
+    4.2.46 之前 timings.av 用「结算时刻 − 提交时刻」，串行下 ≈ 流耗时是对的；12 并发下含线程池排队，Σ 出来是 12× 虚高
+    （生产机 10 分钟扫出 av=3645s）。排队时间不是 AV 的成本，不该进这个桶。
+    异常也必须把 elapsed 送回去（try/finally）：否则调用方回退到「结算 − 提交」，排在一个 49MB 后面再抛的异常
+    会把整段排队时间注进 av 桶（review 三轮 #3）。
+    做法是**在原异常对象上挂属性再原样抛**，不用新异常类包一层：调用方靠 `type(e).__name__` / `str(e)` 给
+    av_error_kinds 分类，包一层会把分类信息丢成 `_TimedScanError` / "scan_file raised"。"""
+    t = time.perf_counter()
+    try:
+        verdict, sig = clamd.scan_file(path)
+    except BaseException as e:
+        try:
+            e._runiu_elapsed = time.perf_counter() - t
+        except Exception:   # noqa: BLE001 - 极少数内建异常不让挂属性；那就退回旧行为（调用方读到 None）
+            pass
+        raise
+    return verdict, sig, time.perf_counter() - t
 
 
 def _available_bytes():
@@ -814,6 +844,7 @@ class Engine:
         # 结果按提交顺序归并 → _yara_pending 顺序 / files_scanned 口径与串行完全一致。
         # N=1 退化为串行（旧行为）；RUNIU_AV_WORKERS=1 可强制串行排障。
         n_workers = av_workers() if (opts.get("use_av", True) and not streaming) else 1
+        big_cap = big_av_workers(n_workers)   # 4.2.46：随 n_workers 缩放，不再固定 2
         pool = None
         if n_workers > 1:
             from concurrent.futures import ThreadPoolExecutor
@@ -846,7 +877,7 @@ class Engine:
 
         def _fill():
             """把窗口填到 n_workers：_inspect_pre 在主线程跑，AV 提交到线程池。
-            4.2.45 大文件限流：clamd **正在处理**的大文件数 ≤ BIG_AV_WORKERS。做法是「提交前先数」——
+            4.2.45 大文件限流：clamd **正在处理**的大文件数 ≤ big_cap（= big_av_workers(n_workers)）。做法是「提交前先数」——
             _inspect_pre 判定要送 AV 且是大文件、而大文件槽已满时，把 (p, st, pre) 三元组暂存到 held 单槽，下轮 _fill 优先提交。
             暂存的是**已算好的 pre**，不重跑 _inspect_pre：它有副作用（cache_checked/cache_misses += 1、bucket.take），
             重跑会双计数。不碰 it、不重排：window 仍是严格提交序，归并 / _yara_pending 顺序 / 取消清理全部不变。
@@ -867,11 +898,11 @@ class Engine:
                     pre = self._inspect_pre(p_, st_, bucket, opts, ctl)
                 if pre[0] == "av":
                     if st_.st_size >= BIG_AV_BYTES:
-                        if big_inflight >= BIG_AV_WORKERS:
+                        if big_inflight >= big_cap:
                             held = (p_, st_, pre)
                             break
                         big_inflight += 1
-                    window.append(("av", p_, st_, pre[1], pool.submit(clamd.scan_file, p_), time.perf_counter()))
+                    window.append(("av", p_, st_, pre[1], pool.submit(_timed_scan, p_), time.perf_counter()))
                 else:
                     window.append(("done", p_, st_, pre[1], None, None))
 
@@ -879,6 +910,7 @@ class Engine:
             if pool is None:
                 for p, st in it:
                     ctl.check()
+                    ctl.current = p
                     if streaming:
                         count += 1
                         size += st.st_size
@@ -896,14 +928,15 @@ class Engine:
                     if not window:
                         break
                     kind, p_, st_, a, b, t0_ = window.pop(0)
+                    ctl.current = p_
                     if kind == "av":
                         try:
-                            verdict_, sig_ = b.result()
+                            verdict_, sig_, av_elapsed_ = b.result()
                         except Exception as e:  # noqa: BLE001 - scan_file 自身不抛，这里兑的是未来改动/桩的异常
                             # 兜底：单个文件的意外异常不能炸掉整次扫描。只置 verdict='error'，
                             # 计数与 av_error_kinds 由 _inspect_post 统一入账（那里会记 scan:<原文>，不重复计数）
-                            verdict_, sig_ = "error", "worker-exception:%s:%s" % (type(e).__name__, str(e)[:80])
-                        hit = self._inspect_post(p_, st_, bucket, opts, ctl, verdict_, sig_, a, t0_)
+                            verdict_, sig_, av_elapsed_ = "error", "worker-exception:%s:%s" % (type(e).__name__, str(e)[:80]), getattr(e, "_runiu_elapsed", None)
+                        hit = self._inspect_post(p_, st_, bucket, opts, ctl, verdict_, sig_, a, t0_, av_elapsed=av_elapsed_)
                     else:
                         hit = a
                     _settle(p_, hit)
@@ -938,13 +971,15 @@ class Engine:
                 if b is None or not b.done():
                     continue
                 try:
-                    verdict_, sig_ = b.result()
+                    verdict_, sig_, _elapsed_ = b.result()
                 except Exception:  # noqa: BLE001 - 收尾阶段，异常的文件已经不重要
                     continue
                 if verdict_ != "infected":
                     continue
                 try:
-                    hit = self._inspect_post(p_, st_, bucket, ctl.opts, ctl, verdict_, sig_, a, None)
+                    # av_elapsed 用 worker 量的纯 scan_file 墙钟（review 三轮 #4）：不含窗口闲置，不会虚高；
+                    # t0 仍传 None——它只在未来没带耗时、回退到「结算 − 提交」时才是污染源。
+                    hit = self._inspect_post(p_, st_, bucket, ctl.opts, ctl, verdict_, sig_, a, None, av_elapsed=_elapsed_)
                 except Exception:  # noqa: BLE001 - 不能让收尾异常盖掉原 ScanAbort
                     continue
             else:
@@ -1102,12 +1137,14 @@ class Engine:
             return ("done", None)
         return ("av", ctx)
 
-    def _inspect_post(self, p, st, bucket, opts, ctl, verdict, sig, ctx=None, t0=None):
+    def _inspect_post(self, p, st, bucket, opts, ctl, verdict, sig, ctx=None, t0=None, av_elapsed=None):
         """AV 之后的全部步骤（主线程）。verdict/sig 来自 clamd.scan_file（可能在工作线程里跑的）。
-        所有 ctl 计数器只在这里改，工作线程不碰 ctl。t0 是 AV 提交时刻（计时含线程池排队 + INSTREAM 墙钟）。"""
+        所有 ctl 计数器只在这里改，工作线程不碰 ctl。
+        计时：av_elapsed 是 worker 量的纯 scan_file 墙钟（4.2.46，并发下才准）；None 时回退「结算 − 提交」
+        （串行 / 单文件入口 / 取消收尾：排队≈0，两者等价）。"""
         if ctx is None:
             ctx = {"shared": "/共享" in p or "shared" in p.lower() or bool(opts.get("treat_as_shared"))}
-        ctl.add_timing("av", time.perf_counter() - (t0 if t0 is not None else time.perf_counter()))
+        ctl.add_timing("av", av_elapsed if av_elapsed is not None else time.perf_counter() - (t0 if t0 is not None else time.perf_counter()))
         digest = verified_digest(p, st, bucket, ctl._digests) if verdict == "infected" else None
         if (verdict == "infected" and not digest) or not same_version(p, st):
             ctl.identity_failed(p, av=True)
@@ -1481,8 +1518,11 @@ class Control:
         return now, now - mark
 
     def add_timing(self, key, seconds):
+        # 不在这里 round：4.2.46 起 av 桶是纯 scan_file 墙钟，小文件常 <1ms（socket 往返），
+        # 逐次 round(…,3) 会把每个 0.0004 截成 0，33k 文件累计能凭空丢 ~16s（review 三轮 #2）。
+        # 累加保持全精度，输出时在 snapshot() 统一 round。
         if key in self.timings:
-            self.timings[key] = round(self.timings[key] + seconds, 3)
+            self.timings[key] = self.timings[key] + seconds
 
     def note_av_error(self, kind):
         """记一次 AV 段错误及其类型。kind 用 clamd 响应原文前缀，便于直方图聚合。"""
@@ -1610,7 +1650,7 @@ class Control:
             "kvrt_unknown": self.kvrt_unknown, "kvrt_coverage": self.kvrt_coverage, "kvrt_skipped": self.kvrt_skipped,
             "kvrt_checked": self.kvrt_checked, "kvrt_errors": self.kvrt_errors, "kvrt_error": self.kvrt_error,
             "cache_checked": self.cache_checked, "cache_hits": self.cache_hits, "cache_misses": self.cache_misses,
-            "timings": dict(self.timings),
+            "timings": {k: round(v, 3) for k, v in self.timings.items()},
             "elapsed": int((self.finished or time.time()) - self.started), "error": self.error,
             "roots": self.roots,
         }

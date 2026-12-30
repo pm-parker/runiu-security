@@ -101,7 +101,11 @@ class FollowupTests(unittest.TestCase):
             self.assertGreaterEqual(t['total'], t['av'] + t['enumerate'], "total 覆盖所有阶段")
             self.assertEqual(t['yara'], 0.0, "YARA 关着，不应有时间")
             self.assertEqual(t['kvrt'], 0.0, "KVRT 关着，不应有时间")
-            self.assertEqual(ctl.snapshot()['timings'], t, "snapshot 必须透传 timings")
-            self.assertEqual(ctl.snapshot()['timings'] is ctl.timings, False, "snapshot 给副本，外部改不污染内部状态")
+            snap_t = ctl.snapshot()['timings']
+            # 4.2.46 起 add_timing 全精度累加（逐次 round 会把 <0.5ms 的小文件贡献截成 0，33k 文件累计丢 ~16s），
+            # snapshot() 输出时统一 round 到 3 位。所以这里是「透传并 round」，不是字节级相等。
+            self.assertEqual(snap_t, {k: round(v, 3) for k, v in t.items()}, "snapshot 必须 round 到 3 位后透传全部 timings")
+            self.assertEqual(snap_t['av'], 0.06, "3×20ms 的 av 输出应为 0.06")
+            self.assertEqual(snap_t is ctl.timings, False, "snapshot 给副本，外部改不污染内部状态")
             ctl.add_timing('nonexistent', 1.0)
             self.assertEqual(ctl.timings, t, "未知 key 不得新建条目")

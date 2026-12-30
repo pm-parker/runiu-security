@@ -597,8 +597,9 @@ class YaraOffCacheTest(unittest.TestCase):
 
 
 class BigFileThrottleTest(unittest.TestCase):
-    """4.2.45 大文件限流：窗口里 ≥ BIG_AV_BYTES 的在飞数 ≤ BIG_AV_WORKERS；小文件照常用满 N。
-    生产机实测（照片目录 / 12 并发）：大文件把池占满后 clamd 10/12 线程睡在解压锁上，吞吐 89→2 文件/秒。"""
+    """4.2.45 大文件限流：窗口里 ≥ BIG_AV_BYTES 的在飞数 ≤ big_av_workers(N)；小文件照常用满 N。
+    生产机实测（照片目录 / 12 并发）：大文件把池占满后 clamd 10/12 线程睡在解压锁上，吞吐 89→2 文件/秒。
+    4.2.46：槽位从固定 2 改为 N//3（下限 2）——固定 2 在 42% 大文件目录让 12 线程窗口只填到 3 项就 break，有效并发 ~3。"""
 
     BIG = engine.BIG_AV_BYTES + 1
     SMALL = 4096
@@ -631,11 +632,15 @@ class BigFileThrottleTest(unittest.TestCase):
     def test_big_inflight_capped_but_small_fill_pool(self):
         d, paths = self._setup(n_small=12, n_big=8)
         mock = _CountingScan(delay=0.03)
-        ctl = self._run(d, mock, workers=4)
-        self.assertLessEqual(mock.big_peak, engine.BIG_AV_WORKERS,
-                             "大文件同时在飞 %d > BIG_AV_WORKERS %d" % (mock.big_peak, engine.BIG_AV_WORKERS))
-        self.assertGreaterEqual(mock.peak, engine.BIG_AV_WORKERS + 1,
-                                "小文件应继续填满剩余槽（peak=%d），否则限流把整个池卡住了" % mock.peak)
+        ctl = self._run(d, mock, workers=12)
+        cap = engine.big_av_workers(12)
+        self.assertEqual(cap, 4, "12 线程 → 4 大文件槽")
+        self.assertLessEqual(mock.big_peak, cap, "大文件同时在飞 %d > cap %d" % (mock.big_peak, cap))
+        # 4.2.46 核心：窗口必须真填满——固定 2 时 peak 只有 3（break 终止整个填窗）；N//3 时 4 大 + 8 小 = 12
+        # peak 是 12 个线程同时落在 mock.sleep 里的瞬时值，受 os.walk 顺序和调度影响，用下限 8 而不是 ==12（review 三轮 #5）
+        self.assertGreaterEqual(mock.peak, 8, "12 线程窗口应基本填满（peak=%d），否则限流把整个池卡住了" % mock.peak)
+        if mock.peak != 12:
+            import sys as _sys; print("\n  [diag] peak=%d (非满窗，看枚举顺序)" % mock.peak, file=_sys.stderr)
         self.assertEqual(ctl.files_scanned, 20, "所有文件都要被扫，限流不是跳过")
 
     def test_held_file_not_double_counted(self):
@@ -673,23 +678,80 @@ class BigFileThrottleTest(unittest.TestCase):
         self.assertEqual(set(called), set(expected), "有文件丢了")
 
     def test_held_flushed_on_exhaustion(self):
-        """最后一个文件是大文件且槽满 → 必须被 held 并最终扫掉，不能丢。"""
+        """最后一个文件是大文件且槽满 → 必须被 held 并最终扫掉，不能丢。
+        4.2.46：workers 要 > big_cap 才会触发 held（workers=3 → cap=2，第 3 个大文件必被 held）。"""
         d, paths = self._setup(n_small=3, n_big=3)
         # 把一个额外大文件放到末尾
         tail = Path(d) / "zz_tail_big.bin"
         with open(tail, "wb") as f:
             f.truncate(self.BIG)
         paths.append(str(tail))
-        ctl = self._run(d, _CountingScan(delay=0.02), workers=2)
+        ctl = self._run(d, _CountingScan(delay=0.02), workers=3)
+        self.assertEqual(engine.big_av_workers(3), 2, "夹具自检：3 线程 → cap 2，才会 held")
         self.assertEqual(ctl.files_scanned, 7, "held 的大文件在迭代器耗尽后必须被消费")
         self.assertEqual(ctl.av_checked, 7)
 
     def test_single_big_does_not_block_small(self):
-        """只有 1 个大文件时 BIG_AV_WORKERS=2 未满，小文件应与它并发而不是排队等它。"""
+        """只有 1 个大文件时槽未满，小文件应与它并发而不是排队等它。"""
         d, paths = self._setup(n_small=10, n_big=1)
         mock = _CountingScan(delay=0.05)
         self._run(d, mock, workers=4)
         self.assertGreaterEqual(mock.peak, 3, "1 大 + 小文件应并发（peak=%d）" % mock.peak)
+
+    def test_timings_av_excludes_queue_wait(self):
+        """4.2.46：timings.av 必须是纯 scan_file 墙钟之和，不含线程池排队。
+        旧算法「结算 − 提交」在 12 并发下 Σ 出 12× 虚高（生产机 10 分钟扫出 av=3645s）。
+        夹具：workers=2，每个 scan 睡 0.05s，6 文件 → 纯 AV 总量 ≈ 6×0.05=0.30s；旧算法会接近 6×0.15=0.9s（第 N 个文件等前面 N-1 个）。"""
+        d, paths = self._setup(n_small=6, n_big=0)
+        mock = _CountingScan(delay=0.05)
+        ctl = self._run(d, mock, workers=2)
+        av = ctl.timings["av"]
+        self.assertLess(av, 0.6, "timings.av=%.3f 含了排队时间（纯 AV 应 ≈0.30s）" % av)
+        self.assertGreater(av, 0.2, "timings.av=%.3f 太小，计时丢了" % av)
+
+    def test_add_timing_does_not_truncate_sub_ms(self):
+        """review 三轮 #2：add_timing 逐次 round(…,3) 会把每个 <0.5ms 的贡献截成 0，33k 文件累计丢 ~16s。
+        累加必须全精度，只在 snapshot() 输出时 round。"""
+        ctl = engine.Control([], {}, None, None)
+        for _ in range(1000):
+            ctl.add_timing("av", 0.0004)
+        self.assertGreaterEqual(ctl.timings["av"], 0.39, "累加值 %.4f 被逐次 round 截断了" % ctl.timings["av"])
+        snap = ctl.snapshot()
+        self.assertEqual(snap["timings"]["av"], 0.4, "snapshot 输出应 round 到 3 位")
+
+    def test_worker_exception_carries_elapsed(self):
+        """review 三轮 #3：worker 抛异常时 elapsed 不能丢，否则 _inspect_post 回退到「结算 − 提交」
+        （含排队），排在大文件后面再抛的异常会把排队时间注进 av 桶。
+        同时必须保留原异常类型/原文（av_error_kinds 靠它们分类），不能包成新类。"""
+        d, paths = self._setup(n_small=4, n_big=0)
+        class _Boom(_CountingScan):
+            def __call__(self, path, timeout=None, _retry=1):
+                time.sleep(0.05)
+                raise OSError("boom-" + path.rsplit("/", 1)[-1])
+        ctl = self._run(d, _Boom(), workers=2)
+        self.assertEqual(ctl.av_errors, 4, "4 个都应是 av error")
+        kinds = ctl.av_error_kinds
+        self.assertTrue(all(k.startswith("scan:worker-exception:OSError:boom-") for k in kinds), "分类必须保留原类型：%r" % kinds)
+        # 纯 AV ≈ 4×0.05 = 0.20s；含排队会到 ~0.4s（workers=2）
+        self.assertLess(ctl.timings["av"], 0.35, "timings.av=%.3f 含了排队" % ctl.timings["av"])
+        self.assertGreater(ctl.timings["av"], 0.12, "timings.av=%.3f 异常路径的耗时丢了" % ctl.timings["av"])
+
+    def test_current_advances_during_window_scan(self):
+        """4.2.46：ctl.current 在并发循环里必须随结算推进。之前只有 _iter_files 写它（「正在统计 …」），
+        非流式扫描整个过程 UI 卡在最后一个枚举路径上。"""
+        seen = []
+        orig = engine.Engine._report
+        def spy(self_, c):
+            if c.current and not str(c.current).startswith("正在"):
+                seen.append(c.current)
+            return orig(self_, c)
+        d, paths = self._setup(n_small=8, n_big=0)
+        with patch.object(engine.Engine, "_report", spy):
+            self._run(d, _CountingScan(delay=0.02), workers=3)
+        # _run 结束会把 current 清空（终态不显示「当前文件」是对的），所以要断言过程中 _report 看到的值
+        self.assertTrue(seen, "扫描过程中 _report 从未看到一个真实文件路径（current 没推进）")
+        for c in seen:
+            self.assertIn(c, paths, "current 必须是真实文件路径之一：%r" % c)
 
 
 class BigFileConstantsTest(unittest.TestCase):
@@ -699,9 +761,19 @@ class BigFileConstantsTest(unittest.TestCase):
         self.assertEqual(engine.BIG_AV_BYTES, 10 * 1024 * 1024)
         self.assertGreaterEqual(engine.BIG_AV_BYTES, 6 * 1024 * 1024, "阈值不得低于 6MiB：5.9MB 文件实测并发下安全")
         self.assertLess(engine.BIG_AV_BYTES, 20 * 1024 * 1024, "阈值不得高于 20MiB：再大就放过实测掉速的区间")
-        self.assertEqual(engine.BIG_AV_WORKERS, 2)
-        self.assertGreaterEqual(engine.BIG_AV_WORKERS, 1)
-        self.assertLess(engine.BIG_AV_WORKERS, engine.AV_WORKERS_MAX, "大文件上限必须 < 总上限，否则限流无意义")
+        self.assertEqual(engine.big_av_workers(1), 1, "串行模式：cap=n=1（不变量 cap ≤ n 对所有 n 成立）")
+        self.assertEqual(engine.big_av_workers(2), 2, "2 核：槽 = 总数，门控几乎不触发（退化为纯并发）")
+        # 全表钉死（review 三轮 #1/#6）：n//3 向下取整时 n≤8 全是 2，和 4.2.45 的固定 2 字节级一致，门控形同虚设。
+        # 向上取整 (n+2)//3 后：3..6 → 2，7..8 → 3，9..11 → 3，12 → 4。
+        for n, exp in [(1, 1), (2, 2), (3, 2), (4, 2), (5, 2), (6, 2), (7, 3), (8, 3), (9, 3), (10, 4), (11, 4), (12, 4)]:
+            self.assertEqual(engine.big_av_workers(n), exp, "n=%d → 期望 cap %d" % (n, exp))
+        self.assertEqual(engine.big_av_workers(12), 4, "12 线程 → 4（生产机）")
+        # 回归守门：8 核机器必须有 >2 的槽，否则 42% 大文件的目录会卡在 2 项窗口（就是 4.2.45 生产机的病）
+        self.assertGreater(engine.big_av_workers(8), 2, "8 核：cap 必须 >2，否则与 4.2.45 无异")
+        for n in range(2, engine.AV_WORKERS_MAX + 1):
+            cap = engine.big_av_workers(n)
+            self.assertGreaterEqual(cap, 2, "大文件槽下限 2（n=%d）" % n)
+            self.assertLessEqual(cap, n, "大文件槽不得超过总线程数（n=%d）" % n)
 
 
 if __name__ == "__main__":
