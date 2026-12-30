@@ -650,32 +650,73 @@ class BigFileThrottleTest(unittest.TestCase):
         self.assertEqual(ctl.cache_checked, 12, "held 重提不得重跑 _inspect_pre（cache_checked 双计数）")
         self.assertEqual(ctl.cache_misses, 12)
 
-    def test_submit_order_preserved_with_mixed_sizes(self):
-        """限流靠暂存重提，不是重排：**提交顺序**必须仍 = 枚举顺序（_yara_pending / 取消清理依赖它）。
-        不能用 mock.calls：它在 worker 线程里 append，量的是线程启动序不是提交序（审查 §D，50% 假红）。
-        在 ThreadPoolExecutor.submit 处同步记录才是提交序；mock.calls 只用来断言无丢失/无重复（§E：不假设文件系统序，
-        期望序直接取 engine._enumerate 的真实输出）。"""
-        import concurrent.futures as cf
+    def test_submit_covers_all_exactly_once_no_double_pre(self):
+        """4.2.47：限流靠 held FIFO 暂存重提，**放宽提交序**（4.2.45/46 的严格 FIFO 是实现不变量，不是用户承诺——
+        oracle 逐条追过 _yara_pending/取消清理/files_scanned，全部自洽；而 break 保 FIFO 的代价是生产机 12 槽空 5-8 个）。
+        真正要保的：①每文件恰好扫一次 ②held 重提不重跑 _inspect_pre（cache_checked == 文件数）。
+        不能用 mock.calls 量提交序（worker 线程里 append，量的是线程启动序——审查 §D 50% 假红）；这里只用它量无丢失/无重复。"""
         d, paths = self._setup(n_small=5, n_big=5)
-        # 期望序 = 引擎真实枚举序（不假设文件系统序）。opts 与 _run 一致，否则筛选范围不同。
-        _ctl = engine.Control([d], {"use_yara": False, "scan_cache": False, "use_heuri": False}, None, None)
-        expected = [p for p, _ in _make_engine(d)._enumerate(_ctl, _ctl.opts)]
-        self.assertEqual(set(expected), set(paths), "夹具自检：枚举必须覆盖全部文件")
-        submitted = []
-        real_pool = cf.ThreadPoolExecutor
-
-        class RecordingPool(real_pool):
-            def submit(self, fn, *a, **kw):
-                submitted.append(a[0])
-                return super().submit(fn, *a, **kw)
-
         mock = _CountingScan(delay=0.02)
-        with patch.object(cf, "ThreadPoolExecutor", RecordingPool):
-            self._run(d, mock, workers=3)
-        self.assertEqual(submitted, expected, "提交顺序变了——held 重提破坏了 FIFO")
+        ctl = self._run(d, mock, workers=3)
         called = [p for p, _ in mock.calls]
-        self.assertEqual(len(called), len(expected), "有文件被扫了两次")
-        self.assertEqual(set(called), set(expected), "有文件丢了")
+        self.assertEqual(len(called), len(paths), "有文件被扫了两次或丢了：%d vs %d" % (len(called), len(paths)))
+        self.assertEqual(set(called), set(paths), "有文件丢了")
+        self.assertEqual(ctl.cache_checked, len(paths), "held 重提不得重跑 _inspect_pre（cache_checked 双计数）")
+        self.assertEqual(ctl.files_scanned, len(paths))
+
+    def test_alternating_big_small_fills_window(self):
+        """**生产机卡死的真实形状**：os.walk 物理序是大/小交替，不是大文件在前。
+        4.2.46 的 break 在交替序下：4 大 → 第 5 个大 break → 窗口 4 项；8 小文件永远进不来，
+        主循环又卡在队头大 future 上 → 爆发-停滞，均值 2.9 文件/s。
+        夹具：交替 big/small，每个 scan 睡 0.03s，12 线程；peak 必须 ≥ n_workers - big_cap（小文件槽全部被用上）。"""
+        d, _ = self._setup(n_small=0, n_big=0)
+        paths = []
+        for i in range(16):      # 16 对 = 32 文件
+            b = Path(d) / ("%02d_big.bin" % (2 * i))
+            with open(b, "wb") as f:
+                f.truncate(self.BIG)
+            s = Path(d) / ("%02d_small.txt" % (2 * i + 1))
+            s.write_bytes(b"c" * self.SMALL)
+            paths += [str(b), str(s)]
+        mock = _CountingScan(delay=0.03)
+        ctl = self._run(d, mock, workers=12)
+        cap = engine.big_av_workers(12)
+        self.assertEqual(cap, 4)
+        self.assertLessEqual(mock.big_peak, cap, "大文件在飞 %d > cap %d" % (mock.big_peak, cap))
+        # 交替序下正确行为：每轮 4 大在飞 + 小文件川流不息，峰值应接近 12。
+        # 用 ≥10 留调度余量。实测：旧 break 语义 peak=9（4 大 + 5 小，每轮 _fill 重新进入时多填几个就又 break），
+        # 新语义 peak=12。阈 ≥10 刚好分开两者（已用旧语义实跑验证，不是推理）。
+        self.assertGreaterEqual(mock.peak, 10, "交替序下窗口没填满（peak=%d）：break 又把填窗停了" % mock.peak)
+        self.assertEqual(ctl.files_scanned, 32, "所有文件都要被扫")
+        self.assertEqual(ctl.cache_checked, 32, "held 重提不得重跑 _inspect_pre")
+        self.assertGreaterEqual(len(mock.calls), 32)
+
+    def test_held_drain_breaks_when_it_exhausted_and_cap_full(self):
+        """oracle Q2 的坑：it 耗尽后 held 队头是大文件且 cap 满 → 必须 break，不能 continue（没下一个可拉，死循环）。
+        夹具：末尾连续多个大文件，workers=3 → cap=2；耗尽后 held 里堆 ≥3 个大文件，必须逐轮按 cap 放行而不是死循环。
+        用超时保护：死循环会让 unittest 挂死而不是失败。"""
+        import signal
+        d, _ = self._setup(n_small=2, n_big=0)
+        paths = []
+        for i in range(6):     # 6 个大文件连续排在末尾（os.walk 下 xx_ 前缀排在 small 之后）
+            b = Path(d) / ("zz%02d_big.bin" % i)
+            with open(b, "wb") as f:
+                f.truncate(self.BIG)
+            paths.append(str(b))
+        mock = _CountingScan(delay=0.02)
+        def _timeout(signum, frame):
+            raise AssertionError("_fill 在耗尽 + cap 满时死循环（break 写成了 continue）")
+        old = signal.signal(signal.SIGALRM, _timeout)
+        signal.alarm(15)
+        try:
+            ctl = self._run(d, mock, workers=3)
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, old)
+        self.assertEqual(engine.big_av_workers(3), 2)
+        self.assertEqual(ctl.files_scanned, 8, "held 里的大文件必须全部被扫掉")
+        self.assertLessEqual(mock.big_peak, 2, "排空阶段 big_inflight 也要计入 cap")
+        self.assertEqual(ctl.cache_checked, 8)
 
     def test_held_flushed_on_exhaustion(self):
         """最后一个文件是大文件且槽满 → 必须被 held 并最终扫掉，不能丢。

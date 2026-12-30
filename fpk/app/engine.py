@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 import traceback
+from collections import deque
 from typing import Callable, Optional
 
 import clamd
@@ -850,7 +851,7 @@ class Engine:
             from concurrent.futures import ThreadPoolExecutor
             pool = ThreadPoolExecutor(max_workers=n_workers, thread_name_prefix="av")
         it = iter(files)
-        held: Optional[tuple] = None   # 4.2.45 大文件槽满时暂存的 (p, st, pre)，下轮 _fill 优先消费；不进 it，不改 files 形状
+        held = deque()                # 4.2.47 大文件槽满时暂存的 (p, st, pre) FIFO；it 耗尽后按 cap 排队放行；不进 it，不改 files 形状
         window = []        # [("av", p, st, ctx, future) | ("done", p, st, hit)]，按提交顺序
         exhausted = False
 
@@ -877,30 +878,42 @@ class Engine:
 
         def _fill():
             """把窗口填到 n_workers：_inspect_pre 在主线程跑，AV 提交到线程池。
-            4.2.45 大文件限流：clamd **正在处理**的大文件数 ≤ big_cap（= big_av_workers(n_workers)）。做法是「提交前先数」——
-            _inspect_pre 判定要送 AV 且是大文件、而大文件槽已满时，把 (p, st, pre) 三元组暂存到 held 单槽，下轮 _fill 优先提交。
-            暂存的是**已算好的 pre**，不重跑 _inspect_pre：它有副作用（cache_checked/cache_misses += 1、bucket.take），
-            重跑会双计数。不碰 it、不重排：window 仍是严格提交序，归并 / _yara_pending 顺序 / 取消清理全部不变。
-            数的是 future.done()==False 的（clamd 还没返回的），不是 window 里未结算的：一个早已扫完、只因为排在慢小文件
-            后面还没归并的大文件，不占大文件槽——否则 window=[慢小,大,大] 时后续大文件被无谓卡住（审查 §3）。"""
-            nonlocal exhausted, held
+            4.2.47 大文件限流（放宽提交序）：clamd **正在处理**的大文件数 ≤ big_cap（= big_av_workers(n_workers)）。
+            遇到「要送 AV、是大文件、大文件槽已满」→ 进 held FIFO 并 **continue 拉下一个**（可能是小文件，填进空槽）；
+            it 耗尽后再从 held 排队按 cap 放行。
+            4.2.45/46 的 `break` 是整个填窗循环退出：生产机 42% 文件 ≥10MB 的目录，窗口在 4-7 项就停，
+            12 槽空 5-8 个，主循环又卡在队头大 future 上 → 实测爆发-停滞、均值 2.9 文件/s。
+            放宽的是**提交序**，不是结算序：window 仍是严格 pop 序归并，_inspect_post/_settle 都在主线程按 pop 序跑，
+            `_yara_pending[-1][0] != p_cur` 是 per-file 检查，_drain_infected 只看 window —— 全部自洽（oracle 逐条追过）。
+            暂存的是**已算好的 pre**，不重跑 _inspect_pre：它有副作用（cache_checked/cache_misses += 1、bucket.take）。
+            数的是 future.done()==False 的（clamd 还没返回的），不是 window 里未结算的（审查 §3）。
+            **耗尽后 held 队头是大文件且 cap 满 → 必须 break**（没有下一个可拉，continue 会死循环）。
+            ScanAbort 时 held 整队丢弃：从未提交，clamd 不知道它们，与 it 里没拉的文件语义一致。"""
+            nonlocal exhausted
             big_inflight = sum(1 for w in window if w[0] == "av" and w[2].st_size >= BIG_AV_BYTES and w[4] is not None and not w[4].done())
-            while len(window) < n_workers and not exhausted:
-                if held is not None:
-                    p_, st_, pre = held
-                    held = None
+            while len(window) < n_workers:
+                if exhausted:
+                    # 排空阶段：只剩 held。队头是大文件且 cap 满 → 没别的可拉，必须 break（不是 continue）
+                    if not held:
+                        break
+                    if held[0][1].st_size >= BIG_AV_BYTES and big_inflight >= big_cap:
+                        break
+                    p_, st_, pre = held.popleft()
                 else:
+                    # 拉取阶段：it 还没耗尽就一直从 it 拉，大文件满了进 held、小文件照常填窗。
+                    # **不能在这里先看 held**：交替序下第一个被 held 的是大文件，若先看 held 队头 → cap 满 → break，
+                    # 窗口就停在 4 大 + 几小（实测 peak=8 而不是 12）——held 排空只在 it 耗尽后才开始。
                     nxt = next(it, None)
                     if nxt is None:
                         exhausted = True
-                        break
+                        continue
                     p_, st_ = nxt
                     pre = self._inspect_pre(p_, st_, bucket, opts, ctl)
                 if pre[0] == "av":
                     if st_.st_size >= BIG_AV_BYTES:
                         if big_inflight >= big_cap:
-                            held = (p_, st_, pre)
-                            break
+                            held.append((p_, st_, pre))
+                            continue    # 拉下一个（可能是小文件）；耗尽后下一轮 while 走排空分支
                         big_inflight += 1
                     window.append(("av", p_, st_, pre[1], pool.submit(_timed_scan, p_), time.perf_counter()))
                 else:
