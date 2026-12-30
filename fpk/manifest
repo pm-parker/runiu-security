@@ -1,5 +1,5 @@
 appname               = runiu-security
-version = "4.2.45"
+version = "4.2.46"
 display_name          = Runiu Antivirus
 desc                  = Runiu Antivirus 儒牛安全：本地文件安全扫描与实时监控工具。集成 ClamAV 病毒引擎、YARA-X 规则引擎与 Kaspersky 引擎（可选启用）三重检测，内置启发式扫描；支持快速扫描、全盘扫描、指定目录扫描与定时任务；仅在用户授权的目录范围内工作，非 root 权限运行，不开放网络端口，不修改系统配置
 maintainer            = pm-parker
@@ -13,4 +13,4 @@ desktop_uidir         = ui
 desktop_applaunchname = runiu-security.main
 micro_app             = true
 ctl_stop              = true
-changelog             = V4.2.45: 大文件扫描限流，并发不再拖慢大文件;V4.2.44: 扫描并发（多核提速）+ 关闭 YARA 时缓存也生效;V4.2.43: 移除 ClamAV 不识别的配置项
+changelog             = V4.2.46: 修复并发限流把整个线程池卡在 3 项窗口，大文件目录不再退化;V4.2.45: 大文件扫描限流，并发不再拖慢大文件;V4.2.44: 扫描并发（多核加速）+ YARA 关闭时缓存不生效修复
