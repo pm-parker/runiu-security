@@ -234,3 +234,74 @@ class ScanErrorGoesToRescanQueue(unittest.TestCase):
         self.assertEqual(ctl.av_errors, 1)
         self.assertIn(p, ctl.av_pending, "超时文件必须进补查队列")
         self.assertEqual(ctl.av_error_files, [("scan:clamd 响应超时", p, 4096)], "且 (kind, path, size) 必须落盘供诊断")
+
+
+class PartialVerdictNeverCached(unittest.TestCase):
+    """4.2.49：clamd 说 OK 但 precheck_limits 判「可能被截断」→ 不得进缓存、不进补查、av_partial 计数。
+
+    真实通路：engine._inspect（串行）走 clamd.scan_file（桩返回 clean）→ precheck_limits（桩返回原因）→ _inspect_post。
+    回归锚：4.2.48 测试机三样本（450MB 展开 / 20 层 / 15000 条目）clamd 全返 OK，此前全部进缓存 → 永久免检。"""
+
+    def _engine(self):
+        d = tempfile.mkdtemp()
+        e = engine.Engine(d)
+        e._keepalive = None
+        return e
+
+    def _file(self, name="x.zip"):
+        d = tempfile.mkdtemp(); p = os.path.join(d, name)
+        with open(p, "wb") as f: f.write(b"PK\x03\x04" + b"\0" * 64)
+        return p
+
+    def _inspect(self, e, p, partial_reason):
+        # opts 必须进 Control：_queue_yara / _record_clean 读的是 ctl.opts，不是 _inspect 的入参
+        # （第一次跑 opts 传给了 _inspect 但 ctl.opts={}，use_yara 走默认 True → 进 _yara_pending，record 永不调用）
+        opts = {"use_av": True, "scan_cache": True, "use_heuri": False, "use_yara": False}
+        ctl = engine.Control([], opts, None, None, engine=e)
+        st = os.stat(p)
+        with patch.object(engine.clamd, "ping", return_value=True), \
+             patch.object(engine.clamd, "scan_file", return_value=("clean", "")), \
+             patch.object(engine.clamd, "precheck_limits", return_value=partial_reason):
+            e._inspect(p, st, None, opts, ctl)
+        return ctl
+
+    def test_partial_not_cached_and_counted(self):
+        e = self._engine(); p = self._file()
+        ctl = self._inspect(e, p, "zip 内含容器 doc.zip")
+        self.assertEqual(ctl.av_partial, 1)
+        self.assertEqual(ctl.av_partial_kinds, {"zip 内含容器 doc.zip": 1})
+        self.assertEqual(ctl.av_partial_files[0][1], p[-160:])
+        self.assertNotIn(p, ctl._av_clean)
+        self.assertEqual(e.scan_cache.lookup(p, os.stat(p)), ("miss", "no-entry"), "partial 不得进缓存")
+
+    def test_clean_without_partial_is_cached_path(self):
+        e = self._engine(); p = self._file()
+        ctl = self._inspect(e, p, None)
+        self.assertEqual(ctl.av_partial, 0)
+        # YARA 关闭 → _record_clean 在 _queue_yara 里直接 record
+        self.assertGreaterEqual(len(e.scan_cache._db), 1, "干净且非 partial 必须走缓存路径")
+
+    def test_partial_not_in_rescan_queue(self):
+        e = self._engine(); p = self._file()
+        ctl = self._inspect(e, p, "zip 展开大小 > MaxScanSize")
+        self.assertEqual(ctl.av_pending, [], "partial 不是失败，补查无意义，不进队列")
+        self.assertEqual(ctl.av_errors, 0, "partial 不是 error")
+
+    def test_partial_in_snapshot_and_stats_keys(self):
+        e = self._engine(); p = self._file()
+        ctl = self._inspect(e, p, "zip 解析失败")
+        snap = ctl.snapshot()
+        self.assertEqual(snap["av_partial"], 1)
+        self.assertIn("av_partial", engine.STATS_KEYS)
+        self.assertIn("av_partial_kinds", engine.STATS_KEYS)
+        self.assertIn("av_partial_files", engine.STATS_KEYS)
+
+    def test_non_clean_verdict_skips_precheck(self):
+        """skipped/infected/error 本来就不进缓存，precheck 不该被调用（白花钱）。"""
+        e = self._engine(); p = self._file()
+        ctl = engine.Control([], {}, None, None, engine=e)
+        with patch.object(engine.clamd, "ping", return_value=True), \
+             patch.object(engine.clamd, "scan_file", return_value=("skipped", "超过大小上限")), \
+             patch.object(engine.clamd, "precheck_limits") as pc:
+            engine._timed_scan(p)
+        pc.assert_not_called()

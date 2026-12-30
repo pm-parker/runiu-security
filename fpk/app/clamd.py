@@ -146,6 +146,24 @@ CHUNK = 64 * 1024
 INSTREAM_TIMEOUT = 30
 MAX_STREAM = int(os.environ.get("DEFEND_CAV_MAX_STREAM", 200 * 1024 * 1024))
 
+# clamd 内部限制（_write_conf 写进 clamd.conf 的就是这几个；precheck_limits 用同一份，两边永不漂移）。
+# 这些是 clamd 对「递归展开后」的限制，不是对外层文件大小的限制——撞上后 clamd **静默截断**并返回
+# `stream: OK`，与真干净完全不可区分（4.2.48 测试机三样本实测：450MB 展开 / 20 层嵌套 / 15000 条目
+# 全部 OK，日志零提示）。所以必须在发送前预判：可能被截断的文件不能进扫描缓存。
+CLAM_MAX_SCAN_SIZE = 400 * 1024 * 1024
+CLAM_MAX_FILES = 10000
+CLAM_MAX_RECURSION = 14
+# 预判阈值打 0.9 折：clamd 的计数含内嵌 normalizations，边界附近宁可多标 partial 也不漏
+_PRECHECK_SCAN_RATIO = 0.9
+_PRECHECK_FILES_RATIO = 0.9
+# 首层条目里出现这些扩展名 = 还会再解一层 → 展开大小/深度外层看不到，一律 partial
+CONTAINER_EXTS = (".zip", ".rar", ".7z", ".jar", ".docx", ".pptx", ".xlsx", ".apk", ".ipa",
+                 ".tar", ".gz", ".tgz", ".bz2", ".xz", ".iso", ".cab", ".msi", ".dmg", ".war", ".ear",
+                 ".odt", ".ods", ".odp", ".epub")   # tuple：str.endswith 不接受 frozenset
+# rar / 7z 我们没有便宜的办法读目录（需要 unrar/7z 二进制），头部签名命中就标 partial
+_RAR_SIG = (b"Rar!\x1a\x07",)
+_7Z_SIG = (b"7z\xbc\xaf\x27\x1c",)
+
 _bin_lock = threading.Lock()
 _proc = None
 _proc_lock = threading.Lock()
@@ -347,18 +365,20 @@ def _write_conf():
         "LogFile %s\n"
         "LogVerbose no\n"
         "LogTime yes\n"
-        "MaxScanSize 400M\n"
-        "MaxFileSize 200M\n"
-        "MaxRecursion 14\n"
-        "MaxFiles 10000\n"
+        "MaxScanSize %dM\n"
+        "MaxFileSize %dM\n"
+        "MaxRecursion %d\n"
+        "MaxFiles %d\n"
         "MaxEmbeddedPE 40M\n"
         "MaxHTMLNormalize 40M\n"
-        "StreamMaxLength 400M\n"
+        "StreamMaxLength %dM\n"
         "ConcurrentDatabaseReload no\n"
         "SelfCheck 1800\n"
         "DisableCache yes\n"
         "%s"
-        % (DB_DIR, TMP_DIR, SOCK, user, os.path.join(RUN_DIR, "clamd.log"), pua_lines)
+        % (DB_DIR, TMP_DIR, SOCK, user, os.path.join(RUN_DIR, "clamd.log"),
+           CLAM_MAX_SCAN_SIZE // (1024 * 1024), MAX_STREAM // (1024 * 1024), CLAM_MAX_RECURSION, CLAM_MAX_FILES,
+           CLAM_MAX_SCAN_SIZE // (1024 * 1024), pua_lines)
     )
     # 第三方库：每库一行 DatabaseCustomURL；freshclam 自动拉同目录 <file>.sig 并 GPG 验签
     custom = "".join("DatabaseCustomURL %s/%s\n" % (THIRD_PARTY_MIRROR, THIRD_PARTY_BY_ID[cid][1]) for cid in thirdparty_selected())
@@ -753,6 +773,78 @@ def _stream_timeout(size):
         n = 1
     factor = n ** 0.5 if n > 1 else 1.0
     return max(30.0, min(900.0, solo * factor))
+
+
+def precheck_limits(path, size=None):
+    """INSTREAM 前预判：这个文件会不会撞 clamd 的递归限制（MaxScanSize / MaxFiles / MaxRecursion）？
+
+    返回 None = 可以放心当「干净」缓存；返回原因字符串 = **可能被 clamd 静默截断**，调用方必须把它当 partial
+    （不进扫描缓存、计入 coverage 告警）。不替代 clamd 扫描——只是决定「clamd 说 OK 时我们敢不敢信」。
+
+    为什么需要：clamd 撞限制时截断后返回 `stream: OK`，响应文本与真干净零区别（4.2.48 三样本实测）。
+    没有这一步，zip 第 401MB 之后的 payload、嵌套第 15 层的 payload、第 10001 个条目都会被记成 clean 永久免检。
+
+    只读头部不解压：zip 走中央目录（zipfile.infolist，不解压），rar/7z 只认签名。任何解析异常 → partial：
+    证明不了安全就按不安全处理。"""
+    try:
+        if size is None:
+            size = os.path.getsize(path)
+    except OSError:
+        return "stat 失败"
+    if size < 4:
+        return None   # 连签名都放不下，不可能是容器
+    # 1) 非 zip 容器：只认签名，不看内容（没有便宜的目录读法）
+    try:
+        with open(path, "rb") as f:
+            head = f.read(8)
+    except OSError:
+        return "read 失败"
+    if head.startswith(_RAR_SIG) or head.startswith(_7Z_SIG):
+        return "rar/7z 容器"
+    # zip 签名（PK\x03\x04 / 空包 PK\x05\x06 / 跨度包 PK\x07\x08）
+    if not (head.startswith(b"PK\x03\x04") or head.startswith(b"PK\x05\x06") or head.startswith(b"PK\x07\x08")):
+        return None   # 不是我们认得的容器 → 交给 clamd，它说干净就干净
+    # 2) zip：读中央目录。整个遍历必须在 with 内：z.open(info) 需要活着的 ZipFile（关了就是 ValueError → 全部「不可读」）
+    import zipfile  # 延迟导入：只在这条分支需要
+    try:
+        with zipfile.ZipFile(path, "r") as z:
+            infos = z.infolist()
+            if len(infos) > CLAM_MAX_FILES * _PRECHECK_FILES_RATIO:
+                return "zip 条目数 %d > MaxFiles" % len(infos)
+            total = 0
+            # 嵌套容器判定看**魔数**不看扩展名（扩展名可以随便改）：zip 内每个条目只读前 8 字节，随机访问很便宜。
+            # 故意不收 zlib 头（\x78\x9c / \x78\xda）：任何 zlib 流都是它，普通 XML/资源也会命中，误伤太广；
+            # tar.gz 已由 \x1f\x8b 捕。MZ 收：PE 打包器是 ClamAV 会递归解的真实向量。
+            for info in infos:
+                total += info.file_size
+                if total > CLAM_MAX_SCAN_SIZE * _PRECHECK_SCAN_RATIO:
+                    return "zip 展开大小 > MaxScanSize"
+                if info.filename.lower().endswith(CONTAINER_EXTS):
+                    return "zip 内含容器 %s" % info.filename[-40:]
+                reason = _entry_head_is_container(z, info)
+                if reason:
+                    return reason
+    except Exception:  # noqa: BLE001 - BadZipFile / 加密 / 截断 / 任何解析失败
+        return "zip 解析失败"
+    return None
+
+
+_CONTAINER_SIGS = (b"PK\x03\x04", b"PK\x05\x06", b"Rar!\x1a\x07", b"7z\xbc\xaf\x27\x1c", b"\x1f\x8b", b"ustar",
+                   b"MZ", b"\xfd7zXZ\x00", b"BZh", b"MSCF")
+
+
+def _entry_head_is_container(z, info):
+    """zip 单个条目：魔数是不是嵌套容器。小条目（<8B）/目录不算；读不了（加密/损坏）按「是」处理——证明不了不是。"""
+    if info.file_size < 8 or info.is_dir():
+        return None
+    try:
+        with z.open(info) as fh:
+            head8 = fh.read(8)
+    except Exception:  # noqa: BLE001
+        return "zip 条目不可读 %s" % info.filename[-40:]
+    if head8.startswith(_CONTAINER_SIGS):
+        return "zip 内含容器(魔数) %s" % info.filename[-40:]
+    return None
 
 
 def _scan_file_after_ping(path, timeout=None):

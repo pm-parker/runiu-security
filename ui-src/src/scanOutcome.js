@@ -14,6 +14,10 @@ export function coverageNotice(task) {
   const p = parts(task)
   const s = task?.engineStats || {}
   const notices = p.length ? [`部分检查未完成：${p.join('；')}。建议补查。`] : []
+  // 4.2.49：被 clamd 递归限制截断的容器文件（zip 展开超 400MB / 条目超 1 万 / 嵌套容器）——
+  // 不是失败，是「只扫了外层能确认的部分」；补查无意义（结果相同），措辞必须与「未完成」区分，否则用户会反复点补查。
+  const partial = Number(s.av_partial) || 0
+  if (partial > 0) notices.push(`ClamAV 对 ${partial} 个压缩包/容器文件未能完整展开检查（已超出引擎递归限制），这些文件不会计入扫描缓存。`)
   const k = []
   // 旧任务的 checked 曾按候选数写入，不能反推逐文件证据。
   if (s.kvrt_requested > 0) {
@@ -30,6 +34,8 @@ export function coverageShort(task) {
   const n = task?.engineStats || {}
   const total = (Number(n.av_errors) || 0) + (Number(n.yara_errors) || 0) + (Number(n.identity_errors) || 0)
   const tags = total ? [`${total} 项未完成`] : []
+  const partial = Number(n.av_partial) || 0
+  if (partial > 0) tags.push(`${partial} 项部分检查`)
   if (n.kvrt_errors > 0) tags.push(`KVRT 失败 ${n.kvrt_errors}`)
   if (n.kvrt_unknown > 0) tags.push(`逐文件未知 ${n.kvrt_unknown}`)
   if (n.kvrt_skipped > 0) tags.push(`KVRT 跳过 ${n.kvrt_skipped}`)

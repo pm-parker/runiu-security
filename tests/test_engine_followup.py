@@ -105,7 +105,9 @@ class FollowupTests(unittest.TestCase):
             # 4.2.46 起 add_timing 全精度累加（逐次 round 会把 <0.5ms 的小文件贡献截成 0，33k 文件累计丢 ~16s），
             # snapshot() 输出时统一 round 到 3 位。所以这里是「透传并 round」，不是字节级相等。
             self.assertEqual(snap_t, {k: round(v, 3) for k, v in t.items()}, "snapshot 必须 round 到 3 位后透传全部 timings")
-            self.assertEqual(snap_t['av'], 0.06, "3×20ms 的 av 输出应为 0.06")
+            # sleep(0.02)×3 实际 ≥60ms（调度抖动，实测 0.061），只断言下界和量级，不断言 == 0.06（那是个假红）
+            self.assertGreaterEqual(snap_t['av'], 0.06, "3×20ms 的 av 输出不应少于 0.06")
+            self.assertLess(snap_t['av'], 0.2, "3×20ms 的 av 输出不应被放大（串行 RUNIU_AV_WORKERS=1）")
             self.assertEqual(snap_t is ctl.timings, False, "snapshot 给副本，外部改不污染内部状态")
             ctl.add_timing('nonexistent', 1.0)
             self.assertEqual(ctl.timings, t, "未知 key 不得新建条目")

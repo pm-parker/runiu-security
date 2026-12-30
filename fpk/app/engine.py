@@ -91,6 +91,7 @@ _capability_settings_loader = None
 STATS_KEYS = (
     "identity_errors",
     "av_checked", "av_errors", "av_skipped", "av_error_kinds", "av_error_files",
+    "av_partial", "av_partial_kinds", "av_partial_files",
     "yara_checked", "yara_errors", "yara_skipped",
     "kvrt_checked", "kvrt_errors", "kvrt_requested", "kvrt_attempted",
     "kvrt_unknown", "kvrt_coverage", "kvrt_skipped",
@@ -185,13 +186,15 @@ def big_av_workers(n_workers: int) -> int:
 
 
 def _timed_scan(path):
-    """worker 侧：只量 clamd.scan_file 本身的墙钟，返回 (verdict, sig, elapsed)。
+    """worker 侧：只量 clamd.scan_file 本身的墙钟，返回 (verdict, sig, elapsed, partial)。
     4.2.46 之前 timings.av 用「结算时刻 − 提交时刻」，串行下 ≈ 流耗时是对的；12 并发下含线程池排队，Σ 出来是 12× 虚高
     （生产机 10 分钟扫出 av=3645s）。排队时间不是 AV 的成本，不该进这个桶。
     异常也必须把 elapsed 送回去（try/finally）：否则调用方回退到「结算 − 提交」，排在一个 49MB 后面再抛的异常
     会把整段排队时间注进 av 桶（review 三轮 #3）。
     做法是**在原异常对象上挂属性再原样抛**，不用新异常类包一层：调用方靠 `type(e).__name__` / `str(e)` 给
-    av_error_kinds 分类，包一层会把分类信息丢成 `_TimedScanError` / "scan_file raised"。"""
+    av_error_kinds 分类，包一层会把分类信息丢成 `_TimedScanError` / "scan_file raised"。
+    partial（4.2.49）：clamd.precheck_limits 在 worker 跑（只读 zip 中央目录，有 IO 不占主线程）；非 None 表示
+    clamd 的 OK 可能是截断后的 OK，调用方不得把它当 clean 缓存。"""
     t = time.perf_counter()
     try:
         verdict, sig = clamd.scan_file(path)
@@ -201,7 +204,10 @@ def _timed_scan(path):
         except Exception:   # noqa: BLE001 - 极少数内建异常不让挂属性；那就退回旧行为（调用方读到 None）
             pass
         raise
-    return verdict, sig, time.perf_counter() - t
+    elapsed = time.perf_counter() - t
+    # 只对 clamd 说 OK 的做预判：skipped/infected/error 本来就不进缓存，白花钱
+    partial = clamd.precheck_limits(path) if verdict == "clean" else None
+    return verdict, sig, elapsed, partial
 
 
 def _available_bytes():
@@ -944,12 +950,12 @@ class Engine:
                     ctl.current = p_
                     if kind == "av":
                         try:
-                            verdict_, sig_, av_elapsed_ = b.result()
+                            verdict_, sig_, av_elapsed_, partial_ = b.result()
                         except Exception as e:  # noqa: BLE001 - scan_file 自身不抛，这里兑的是未来改动/桩的异常
                             # 兜底：单个文件的意外异常不能炸掉整次扫描。只置 verdict='error'，
                             # 计数与 av_error_kinds 由 _inspect_post 统一入账（那里会记 scan:<原文>，不重复计数）
-                            verdict_, sig_, av_elapsed_ = "error", "worker-exception:%s:%s" % (type(e).__name__, str(e)[:80]), getattr(e, "_runiu_elapsed", None)
-                        hit = self._inspect_post(p_, st_, bucket, opts, ctl, verdict_, sig_, a, t0_, av_elapsed=av_elapsed_)
+                            verdict_, sig_, av_elapsed_, partial_ = "error", "worker-exception:%s:%s" % (type(e).__name__, str(e)[:80]), getattr(e, "_runiu_elapsed", None), None
+                        hit = self._inspect_post(p_, st_, bucket, opts, ctl, verdict_, sig_, a, t0_, av_elapsed=av_elapsed_, partial=partial_)
                     else:
                         hit = a
                     _settle(p_, hit)
@@ -984,7 +990,7 @@ class Engine:
                 if b is None or not b.done():
                     continue
                 try:
-                    verdict_, sig_, _elapsed_ = b.result()
+                    verdict_, sig_, _elapsed_, _partial_ = b.result()
                 except Exception:  # noqa: BLE001 - 收尾阶段，异常的文件已经不重要
                     continue
                 if verdict_ != "infected":
@@ -1090,7 +1096,8 @@ class Engine:
             return pre[1]
         t0 = time.perf_counter()
         verdict, sig = clamd.scan_file(p)
-        return self._inspect_post(p, st, bucket, opts, ctl, verdict, sig, pre[1], t0)
+        partial = clamd.precheck_limits(p) if verdict == "clean" else None   # 与 _timed_scan 同规则（串行路径在主线程跑）
+        return self._inspect_post(p, st, bucket, opts, ctl, verdict, sig, pre[1], t0, partial=partial)
 
     def _inspect_pre(self, p, st, bucket, opts, ctl):
         """AV 之前的全部步骤（主线程）。返回：
@@ -1150,7 +1157,7 @@ class Engine:
             return ("done", None)
         return ("av", ctx)
 
-    def _inspect_post(self, p, st, bucket, opts, ctl, verdict, sig, ctx=None, t0=None, av_elapsed=None):
+    def _inspect_post(self, p, st, bucket, opts, ctl, verdict, sig, ctx=None, t0=None, av_elapsed=None, partial=None):
         """AV 之后的全部步骤（主线程）。verdict/sig 来自 clamd.scan_file（可能在工作线程里跑的）。
         所有 ctl 计数器只在这里改，工作线程不碰 ctl。
         计时：av_elapsed 是 worker 量的纯 scan_file 墙钟（4.2.46，并发下才准）；None 时回退「结算 − 提交」
@@ -1193,8 +1200,13 @@ class Engine:
             ctl._av_clean.discard(p)   # AV 检出：永不缓存
             self._queue_yara(p, st, ctl, hit)
             return hit
-        if verdict == "clean" and ctl.engine is not None and ctl.opts.get("scan_cache", True):
+        if verdict == "clean" and ctl.engine is not None and ctl.opts.get("scan_cache", True) and not partial:
             ctl._av_clean.add(p)   # AV 权威判清；等启发/YARA 全走完再入持久缓存（防 YARA 才能抓的文件被记 clean）
+        elif verdict == "clean" and partial:
+            # 4.2.49：clamd 的 OK 可能是撞 MaxScanSize/MaxFiles/MaxRecursion 后的截断 OK（响应文本与真干净零区别）。
+            # 证明不了扫完就不缓存、不计入「已完整检查」；单独计数让 coverage 告警能说出来。
+            # 计数只在 note_av_partial 内（与 note_av_error 同规则）——调用方再 ++ 就是双计数（测试抓到过）。
+            ctl.note_av_partial(partial, p, st.st_size)
         ctl.check()
         return self._inspect_tail(p, st, bucket, opts, ctl, ctx)
 
@@ -1503,6 +1515,9 @@ class Control:
         # av_errors 的错误类型直方图（sig 前 60 字）。没有它 av_errors 只是个数字，实机 1248 个错全靠猜。
         self.av_error_kinds = {}   # {kind: count}
         self.av_error_files = []  # 最近 N 个出错文件 [(kind, path尾160, size)]，只留尾 20：诊断用，不进 UI 主面板
+        self.av_partial = 0          # clamd 说 OK 但可能是截断 OK（撞 MaxScanSize/MaxFiles/MaxRecursion），未入缓存（4.2.49）
+        self.av_partial_kinds = {}   # {原因: count}，原因来自 clamd.precheck_limits
+        self.av_partial_files = []   # 尾 20，同 av_error_files 格式
         self.av_pending = []          # clamd 不在而没跑 AV 段的路径（文件可读，引擎冷启动窗口落地）→ AV 就绪后补查
         self.av_skipped = 0
         self.yara_skipped = 0
@@ -1552,6 +1567,16 @@ class Control:
         if path is not None:
             self.av_error_files.append((k, str(path)[-160:], int(size) if size is not None else -1))
             del self.av_error_files[:-20]
+
+    def note_av_partial(self, reason, path=None, size=None):
+        """记一次「clamd OK 但不敢信」。与 note_av_error 分开计：这不是失败，是覆盖不完整——
+        不进补查队列（补也是同样截断），不进缓存，只进 coverage 告警。"""
+        self.av_partial += 1
+        k = (reason or "").strip()[:60] or "(空)"
+        self.av_partial_kinds[k] = self.av_partial_kinds.get(k, 0) + 1
+        if path is not None:
+            self.av_partial_files.append((k, str(path)[-160:], int(size) if size is not None else -1))
+            del self.av_partial_files[:-20]
 
     def identity_failed(self, path, av=False):
         self.identity_errors += 1
@@ -1669,6 +1694,7 @@ class Control:
             "identity_errors": self.identity_errors,
             "av_checked": self.av_checked, "av_errors": self.av_errors, "av_error_kinds": dict(self.av_error_kinds),
             "av_error_files": list(self.av_error_files),
+            "av_partial": self.av_partial, "av_partial_kinds": dict(self.av_partial_kinds), "av_partial_files": list(self.av_partial_files),
             # 补查队列（暂时性 AV 错误的路径）：server 终态分支消费后清空，engine 不自己投递（分层同 _capability_settings_loader）
             "av_pending": list(self.av_pending),
             "yara_checked": self.yara_checked, "yara_errors": self.yara_errors, "yara_error": self.yara_error,
