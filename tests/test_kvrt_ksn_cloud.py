@@ -17,7 +17,9 @@ kvrt = importlib.import_module("engine_kvrt")
 
 class KsnReachable(unittest.TestCase):
     def setUp(self):
-        kvrt._ksn_cache.update(ts=0.0, ok=False)  # 每个用例从冷缓存开始
+        # 冷缓存 = 明确过期。不能用 ts=0：CI 容器的 monotonic() 从 0 起，now-0 < TTL 会命中「未过期」
+        # 分支直接返回缓存的 ok=False，根本不探（本地 monotonic 几百万秒才碰巧绿）。
+        kvrt._ksn_cache.update(ts=kvrt.time.monotonic() - kvrt.KSN_CACHE_TTL - 1, ok=False)
 
     def test_cold_cache_probes_and_true_when_first_endpoint_ok(self):
         with mock.patch.object(kvrt, "_tcp_reachable", side_effect=[True, False]) as tcp:
