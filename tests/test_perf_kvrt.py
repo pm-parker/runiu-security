@@ -37,7 +37,8 @@ class DirectoryPlan(unittest.TestCase):
 
     def test_cross_batch_start_count(self):
         paths = ['/stub/a/%d' % i for i in range(4001)]
-        del os.environ['RUNIU_KVRT_DIR_PLAN']
+        # 旧语义（按文件切批）现在是显式开关 RUNIU_KVRT_DIR_PLAN=0；默认已改为按目录
+        os.environ['RUNIU_KVRT_DIR_PLAN'] = '0'
         self.assertEqual(self.scan(paths), ({}, ''))
         self.assertEqual(self.dirs(), [['/stub/a']] * 3)
         self.popen.reset_mock()
@@ -47,6 +48,14 @@ class DirectoryPlan(unittest.TestCase):
         self.proc.communicate.assert_called_with(timeout=600 + 4001 * .05)
         self.assertEqual(self.stats, dict(requested=4001, attempted=4001, verified=0,
                                           unknown=4001, coverage='unknown'))
+
+    def test_default_is_directory_plan(self):
+        # 默认（变量缺失）必须走按目录分批：4001 个同目录文件 → 1 次启动，不是 3 次。
+        # 这是 4.2.51 生产机 23h 事故的直接回归锚点（旧默认按 2000 文件切 → 218 批）。
+        del os.environ['RUNIU_KVRT_DIR_PLAN']
+        paths = ['/stub/a/%d' % i for i in range(4001)]
+        self.assertEqual(self.scan(paths), ({}, ''))
+        self.assertEqual(self.dirs(), [['/stub/a']])
 
     @patch.object(k, 'DIR_BATCH', 2)
     def test_exact_dirs_and_batch_hits(self):

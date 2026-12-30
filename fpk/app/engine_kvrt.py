@@ -461,12 +461,20 @@ class _DirBudgetError(ValueError):
 
 
 def _batches(paths, workroot, cancel_event):
-    if os.environ.get('RUNIU_KVRT_DIR_PLAN') != '1':
+    # 按目录分批（默认）。每批给 KVRT 的是目录而非文件，让它自己遍历（C++ 实现，比逐文件快几个量级）。
+    #
+    # 为什么不用旧的「每 2000 文件一批」：生产机 435k 文件散在大量单文件目录时，一批 2000 文件能横跨
+    # 上千个目录，_run_kvrt 每目录一个 -custom → KVRT 每目录一次扫描上下文初始化，再加上每批重新
+    # 解包 400MB 二进制 + 加载库。4.2.51 实测 12 分钟/批，218 批推算 23h。
+    # 按目录分批后：批内目录数受 DIR_BATCH 和 argv 预算双重约束，每批 KVRT 只初始化一次上下文。
+    #
+    # 只重排候选文件；不合并祖先，也不解析链接（保持既有约定）。保留每批文件数用于原超时公式。
+    # RUNIU_KVRT_DIR_PLAN=0 可退回旧的按文件切批（应急开关，不宣传）。
+    if os.environ.get('RUNIU_KVRT_DIR_PLAN') == '0':
         for i in range(0, len(paths), BATCH):
             yield paths[i:i + BATCH]
         return
 
-    # 只重排候选文件；不合并祖先，也不解析链接。保留每批文件数用于原超时公式。
     groups = {}
     for p in paths:
         if cancel_event is not None and cancel_event.is_set():
