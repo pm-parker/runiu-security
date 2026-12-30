@@ -390,6 +390,8 @@ def overview(srv, uid, refresh=False):
         # 卡巴斯基与 ClamAV / YARA-X 并列（用户 m06438 ②）：首页防护状态按同一位次展示
         "kaspersky": bool(s.get("engine_kvrt", False)),
         "kasperskyReady": bool(s.get("engine_kvrt", False)) and srv.engine_kvrt.available(),
+        # KSN 云引擎：仅引擎已就绪时探测（未部署/未启用时 None，UI 不渲染）。用户视角只要「已连接 / 未连接」
+        "kasperskyCloud": (srv.engine_kvrt.ksn_reachable() if (s.get("engine_kvrt", False) and srv.engine_kvrt.available()) else None),
         "heuristic": bool(s.get("engine_heuri", True)),
         "availableEngines": available_engines,
         "activeScanId": active["id"] if active else None,

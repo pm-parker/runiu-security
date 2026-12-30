@@ -26,6 +26,7 @@ import http.client
 import json
 import os
 import re
+import socket
 import stat
 import threading
 import time
@@ -173,6 +174,39 @@ def available():
         return os.path.isfile(p) and os.access(p, os.X_OK) and os.path.getsize(p) > 0
     except OSError:
         return False
+
+
+# ---- KSN 云引擎连通性 ----
+# KVRT 不暴露 KSN 会话状态：stdout 的「Network is unavailable!」在有网/无网两组对照里逐字相同（测试机
+# unshare -n 实验），.klr 报告也无引擎来源字段。唯一诚实的证据是：KVRT 实际会连的两个端点 TCP 可达。
+# 探测结果缓存 5 分钟：首页每 2s 轮询 /overview，不能每次都连。
+# 文案：UI 写「已连接」而不是「可达」——用户不区分这两词（用户 m06709）。本函数的职责是让「已连接」配得上。
+KSN_ENDPOINTS = (("click.kaspersky.com", 443), ("ksn.kaspersky-labs.com", 443))
+KSN_PROBE_TIMEOUT = 3.0
+KSN_CACHE_TTL = 300.0
+_ksn_cache = {"ts": 0.0, "ok": False}
+
+
+def _tcp_reachable(host, port, timeout):
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def ksn_reachable(force=False):
+    """任一 KSN 端点 TCP 可达即 True。任何一端点通就算：两个域名指向同一后端的不同入口。"""
+    now = time.monotonic()
+    if not force and (now - _ksn_cache["ts"]) < KSN_CACHE_TTL:
+        return _ksn_cache["ok"]
+    ok = False
+    for host, port in KSN_ENDPOINTS:
+        if _tcp_reachable(host, port, KSN_PROBE_TIMEOUT):
+            ok = True
+            break
+    _ksn_cache["ts"], _ksn_cache["ok"] = now, ok
+    return ok
 
 
 # ---- KVRT 三协议同意（EULA / 隐私政策 / KSN 声明） ----
