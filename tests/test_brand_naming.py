@@ -62,20 +62,25 @@ class BrandNaming(unittest.TestCase):
 
     def test_about_page_product_block(self):
         about = read("ui-src/src/pages/About.vue")
-        self.assertIn(f"<h2>{MAIN}</h2>", about)
+        # #97 重设计：产品区改为 header.mg-brand（柑橙 R 标 + 主名 strong + 版本行），不再是 h2
+        self.assertIn('<strong>Runiu Antivirus</strong>', about)
+        self.assertIn('alt="双角 R"', about, "产品区必须带 R 图标（图标承担 R）")
         self.assertNotIn("儒牛安全", about, "关于页不再显示中文副标题")
         self.assertNotIn("NAS 版", about, "关于页不再显示版本说明")
 
     def test_wordmark_and_footer_no_chinese_no_edition(self):
-        """顶栏/页脚：图标 R + uniu Antivirus，无「儒牛安全」副标题、无「NAS 版」徽标。"""
+        """顶栏/页脚：图标 R + 分段式 wordmark（RUNIU / ANTIVIRUS），无「儒牛安全」副标题、无「NAS 版」微标。"""
         app = read("ui-src/src/App.vue")
         self.assertNotIn("儒牛安全", app.split("<script")[0], "App.vue 模板区不得出现中文副标题")
         self.assertNotIn("NAS 版", app)
         self.assertNotIn('class="edition"', app)
-        self.assertIn("uniu Antivirus</strong>", app, "顶栏文字应为 uniu Antivirus（R 由图标承担）")
-        self.assertIn('class="sr-only">R</span>', app, "读屏完整名：R + uniu Antivirus")
+        # #97：wordmark 拆成两行小型大写，R 由 svg.brand-mark 承担；按钮 aria-label 给读屏完整名
+        self.assertIn('<b>RUNIU</b><small>ANTIVIRUS</small>', app, "顶栏文字应为分段式 RUNIU / ANTIVIRUS（R 由图标承担）")
+        self.assertIn('class="brand-mark"', app, "R 图标 svg 必须存在")
+        self.assertIn('aria-label="Runiu Antivirus 总览"', app, "读屏完整名：Runiu Antivirus")
+        self.assertNotIn('class="sr-only">R</span>', app, "旧版 sr-only R 已由 aria-label 取代")
         css = read("ui-src/src/glass.css")
-        self.assertNotIn(".edition", css, "NAS 版徽标样式应删除")
+        self.assertNotIn(".edition", css, "NAS 版微标样式应删除")
         self.assertNotIn(".wordmark small", css, "副标题样式应删除")
 
     def test_appcenter_guidance_uses_main_name(self):
