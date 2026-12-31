@@ -16,6 +16,8 @@ ClamAV + YARA-X + 卡巴斯基，三个引擎交叉查同一个文件。<br>
 
 **[下载安装包](../../releases/latest)** · [为什么是三引擎](#为什么是三引擎) · [安全边界](#安全边界) · [截图](#截图) · [安装](#安装)
 
+<img src="docs/screenshots/runiu-triple-engine.png" width="460" alt="儒牛安全三引擎包装：ClamAV、YARA-X 和按需开启的卡巴斯基 KVRT">
+
 </div>
 
 ---
@@ -182,3 +184,5 @@ scripts/deploy.sh --release                    # 打包（需 fnpack 开发者�
 - [Kaspersky KVRT](https://www.kaspersky.com/downloads/free-virus-removal-tool) — Kaspersky Freeware License，不随包分发，开启时从官方直链下载
 
 </div>
+
+[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)
