@@ -55,19 +55,25 @@ try {
     const { targetId } = await call('Target.createTarget', { url: 'about:blank' })
     const { sessionId } = await call('Target.attachToTarget', { targetId, flatten: true })
     await call('Emulation.setDeviceMetricsOverride', { width: size, height: size, deviceScaleFactor: 1, mobile: false }, sessionId)
+    // 强制页面底色透明：仅靠 omitBackground + CSS 对 data: 页不生效，四角会变白（ctype 2）
+    await call('Emulation.setDefaultBackgroundColorOverride', { color: { r: 0, g: 0, b: 0, a: 0 } }, sessionId)
     const svg64 = await readFile(join(root, 'fpk/app/ui/images/runiu-shield.svg'), 'utf8')
     const sized = svg64.replace(/width="64" height="64"/, `width="${size}" height="${size}"`)
-    const html = `<!doctype html><html><style>*{margin:0}html,body{overflow:hidden}svg{display:block}</style><body>${sized}</body></html>`
+    const html = `<!doctype html><html><style>*{margin:0}html,body{overflow:hidden;background:transparent}svg{display:block}</style><body>${sized}</body></html>`
     await call('Page.navigate', { url: 'data:text/html;charset=utf-8,' + encodeURIComponent(html) }, sessionId)
     await new Promise(r => setTimeout(r, 400))
-    const cap = await call('Page.captureScreenshot', { format: 'png' }, sessionId)
+    // omitBackground：页面底色透明，圆角四角才是真 alpha（tests/test_branding.py 要求 ctype=6 RGBA）
+    const cap = await call('Page.captureScreenshot', { format: 'png', omitBackground: true }, sessionId)
     await call('Target.closeTarget', { targetId })
     return Buffer.from(cap.data, 'base64')
   }
-  await writeFile(join(root, 'fpk/ICON_256.PNG'), await shot(256))
-  await writeFile(join(root, 'fpk/ICON.PNG'), await shot(64))
-  await writeFile(join(root, 'fpk/app/ui/images/icon_256.png'), await shot(256))
-  await writeFile(join(root, 'fpk/app/ui/images/icon_64.png'), await shot(64))
+  // 每个尺寸只渲染一次，同字节写两处：tests/test_branding.py 要求 ui/images/icon_*.png 与 ICON*.PNG 逐字节一致
+  const png256 = await shot(256)
+  const png64 = await shot(64)
+  await writeFile(join(root, 'fpk/ICON_256.PNG'), png256)
+  await writeFile(join(root, 'fpk/ICON.PNG'), png64)
+  await writeFile(join(root, 'fpk/app/ui/images/icon_256.png'), png256)
+  await writeFile(join(root, 'fpk/app/ui/images/icon_64.png'), png64)
   socket.close()
   console.log('OK: ICON.PNG/ICON_256.PNG + ui/images/{icon_64,icon_256}.png（蓝色渐变圆角方+白R）')
 } finally {

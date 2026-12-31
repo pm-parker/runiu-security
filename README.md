@@ -58,6 +58,7 @@ Runiu 做的就是补上这一环：**看着文件进出 NAS，把恶意软件�
 - **非 root 运行**，启动时校验，root 直接拒启
 - **不监听任何网络端口**，Web 服务只在 unix socket 上
 - **出站仅限病毒库更新**（ClamAV / YARA / 卡巴斯基官方源），不做云查询、不上传文件、不收集遥测
+- **可选的 CVAP 复核查询**（Issue #99）是独立模块、默认不启用：只在你显式提供个人 API Key 时，把 **SHA-256 哈希**发往国家计算机病毒应急处理中心平台查询已有报告；永不发送文件、文件名或路径，密钥不落盘不进日志。详见 [docs/CVAP-复核查询.md](docs/CVAP-复核查询.md)
 - **扫描只读**，唯一会动文件的操作是用户确认后的隔离
 - **申请的飞牛权限只有「读取授权目录」**，卸载即清空
 
@@ -167,7 +168,6 @@ cd ui-src && npm ci && npm run build           # 前端
 node --test tests/*.test.mjs                   # 前端测试
 scripts/deploy.sh --release                    # 打包（需 fnpack 开发者证书）
 ```
-
 详见 [docs/](docs/)。
 
 </details>
