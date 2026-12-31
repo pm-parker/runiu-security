@@ -11,7 +11,7 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { extname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const chrome = process.env.CHROME_BIN || (process.platform === 'darwin'
@@ -242,53 +242,60 @@ async function exercise(call, origin, theme) {
   return ctx
 }
 
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png' }
-const server = createServer(async (req, res) => {
+// 可复用 harness：mock API + 静态服务 + 私有 profile headless Chrome + CDP call；审计与截图探针共用
+export async function runHarness(fn) {
+  const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png' }
+  const server = createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, 'http://127.0.0.1')
+      if (url.pathname.startsWith('/app/runiu-security/')) url.pathname = url.pathname.slice('/app/runiu-security'.length)
+      if (url.pathname.startsWith('/api/v1/')) return await m.handle(req, res, url)
+      const path = url.pathname === '/' ? '/index.html' : url.pathname
+      if (req.method !== 'GET' || !/^\/(?:assets\/|images\/)?[\w-]+\.(?:html|js|css|svg|png)$/.test(path)) { res.writeHead(404); return res.end() }
+      const data = await readFile(join(root, 'fpk/app/ui', path))
+      res.writeHead(200, { 'Content-Type': types[extname(path)], 'Cache-Control': 'no-store', 'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'" }); res.end(data)
+    } catch { res.writeHead(500); res.end() }
+  })
+  const m = mock()
+  await mkdir(join(root, 'tmp'), { recursive: true })
+  const profile = await mkdtemp(join(root, 'tmp/perf-audit-'))
+  let child, exited, socket, stderr = ''
   try {
-    const url = new URL(req.url, 'http://127.0.0.1')
-    if (url.pathname.startsWith('/app/runiu-security/')) url.pathname = url.pathname.slice('/app/runiu-security'.length)
-    if (url.pathname.startsWith('/api/v1/')) return await m.handle(req, res, url)
-    const path = url.pathname === '/' ? '/index.html' : url.pathname
-    if (req.method !== 'GET' || !/^\/(?:assets\/|images\/)?[\w-]+\.(?:html|js|css|svg|png)$/.test(path)) { res.writeHead(404); return res.end() }
-    const data = await readFile(join(root, 'fpk/app/ui', path))
-    res.writeHead(200, { 'Content-Type': types[extname(path)], 'Cache-Control': 'no-store', 'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'" }); res.end(data)
-  } catch { res.writeHead(500); res.end() }
-})
-const m = mock()
-await mkdir(join(root, 'tmp'), { recursive: true })
-const profile = await mkdtemp(join(root, 'tmp/perf-audit-'))
-let child, exited, socket, stderr = ''
-let light, dark
-try {
-  server.listen(0, '127.0.0.1'); await once(server, 'listening')
-  const origin = `http://127.0.0.1:${server.address().port}`
-  child = spawn(chrome, ['--headless=new', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check',
-    '--disable-background-networking', '--disable-component-update', '--disable-sync', '--disable-extensions',
-    '--disable-gpu', '--disable-dev-shm-usage',
-    '--proxy-server=127.0.0.1:0', `--proxy-bypass-list=<-loopback>;${origin.slice(7)}`, '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
-    `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] })
-  child.stderr.setEncoding('utf8').on('data', chunk => { for (const line of chunk.split('\n')) if (line && !/dbus|UPower|object_proxy/.test(line)) stderr = (stderr + line + '\n').slice(-4096) })
-  await once(child, 'spawn')
-  exited = once(child, 'exit')
-  const unexpectedExit = exited.then(([code, signal]) => { throw Error(`Chrome exited: code=${code} signal=${signal}`) })
-  const endpoint = await Promise.race([browserEndpoint(profile, child, () => stderr), unexpectedExit])
-  socket = new WebSocket(endpoint)
-  await Promise.race([once(socket, 'open', { signal: AbortSignal.timeout(12000) }), unexpectedExit,
-    once(socket, 'error').then(() => { throw Error('Chrome WebSocket handshake failed') })])
-  const call = cdp(socket)
-  light = await exercise(call, origin, 'light')
-  dark = await exercise(call, origin, 'dark')
-} catch (error) {
-  if (stderr) console.error('Chrome stderr (tail):', stderr.trimEnd())
-  throw error
-} finally {
-  socket?.close()
-  if (exited && child.exitCode === null && child.signalCode === null) { child.kill(); const timer = setTimeout(() => child.kill('SIGKILL'), 3000); try { await exited } finally { clearTimeout(timer) } }
-  server.close(); server.closeAllConnections()
-  await rm(profile, { recursive: true, force: true, maxRetries: 4 })
+    server.listen(0, '127.0.0.1'); await once(server, 'listening')
+    const origin = `http://127.0.0.1:${server.address().port}`
+    child = spawn(chrome, ['--headless=new', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check',
+      '--disable-background-networking', '--disable-component-update', '--disable-sync', '--disable-extensions',
+      '--disable-gpu', '--disable-dev-shm-usage',
+      '--proxy-server=127.0.0.1:0', `--proxy-bypass-list=<-loopback>;${origin.slice(7)}`, '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
+      `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] })
+    child.stderr.setEncoding('utf8').on('data', chunk => { for (const line of chunk.split('\n')) if (line && !/dbus|UPower|object_proxy/.test(line)) stderr = (stderr + line + '\n').slice(-4096) })
+    await once(child, 'spawn')
+    exited = once(child, 'exit')
+    const unexpectedExit = exited.then(([code, signal]) => { throw Error(`Chrome exited: code=${code} signal=${signal}`) })
+    const endpoint = await Promise.race([browserEndpoint(profile, child, () => stderr), unexpectedExit])
+    socket = new WebSocket(endpoint)
+    await Promise.race([once(socket, 'open', { signal: AbortSignal.timeout(12000) }), unexpectedExit,
+      once(socket, 'error').then(() => { throw Error('Chrome WebSocket handshake failed') })])
+    const call = cdp(socket)
+    return await fn(call, origin)
+  } catch (error) {
+    if (stderr) console.error('Chrome stderr (tail):', stderr.trimEnd())
+    throw error
+  } finally {
+    socket?.close()
+    if (exited && child.exitCode === null && child.signalCode === null) { child.kill(); const timer = setTimeout(() => child.kill('SIGKILL'), 3000); try { await exited } finally { clearTimeout(timer) } }
+    server.close(); server.closeAllConnections()
+    await rm(profile, { recursive: true, force: true, maxRetries: 4 })
+  }
 }
 
-// ───── 报告 ─────
+// ───── 主入口：性能审计报告（--probe 时跳过，供截图探针复用 harness） ─────
+// 仅直接运行本文件时出报告；被 shot_probe.mjs import 时跳过
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+const { light, dark } = await runHarness(async (call, origin) => ({
+  light: await exercise(call, origin, 'light'),
+  dark: await exercise(call, origin, 'dark'),
+}))
 const assets = (light.resources || []).filter(r => !r.name.includes('/api/v1/'))
 const apiRes = (light.resources || []).filter(r => r.name.includes('/api/v1/'))
 const totalEnc = assets.reduce((a, r) => a + r.enc, 0)
@@ -323,4 +330,5 @@ if (asJson) {
   for (const a of assets) { if (/\.(js|css|html|svg)$/.test(a.name)) { const buf = await readFile(join(root, 'fpk/app/ui', a.name)); gz += gzipSync(buf, { level: 6 }).length } }
   console.log(`\n[压缩收益]  文本类资源当前传输 ${kb(totalEnc)}；若服务端 gzip(L6) 约 ${kb(gz)}，节省 ${Math.round((1 - gz / totalEnc) * 100)}%（server.py 当前无 Content-Encoding）`)
   console.log(`\n[预算对照]  首屏 LCP<2.5s · CLS<0.1 · 长任务<50ms · 堆<50MB · 请求<20 · 传输<500KB`)
+}
 }
