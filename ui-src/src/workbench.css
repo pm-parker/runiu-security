@@ -110,11 +110,9 @@ html:not(.embedded) .wb-page.is-fixscroll > :is(.ops-panel, .adm-panel):last-chi
 .adm-jump input:focus { outline: 2px solid var(--accent, #2563eb); outline-offset: -1px }
 @media (max-width: 650px) { .adm-pager { width: 100%; justify-content: flex-start; margin-left: 0 } .adm-stack > .panel.adm-panel {padding:0 14px} .adm-stack {gap:10px} .adm-stack .adm-line {flex-wrap:wrap} .adm-stack .adm-line .adm-tiers {flex-basis:100%;justify-content:flex-start} }
 
-/* 未授权引导横幅（m09292）：全页顶部常驻，直到飞牛授权目录（overview 轮询自动消失）*/
-.auth-banner { display: flex; align-items: center; gap: 12px; padding: 10px var(--inset); font-size: 13px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line) }
+/* 未授权引导横幅（m09292）：全页顶部常驻，直到飞牛授权目录（overview 轮询自动消失）。
+   #97 晴蓝版：布局/配色基线由 sky.css 定义（.auth-banner 基础 + tone 语义色），此处只保留结构辅助。 */
 .auth-banner > svg { flex: none }
-.auth-banner.off { color: #7a2e0e; background: #fbeee6; border-color: #e9c7b5 }
-.auth-banner.warn { color: var(--warn, #b45309); background: #f6efdf; border-color: #e0d3b4 }
 .auth-copy { flex: 1; min-width: 0 }
 .auth-copy strong { font-weight: 600 }
 .auth-copy p { margin: 2px 0 0; color: inherit; opacity: .9 }

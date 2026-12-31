@@ -47,12 +47,31 @@ with sync_playwright() as p:
     emb = pg.evaluate("document.documentElement.classList.contains('embedded')")
     check(emb, "html.embedded", "on" if emb else "OFF")
 
-    pad = pg.evaluate("getComputedStyle(document.querySelector('.desk')).paddingTop")
-    check(pad == "0px", ".desk.paddingTop", pad)
+    pad = pg.evaluate("getComputedStyle(document.querySelector('.sky-desk')).backgroundImage")
+    check(pad in ("none", ""), ".sky-desk.backgroundImage", str(pad)[:40])
 
-    win = pg.evaluate("const s=getComputedStyle(document.querySelector('.window'));[s.borderRadius,s.boxShadow]")
-    check(win[0] == "0px", ".window.borderRadius", win[0])
-    check(win[1] in ("none", ""), ".window.boxShadow", str(win[1])[:30])
+    win = pg.evaluate("const s=getComputedStyle(document.querySelector('.sky-window'));[s.width,s.height,s.borderRadius,s.boxShadow,s.outlineWidth]")
+    check(win[0] == "1280px" and win[1] == "800px", ".sky-window.size", f"{win[0]}x{win[1]}")
+    check(win[2] == "0px", ".sky-window.borderRadius", win[2])
+    check(win[3] in ("none", ""), ".sky-window.boxShadow", str(win[3])[:30])
+    check(win[4] == "0px", ".sky-window.outlineWidth", win[4])
+
+    # 晴蓝版授权横幅 tone 配色探针：warn（未授权）与 off（接口异常）应有不同语义色
+    tones = pg.evaluate("""() => {
+      const mk = (tone) => {
+        const el = document.createElement('div');
+        el.className = 'auth-banner ' + tone;
+        el.innerHTML = '<div class="auth-copy"><strong>探针</strong><p>tone=' + tone + '</p></div>';
+        document.querySelector('.sky-content').appendChild(el);
+        const s = getComputedStyle(el);
+        const r = {borderLeft: s.borderLeftColor, bg: s.backgroundColor};
+        el.remove();
+        return r;
+      };
+      return {warn: mk('warn'), off: mk('off')};
+    }""")
+    check(tones["warn"]["borderLeft"] != tones["off"]["borderLeft"], "banner.tone边条区分", f"warn={tones['warn']['borderLeft']} off={tones['off']['borderLeft']}")
+    check(tones["warn"]["bg"] not in ("rgb(253, 246, 231)", "rgb(255, 248, 235)"), "banner.warn非旧米黄底", tones["warn"]["bg"])
 
     # 触发一个真模态弹窗：停止扫描确认框需要扫描在跑，这里改用「关于」页之外更稳的方式——
     # 直接调 core.confirm()（页面已把它挂到 window 供调试）
