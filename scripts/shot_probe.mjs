@@ -16,7 +16,7 @@ await runHarness(async (call, origin) => {
     do { if (await page(expr)) return; await new Promise(r => setTimeout(r, 50)) } while (Date.now() < deadline)
     throw Error('Timed out: ' + label)
   }
-  await call('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false }, sessionId)
+  await call('Emulation.setDeviceMetricsOverride', { width: 1024, height: 600, deviceScaleFactor: 1, mobile: false }, sessionId)
   await call('Page.enable', {}, sessionId)
   await call('Page.navigate', { url: origin + '/' }, sessionId)
   await wait(`document.querySelector('#page')?.dataset.view === 'home'`, 'home view')
