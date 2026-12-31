@@ -87,7 +87,8 @@ class BannerSourceGuard(unittest.TestCase):
         self.assertRegex(self.src, r"dismissible: false \}\n  return \{ tone: 'off'[^\n]*dismissible: true")
 
     def test_no_v_html_in_banner(self):
-        seg = self.src[self.src.index('class="auth-banner"'):self.src.index('class="task-slot"')]
+        # #97 移除顶部任务条（task-slot）；横幅切片右边界改为紧随其后的 <main class="page">
+        seg = self.src[self.src.index('class="auth-banner"'):self.src.index('<main class="page"')]
         self.assertNotIn("v-html", seg)
 
 

@@ -11,7 +11,8 @@ FPK="$ROOT/fpk"
 NAME=runiu-security
 # 版本号：manifest 自 4.1.10 起值带双引号（"4.1.14"），旧写法 '=\K[0-9.]+' 匹配不到 → VER 为空
 # → set -e 静默退出，签名包从 4.1.9 之后再没构建成功过（4.1.10~4.1.13 发的都是无签名调试包）。
-VER="$(grep -oP '^version\s*=\s*"?\K[0-9.]+' "$FPK/manifest" || true)"
+# 飞牛版本格式 x.y.z[-r]（fnpack 实测：-beta.1 被拒，只接受整数修订号 -r）；字符类须含 '-' 否则 4.3.0-1 会被截成 4.3.0，产物名与 manifest 不一致
+VER="$(grep -oP '^version\s*=\s*"?\K[0-9]+(?:\.[0-9]+){2}(?:-\d+)?' "$FPK/manifest" || true)"
 [ -n "$VER" ] || { echo "无法从 fpk/manifest 解析版本号" >&2; exit 1; }
 OUT="$FPK/$NAME-$VER.fpk"
 # 开发者证书（fnpack build 不带 --key/--cert 时会静默出无签名包："Defaults to the imported certificate" 实际不生效）
