@@ -212,13 +212,13 @@ onBeforeUnmount(() => { compactScreen.removeEventListener?.('change',resizeMenu)
       <button v-if="drawer" class="sky-shade drawer-close" aria-label="收起导航" @click="drawer=false"></button>
       <nav class="primary-nav sky-rail" aria-label="主导航">
         <button v-for="[key,label] in GROUPS" :key="key" :data-route="key" :title="label" :aria-label="label" :aria-current="group===key?'page':undefined" class="rail-control" @click="nav(key)">
-          <SkyGlyph :name="key" :size="21"/><span>{{label}}</span>
+          <SkyGlyph :name="key" :size="21" variant="solid"/><span>{{label}}</span>
           <i v-if="key==='scan' && (active || store.overview?.openDetectionCount)" :class="{busy:!store.overview?.openDetectionCount}"></i>
           <i v-if="key==='logs' && logUnread" class="unread"></i>
         </button>
         <div class="rail-space"></div>
-        <button class="rail-control" title="本机 NAS 信息" aria-label="本机 NAS 信息" @click="drawer=false;showNode()"><SkyGlyph name="message" :size="21"/><span>本机信息</span></button>
-        <button class="rail-control" title="使用帮助" aria-label="使用帮助" @click="drawer=false;guide()"><SkyGlyph name="help" :size="21"/><span>使用帮助</span></button>
+        <button class="rail-control" title="本机 NAS 信息" aria-label="本机 NAS 信息" @click="drawer=false;showNode()"><SkyGlyph name="message" :size="21" variant="solid"/><span>本机信息</span></button>
+        <button class="rail-control" title="使用帮助" aria-label="使用帮助" @click="drawer=false;guide()"><SkyGlyph name="help" :size="21" variant="solid"/><span>使用帮助</span></button>
       </nav>
       <div class="sky-content">
       <nav v-if="group !== 'home'" class="subnav" id="subnav" aria-label="二级导航">

@@ -1,8 +1,19 @@
 <script setup>
-defineProps({name:String,size:{type:Number,default:22}})
+// 线框（默认）与实心（variant="solid"）两套同几何图标。实心版用于主导航：晴蓝 --primary 填充 + 挖空细节，
+// 与首页磁贴 / 顶栏 wordmark 同色系；暗色主题由 .sky-rail 把 currentColor 切到 --blueLine。
+defineProps({name:String,size:{type:Number,default:22},variant:{type:String,default:'line'}})
 </script>
 <template>
-  <svg class="sky-glyph" :width="size" :height="size" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <svg v-if="variant==='solid'" class="sky-glyph sky-glyph-solid" :width="size" :height="size" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <path v-if="name==='home'" fill-rule="evenodd" d="M11.3 2.6a1.1 1.1 0 0 1 1.4 0l9.2 7.4a1.1 1.1 0 0 1-1.4 1.7l-1-0.8V20a1.5 1.5 0 0 1-1.5 1.5h-4V15h-4v6.5H5A1.5 1.5 0 0 1 3.5 20v-9.1l-1 .8a1.1 1.1 0 0 1-1.4-1.7Z"/>
+    <path v-else-if="name==='scan'" fill-rule="evenodd" d="M10 2a8 8 0 1 0 4.9 14.3l5.4 5.4a1.3 1.3 0 0 0 1.8-1.8l-5.4-5.4A8 8 0 0 0 10 2Zm0 2.6a5.4 5.4 0 1 1 0 10.8 5.4 5.4 0 0 1 0-10.8Z"/>
+    <path v-else-if="name==='vault'" fill-rule="evenodd" d="M4.5 2.5h15a2 2 0 0 1 2 2v15a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2v-15a2 2 0 0 1 2-2Zm1.5 4v11h12v-11H6Zm6 2.2a3.3 3.3 0 1 1 0 6.6 3.3 3.3 0 0 1 0-6.6Z"/>
+    <path v-else-if="name==='logs'" d="M2.5 4.3h19v2.2h-19zM2.5 8.2h19v2.2h-19zM2.5 12h19v2.2h-19zM2.5 15.8h19V18h-19zM2.5 19.7h13v1.9h-13z"/>
+    <path v-else-if="name==='settings'" fill-rule="evenodd" d="m10 2-.5 2.7-2 1-2.6-1.2L2.5 8l2 2.1V14l-2 2 2.4 3.5 2.6-1.2 2 1 .5 2.7h4l.5-2.7 2-1 2.6 1.2 2.4-3.5-2-2v-3.9l2-2.1-2.4-3.5-2.6 1.2-2-1L14 2Zm2 6.5a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7Z"/>
+    <path v-else-if="name==='help'" fill-rule="evenodd" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm.1 4.4c-2 0-3.4 1.2-3.7 3.1a1.1 1.1 0 0 0 2.2.4c.1-.9.6-1.4 1.5-1.4.8 0 1.4.5 1.4 1.2 0 .6-.3 1-1.3 1.7-1 .8-1.5 1.6-1.5 2.9v.3a1.1 1.1 0 0 0 2.2 0c0-.7.3-1.1 1.2-1.8 1.1-.8 1.7-1.7 1.7-3 0-2-1.5-3.4-3.7-3.4Zm-.1 10.3a1.3 1.3 0 1 0 0 2.6 1.3 1.3 0 0 0 0-2.6Z"/>
+    <path v-else-if="name==='message'" fill-rule="evenodd" d="M2.5 3.5h15A1.5 1.5 0 0 1 19 5v8.5a1.5 1.5 0 0 1-1.5 1.5H9.6l-4 3a.8.8 0 0 1-1.3-.7V15H2.5A1.5 1.5 0 0 1 1 13.5V5a1.5 1.5 0 0 1 1.5-1.5Zm4 4.2a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2Zm3.5 0a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2Zm3.5 0a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2Z"/><path d="M21.5 8.5a1 1 0 0 0-1 1V18h-2.2a1 1 0 0 0-.6.2l-2.7 2 .1-1.2a1 1 0 0 0-1-1h-1.3v-2h2.3a1.5 1.5 0 0 1 1.5 1.5v.1l.6-.4V17h.4v-6.5h-2.5V8.5h5.4a1.5 1.5 0 0 1 1 1.5Z" opacity=".55"/>
+  </svg>
+  <svg v-else class="sky-glyph" :width="size" :height="size" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <g v-if="name==='home'"><path d="M2.5 10.7 12 3l9.5 7.7M5 9.2V21h5v-6h4v6h5V9.2"/></g>
     <g v-else-if="name==='scan'"><circle cx="10" cy="10" r="7.25"/><path d="m15.2 15.2 6.2 6.2"/></g>
     <g v-else-if="name==='vault'"><rect x="2.7" y="2.7" width="18.6" height="18.6" rx=".9"/><circle cx="12" cy="12" r="3.3"/></g>

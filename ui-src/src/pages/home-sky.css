@@ -1,6 +1,8 @@
 /* Reference frame 1024 x 600: origin 78,73 / columns 215, gutters 20 / height 348.
    扫描进行中：放大镜虚线旋转 + 呼吸，绿色磁贴下半区显示实时状态与「查看任务」。首页不再显示顶部任务条。 */
-.sky-home{--tile-h:clamp(236px,calc(min(600px,100dvh) - 294px),348px);display:flex;flex-direction:column;width:100%;max-width:none;margin:auto;padding:31px 26px 15px;min-height:100%;color:var(--muted);font-size:14px;line-height:1.45}
+/* 首页为 main.page（flex 列、overflow:auto）的直接子项：min-height:100% 在 flex 子项上不解析，
+   改用 flex:1 0 auto 占满主轴（内容超高仍可滚动），.home-floor 的 margin-top:auto 才有空间把页脚与版本行推到底部。 */
+.sky-home{--tile-h:clamp(236px,calc(min(600px,100dvh) - 294px),348px);display:flex;flex-direction:column;flex:1 0 auto;width:100%;max-width:none;padding:31px 26px 15px;color:var(--muted);font-size:14px;line-height:1.45}
 .home-tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:20px}
 .action-tile{position:relative;height:var(--tile-h);isolation:isolate;overflow:hidden;display:block;width:100%;color:#fff;background:linear-gradient(180deg,#1cacf5,#1fa3e6);box-shadow:0 4px 9px #0c24403b,0 1px 2px #1029431a;border:0;border-radius:4px;transition:filter 140ms,box-shadow 140ms,transform 140ms;font:inherit}
 .action-tile:hover,.action-tile:focus-within{filter:brightness(1.032);box-shadow:0 5px 12px #11374e48,0 2px 3px #15536e1f}
