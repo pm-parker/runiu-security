@@ -1,6 +1,7 @@
-// 盾徽生成：盾形轮廓 + 磁贴同款蓝渐变 + 白色 R（牛角保留）。
-// 用 headless Chrome 把 SVG 栅格化成 fpk/ICON.PNG(64) / fpk/ICON_256.PNG(256)，
-// 并把同样的矢量写成 fpk/app/ui/images/runiu-shield.svg（页内 favicon/apple-touch 用 icon_*.png）。
+// 应用图标生成：ESET ENDPOINT 风格（用户参考图 image-20261231-154048-1.png）。
+// 结构：低饱和灰蓝 squircle 容器 + 右侧大幅白色 R（牛角 R，被图标右/下边缘裁切，视觉主角）
+//       + 左上白色胶囊（内含牛角 R 缩微版）+ 两行留白大写字标「RUNIU / ANTIVIRUS」。
+// 产出：fpk/ICON.PNG(64) / fpk/ICON_256.PNG(256) / ui/images/{icon_64,icon_256}.png / runiu-shield.svg（沿用文件名，避免引用面变动）
 // 用法：CHROME_BIN=... node scripts/gen_shield_icon.mjs
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -12,16 +13,28 @@ import { fileURLToPath } from 'node:url'
 const root = fileURLToPath(new URL('../', import.meta.url))
 const chrome = process.env.CHROME_BIN || 'google-chrome'
 
-// 盾形：宽高比 57/51 与原 R 版面一致，R 平移进盾心。渐变与 .action-tile 同源（#1cacf5→#1fa3e6）。
-const shieldSvg = (size) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-3 -2.5 63 56" width="${size}" height="${size}">
-  <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
-    <stop offset="0" stop-color="#1cacf5"/><stop offset="1" stop-color="#1fa3e6"/>
-  </linearGradient></defs>
-  <path d="M28.5 1.6 3.2 8.9c-1.3.4-2.2 1.6-2.2 3v14.5c0 12.6 10.6 19.9 27.5 22.1 16.9-2.2 27.5-9.5 27.5-22.1V11.9c0-1.4-.9-2.6-2.2-3Z" fill="url(#g)"/>
-  <path transform="translate(8.2 6.8) scale(0.70)" fill="#fff" d="M11 53V21.6C7.6 19.9 5.3 16.2 5.1 10.9 8.2 14.4 11.2 15.3 16.1 15H27c4.5 0 9.1.8 13.3 2.2 5-.3 9.6-3.1 13-8.2.8 6.3-1.6 11.5-7 15 1.4 6.4-1.4 12.5-7.9 15.4L51.8 53H38.5L25.1 38.2v-5.6h4.8c5.1 0 7.9-1.6 7.9-5.1s-2.8-5.3-8.2-5.3H21V53Z"/>
+// 品牌牛角 R（顶栏 wordmark 同一矢量）
+const R_PATH = 'M11 53V21.6C7.6 19.9 5.3 16.2 5.1 10.9 8.2 14.4 11.2 15.3 16.1 15H27c4.5 0 9.1.8 13.3 2.2 5-.3 9.6-3.1 13-8.2.8 6.3-1.6 11.5-7 15 1.4 6.4-1.4 12.5-7.9 15.4L51.8 53H38.5L25.1 38.2v-5.6h4.8c5.1 0 7.9-1.6 7.9-5.1s-2.8-5.3-8.2-5.3H21V53Z'
+
+const iconSvg = (size) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="${size}" height="${size}">
+  <!-- squircle 容器：低饱和灰蓝（参考 ESET ENDPOINT 底色），单色安静，不做渐变 -->
+  <rect x="0" y="0" width="96" height="96" rx="22" fill="#6d8fa8"/>
+  <!-- 右侧视觉主角：大幅白 R，被右/下边缘裁切（clipPath 限定在圆角方内） -->
+  <defs><clipPath id="sq"><rect x="0" y="0" width="96" height="96" rx="22"/></clipPath></defs>
+  <g clip-path="url(#sq)">
+    <path transform="translate(58 29) scale(1.22)" fill="#ffffff" d="${R_PATH}"/>
+  </g>
+  <!-- 左上品牌胶囊（ESET 的 eset 胶囊位）：白底圆角胶囊 + 蓝灰 R -->
+  <g clip-path="url(#sq)">
+    <rect x="12" y="15" width="31" height="13.5" rx="6.75" fill="#ffffff"/>
+    <path transform="translate(16.6 17.3) scale(0.168)" fill="#5d82a0" d="${R_PATH}"/>
+    <!-- 字标两行：RUNIU / ANTIVIRUS，textLength 锁宽保证不侵右列主角区 -->
+    <text x="13" y="43.5" textLength="44" lengthAdjust="spacingAndGlyphs" font-family="system-ui, 'Segoe UI', Arial, sans-serif" font-size="7.5" font-weight="700" fill="#ffffff">RUNIU</text>
+    <text x="13" y="54.5" textLength="44" lengthAdjust="spacingAndGlyphs" font-family="system-ui, 'Segoe UI', Arial, sans-serif" font-size="7.5" font-weight="700" fill="#ffffff">ANTIVIRUS</text>
+  </g>
 </svg>`
 
-await writeFile(join(root, 'fpk/app/ui/images/runiu-shield.svg'), shieldSvg(64))
+await writeFile(join(root, 'fpk/app/ui/images/runiu-shield.svg'), iconSvg(64))
 
 const profile = await mkdtemp(join(root, 'tmp/shield-gen-'))
 let child
@@ -67,7 +80,7 @@ try {
   await writeFile(join(root, 'fpk/app/ui/images/icon_256.png'), await shot(256))
   await writeFile(join(root, 'fpk/app/ui/images/icon_64.png'), await shot(64))
   socket.close()
-  console.log('OK: ICON.PNG/ICON_256.PNG + ui/images/{icon_64,icon_256,runiu-shield}.svg/png')
+  console.log('OK: ICON.PNG/ICON_256.PNG + ui/images/{icon_64,icon_256}.png + runiu-shield.svg（ESET 风格 squircle）')
 } finally {
   if (child) { child.kill(); const t = setTimeout(() => child.kill('SIGKILL'), 2000); try { await once(child, 'exit') } finally { clearTimeout(t) } }
   await rm(profile, { recursive: true, force: true, maxRetries: 3 })
