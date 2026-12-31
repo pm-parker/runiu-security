@@ -1,19 +1,25 @@
 // CVAP 云端复核 UI e2e（Issue #99 接 UI）：headless Chrome + mock /api/v1，真实点击。
-// Requires Node 22+ and installed Google Chrome: [CHROME_BIN=...] node scripts/check_cvap_ui.mjs
+// Requires Node 22+. Chrome 自动发现（CHROME_BIN 优先；否则依次找 google-chrome / chrome-for-testing / macOS）。
 // 覆盖：设置页 Key 不回显 → 同意闸 → 威胁详情露出「CVAP 复核」→ 二次确认 → 结果弹窗（无结论不说安全）
 //      → 平台判定恶意文案 → 撤回同意后入口消失。mock 层断言：前端从未收到/发出明文 key 或 sha256。
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { extname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
-const chrome = process.env.CHROME_BIN || (process.platform === 'darwin'
-  ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'google-chrome')
+const candidates = [process.env.CHROME_BIN, 'google-chrome', 'google-chrome-stable', 'chromium', process.platform === 'darwin' && '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/tmp/cft/chrome-linux64/chrome'].filter(Boolean)
+const chrome = await (async () => {
+  for (const candidate of candidates) {
+    if (candidate.includes('/')) { try { await access(candidate); return candidate } catch {} }
+    else { const found = (await import('node:child_process')).spawnSync(candidate, ['--version'], { stdio: 'ignore' }); if (found.status === 0) return candidate }
+  }
+  throw Error(`Chrome not found; set CHROME_BIN (tried: ${candidates.join(', ')})`)
+})()
 const ok = message => console.log('PASS', message)
 async function until(label, predicate, timeoutMs = 25000) {
   const deadline = Date.now() + timeoutMs

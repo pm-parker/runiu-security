@@ -1,16 +1,23 @@
 // Requires Node 22+ and installed Google Chrome: [CHROME_BIN=...] node scripts/check_scan_ui.mjs
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { extname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
-const chrome = process.env.CHROME_BIN || (process.platform === 'darwin'
-  ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'google-chrome')
+// Chrome 自动发现（CHROME_BIN 优先；否则依次找 google-chrome / chrome-for-testing / macOS），与 check_cvap_ui.mjs 共用同一清单
+const chromeCandidates = [process.env.CHROME_BIN, 'google-chrome', 'google-chrome-stable', 'chromium', process.platform === 'darwin' && '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/tmp/cft/chrome-linux64/chrome'].filter(Boolean)
+const chrome = await (async () => {
+  for (const candidate of chromeCandidates) {
+    if (candidate.includes('/')) { try { await access(candidate); return candidate } catch {} }
+    else { const found = spawnSync(candidate, ['--version'], { stdio: 'ignore' }); if (found.status === 0) return candidate }
+  }
+  throw Error(`Chrome not found; set CHROME_BIN (tried: ${chromeCandidates.join(', ')})`)
+})()
 const ok = message => console.log('PASS', message)
 async function until(label, predicate, timeoutMs = 25000) {
   const deadline = Date.now() + timeoutMs
