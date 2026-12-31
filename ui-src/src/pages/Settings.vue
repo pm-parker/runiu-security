@@ -292,7 +292,7 @@ async function cvapTest() {
           </div>
         </template>
       </details>
-      <details open class="panel">
+      <details open id="cvap-panel" class="panel">
         <summary>CVAP 云端复核<small>{{ cvap.loading ? '读取中…' : cvap.consent ? '已开启' : cvap.hasKey ? '待同意' : '未配置' }}</small></summary>
         <div class="mg-row"><span><strong>独立的第二意见</strong><small>本地引擎结论不一致时，把文件 <strong>SHA-256 哈希</strong>发往国家计算机病毒应急处理中心平台查已有报告。只在你手动点击时发生，<strong>不上传文件</strong>，不接入扫描或监控。</small></span>
           <a class="btn quiet" :href="CVAP_DOCS" target="_blank" rel="noopener">官方文档</a></div>
