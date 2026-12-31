@@ -1,188 +1,98 @@
 <div align="center">
 
-<img src="fpk/app/ui/runiu-desktop-orange.svg" alt="Runiu Antivirus" width="72" height="72">
+# 儒牛安全 · Runiu Antivirus
 
-# Runiu Antivirus（儒牛安全）
+**面向飞牛 fnOS（国内版）与 FygoOS（海外版）的多引擎 NAS 文件安全防护软件**
 
-**飞牛 NAS 上的杀毒软件 · 三引擎 · 免费**
+[下载正式版](https://github.com/pm-parker/runiu-security/releases/latest) · [系统要求](#系统要求) · [快速安装](#快速安装) · [更新日志](https://github.com/pm-parker/runiu-security/releases)
 
-ClamAV + YARA-X + 卡巴斯基，三个引擎交叉查同一个文件。<br>
-文件一进 NAS 就扫，检出即隔离，不提权、不开端口、不上传。
-
-[![Version](https://img.shields.io/badge/version-4.2.17-blue)](fpk/manifest)
-[![fnOS](https://img.shields.io/badge/fnOS-%E2%89%A5%201.2.1202-1f6feb)](fpk/manifest)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![CI](https://github.com/pm-parker/runiu-security/actions/workflows/ci.yml/badge.svg)](https://github.com/pm-parker/runiu-security/actions/workflows/ci.yml)
-
-**[下载安装包](../../releases/latest)** · [为什么是三引擎](#为什么是三引擎) · [安全边界](#安全边界) · [截图](#截图) · [安装](#安装)
-
-<img src="docs/screenshots/runiu-triple-engine.png" width="460" alt="儒牛安全三引擎包装：ClamAV、YARA-X 和按需开启的卡巴斯基 KVRT">
+<img src="docs/screenshots/runiu-fnos-fygoos.png" width="460" alt="儒牛安全：ClamAV、YARA-X 和可选的 Kaspersky 本地和云引擎">
 
 </div>
 
----
+儒牛安全在 NAS 上检查下载、共享和备份目录中的文件，帮助你发现病毒、木马和可疑脚本。一份受感染的安装包即使无法在 NAS 上运行，也可能被其他电脑从共享目录下载并打开。你可以监控新写入的文件，也可以定期检查已有资料。
 
-## 为什么是三引擎
+**首次使用建议保留默认双引擎。** ClamAV 和 YARA-X 随安装包提供，可使用内置检测库离线扫描。需要补充检测时，可按需启用 **Kaspersky 本地和云引擎**。启用前请了解[联网与隐私](#联网与隐私)方面的差异。
 
-没有任何一个引擎能抓住所有恶意软件。每个引擎都有自己擅长的样本，也有自己漏掉的——**漏掉的恰恰是交叉的地方**。
+## 系统要求
 
-Runiu 把三家引擎叠在同一份文件上：
+- **fnOS（国内版）**：1.2.1202 及以上，x86_64（64 位 Intel 或 AMD）。标准防护和增强防护使用同一安装包。
+- **FygoOS（海外版）**：安装包兼容性和最低系统版本尚待验证，请勿直接套用 fnOS 的版本要求。
 
-| 引擎 | 负责什么 |
-|---|---|
-| **ClamAV** | 已知病毒、木马、蠕虫——签名库最全的开源引擎 |
-| **YARA-X** | 新家族和变形样本——1.1 万条行为规则，擅长还没进签名库的东西 |
-| **卡巴斯基** | 商业引擎的检出率——KVRT 官方引擎，需要时开启 |
+| 配置项 | 标准防护（默认） | 增强防护（按需开启） |
+| --- | --- | --- |
+| 检测组合 | ClamAV + YARA-X | 标准防护 + Kaspersky 本地和云引擎 |
+| CPU（最低建议 / 推荐） | 2 核 / 4 核及以上 | 2 核 / 4 核及以上 |
+| **整机内存（最低建议 / 推荐）** | **4 GB / 8 GB 及以上** | **8 GB / 16 GB 及以上** |
+| 可用磁盘空间（最低建议 / 推荐） | 6 GB / 10 GB 及以上 | 8 GB / 15 GB 及以上 |
+| 联网需求 | 更新病毒库及规则时联网 | 还需联网下载组件、使用云端查询 |
+| 数据处理 | 文件在 NAS 本机检测 | 本地检测可结合云端信誉信息；会向第三方发送检测对象相关信息 |
 
-一个文件三个引擎都过，才算干净。**这是单引擎产品做不到的。**
+> **以上是资源规划建议，尚未经过完整的整机最低配置测试。** 内存指 NAS 物理内存，不是应用常驻占用。磁盘空间不含用户数据和隔离文件。大型压缩包、病毒库重载和并发任务可能需要更多资源。
 
-再加上 8 条内置启发式规则抓伪装（双扩展名、勒索信、autorun、宏自启……），以及：
-
-- **文件落地即扫** — 文件进入受保护目录的几秒内送检，不是等周末全盘扫
-- **隔离可恢复** — 隔离前校验完整性，恢复不覆盖同名文件
-- **一键更新** — 三家病毒库一个按钮全更新
-- **零特权** — 非 root、不监听端口、不上传文件、不收集遥测
-
-> Windows 电脑有杀毒软件，飞牛 NAS 现在也有了。
-
-## 它解决什么问题
-
-NAS 上的快照和 RAID 防的是硬盘坏和误删，**不识别恶意软件**。勒索软件加密完文件，快照会照常备份加密后的版本；Windows 中了毒，顺着 SMB 映射盘就把 NAS 备份一起加密了。
-
-Runiu 做的就是补上这一环：**看着文件进出 NAS，把恶意软件拦下来、隔离掉，让你能追溯和恢复。**
-
-## 安全边界
-
-杀毒软件本身必须是可信的。Runiu 的承诺：
-
-- **非 root 运行**，启动时校验，root 直接拒启
-- **不监听任何网络端口**，Web 服务只在 unix socket 上
-- **出站仅限病毒库更新**（ClamAV / YARA / 卡巴斯基官方源），不做云查询、不上传文件、不收集遥测
-- **可选的 CVAP 复核查询**（Issue #99）是独立模块、默认不启用：只在你显式提供个人 API Key 时，把 **SHA-256 哈希**发往国家计算机病毒应急处理中心平台查询已有报告；永不发送文件、文件名或路径，密钥不落盘不进日志。详见 [docs/CVAP-复核查询.md](docs/CVAP-复核查询.md)
-- **扫描只读**，唯一会动文件的操作是用户确认后的隔离
-- **申请的飞牛权限只有「读取授权目录」**，卸载即清空
-
-## 截图
-
-<img src="docs/screenshots/overview.png" alt="总览" width="820">
-
-| | |
-|---|---|
-| <img src="docs/screenshots/scan.png" alt="扫描中心" width="400"> | <img src="docs/screenshots/threats.png" alt="威胁记录" width="400"> |
-| **扫描中心**：真实进度，逐文件发现 | **威胁记录**：引擎、规则、风险等级、SHA-256 |
-| <img src="docs/screenshots/update.png" alt="更新" width="400"> | <img src="docs/screenshots/settings.png" alt="设置" width="400"> |
-| **更新**：三家引擎一个按钮 | **设置**：引擎开关与计划任务 |
-
-<sub>动图演示（扫描 / 隔离 / 更新）见 [docs/screenshots/](docs/screenshots/)</sub>
-
-## 安装
-
-1. **fnOS ≥ 1.2.1202**，x86_64，无需 root
-2. 从 [Releases](../../releases/latest) 下载 `.fpk`，应用中心「手动安装」
-3. 打开应用，按首页引导到「应用访问权限」勾选要保护的目录
-4. 跑一次快速扫描。想要最强检出，在设置里开启卡巴斯基
-
-安装包约 143 MB，ClamAV / YARA-X 引擎与种子病毒库随包内置，装完离线即可扫。
-
----
+4 GB 设备建议从双引擎和小目录开始。8 GB 设备如果还在运行虚拟机、容器或视频转码，先观察扫描时的可用内存，再决定是否开启增强防护。首次全盘扫描建议避开备份高峰。
 
 <details>
-<summary><b>功能细节</b></summary>
+<summary>查看第三方组件的官方要求</summary>
 
-**三引擎与启发式**
+- [ClamAV 官方建议](https://docs.clamav.net/Introduction.html)：Linux 环境至少 3 GiB 内存，另为应用预留 5 GiB 可用磁盘空间。
+- Kaspersky 本地和云引擎（Linux 本地组件官方最低要求）：Intel Pentium 1 GHz 或更高、1 GB 内存、1 GB 可用磁盘空间及互联网连接。
 
-| 引擎 | 默认 | 资源 |
-|---|---|---|
-| ClamAV（可开 SaneSecurity 增强库与 PUA） | 开 | 常驻，空闲 30 分钟自动回收 |
-| YARA-X（YARA-Forge 合集） | 开 | 按需启动，2048 文件/批 |
-| 卡巴斯基 KVRT（开启时从官方下载约 165 MB） | 关 | 按需启动 |
-| 启发式规则：双扩展名、勒索信、autorun、隐藏可执行、下载器脚本、Office 宏自启、Linux 持久化、PE 提示 | 开 | 纯 Python |
-
-卡巴斯基开启前须同意其 EULA / Privacy Policy / KSN Statement；KSN 会向卡巴斯基发送检测对象信息，这一步必须由你明确确认，可随时撤回。
-
-**落地实时监控的三层补扫**
-
-- inotify 溢出 → 按修改时间回溯 15 分钟增量补扫（上限 2 万文件）
-- ClamAV 冷启动期落地文件 → 待补队列，引擎就绪后重扫
-- 主引擎未命中文件 → 攒批送卡巴斯基复检，结果作为任务出现在扫描中心
-
-只监控你在飞牛「应用访问权限」里授权的目录。
-
-**威胁记录与隔离区**
-
-- 检出含引擎、规则名、风险等级、路径、SHA-256；按状态筛选；批量操作明确标注范围（本页 / 所选 / 全部筛选结果）
-- 隔离：加 `.runiu` 后缀移入隔离区，移动后校验完整性，不一致自动回滚；隔离区被扫描器排除
-- 恢复不覆盖同名文件；彻底删除二次确认
-- 信任按 SHA-256 白名单，只压制可疑级提示，官方库报毒仍告警
-
-**统一更新**
-
-「更新」页展示三家引擎版本与病毒库版本，一个按钮全部检查并更新，每次更新一条整合日志。默认每日 03:30 / 03:45 自动更新。
+单个组件的要求不能直接相加，也不代表整套软件在 fnOS 上的最低配置。第三方组件支持的操作系统以上游清单为准，项目适配不代表 fnOS 获得厂商认证。
 
 </details>
 
-<details>
-<summary><b>性能实测</b></summary>
+## 快速安装
 
-真机数据，详见[性能盘点报告](docs/2026-12-18-performance-inventory.md)。
+1. 从[最新正式版](https://github.com/pm-parker/runiu-security/releases/latest)的 **Assets** 下载 `.fpk`，在飞牛应用中心选择「手动安装」。
+2. 打开儒牛安全，在「应用访问权限」中只勾选需要检查的目录，例如下载目录和公共共享目录。
+3. 联网时先更新病毒库与规则。离线时可以使用安装包内置的初始库，恢复联网后请及时更新。
+4. 扫描一个已授权的小目录，确认任务完成，并检查是否有跳过或无法读取的文件。
+5. 为常用目录开启文件监控，另行安排已有资料的首次扫描和定期检查。
 
-| 指标 | 实测 |
-|---|---|
-| 全盘 3035 文件三引擎全覆盖 | 137 s，0 错误 |
-| YARA-X 11,873 条规则扫 63 MB | ≈ 0.8 s，内存约 50 MB |
-| server.py 常驻内存 | 43–75 MB |
-| watcher.py | 19 MB |
-| 首页响应 | 30–40 ms（2 核测试机）/ 9–27 ms（16 核生产机） |
+## 日常防护
 
-</details>
+| 场景 | 使用方式 |
+| --- | --- |
+| 下载或同步新文件 | 开启监控后，授权目录中的新增或变化文件在写入后进入扫描队列。 |
+| 定期检查存量资料 | 指定扫描目录或创建计划任务。增量扫描可减少对未变化文件的重复检测。 |
+| 发现可疑文件 | 查看路径、命中引擎和规则。需要暂时移出共享目录时可执行隔离；确认误报后可从隔离区恢复。 |
+| 维护检测库 | 在更新页面核对病毒库和规则版本。应用版本与检测库版本分别管理。 |
 
-<details>
-<summary><b>技术架构与开发</b></summary>
+## 检测技术
 
-```
-fnOS 应用中心 ──安装──▶ runiu-security.fpk
-                            │
-              ┌─────────────┼─────────────┐
-              ▼             ▼             ▼
-         server.py     watcher.py     clamd（常驻）
-        Python 单进程   inotify 子进程   ClamAV 守护
-         unix socket   JSONL spool
-              │
-    ┌─────────┼──────────┬───────────┐
-    ▼         ▼          ▼           ▼
-  engine.py  engine_yara engine_kvrt  quarantine
-  启发式+调度  yr CLI     KVRT for     隔离/恢复
-  +哈希黑名单  (YARA-X)   Linux
-```
+| 组件 | 检测方式 | 默认状态 |
+| --- | --- | --- |
+| ClamAV | 使用病毒特征库识别已知恶意文件 | 开启 |
+| YARA-X | 使用 YARA-Forge 等规则匹配文件内容与结构特征 | 开启 |
+| Kaspersky 本地和云引擎 | 在本机进行补充扫描，联网时可结合 Kaspersky Security Network（KSN）提供的信誉信息 | 关闭 |
 
-- **后端**：纯 Python 3 标准库，无第三方 pip 依赖；单进程 + 1 个 watcher 子进程
-- **前端**：Vue 3.5 + Vite 6，零 UI 库，构建产物不到 1 MB
-- **数据**：全部 JSON / JSONL，无数据库服务；SQLite 仅用于可选的增量扫描索引
-- **测试**：506 个 Python 用例 + 84 个 Node 用例，CI 四阶段
+内置启发式规则还会提示双扩展名伪装、可疑宏自启动等特征。可疑特征不等于确认感染，请结合文件来源和具体检测结果决定如何处理。
 
-```bash
-git clone https://github.com/pm-parker/runiu-security.git
-cd runiu-security
-python3 -m unittest discover -s tests -v      # 后端（含真实 ClamAV + YARA-X 沙箱）
-cd ui-src && npm ci && npm run build           # 前端
-node --test tests/*.test.mjs                   # 前端测试
-scripts/deploy.sh --release                    # 打包（需 fnpack 开发者证书）
-```
-详见 [docs/](docs/)。
+## 联网与隐私
 
-</details>
+- **可选的 CVAP 复核查询**：这项独立功能默认关闭。仅在你明确提供个人 API Key 后，才会向国家计算机病毒应急处理中心平台发送文件的 SHA-256 哈希，查询已有报告。不发送文件、文件名或路径，密钥不写入磁盘或日志。详见 [CVAP 复核查询说明](docs/CVAP-复核查询.md)。
 
----
+- **标准防护**：ClamAV 和 YARA-X 在 NAS 本机分析文件，无需上传原文件进行云端扫描。更新检测库和规则需要联网。
+- **增强防护**：Kaspersky 组件需要单独下载。启用前需确认许可协议、隐私政策和 KSN 声明。KSN 会向卡巴斯基发送检测对象相关信息，具体范围以启用时的声明为准。云端服务可达不代表每个文件都经过云端查询。若不允许向第三方发送这类信息，请保持该选项关闭。
+- **文件权限**：应用以非 root 身份运行，检查范围受目录授权和文件权限限制。隔离会移动文件，恢复会写回文件，操作前请核对路径和权限。
 
-## License
+## 防护范围与限制
 
-源码 [MIT](LICENSE)。随包第三方组件分别遵守其上游许可，详见 [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES.md)：
+**未检出威胁，不等于所有文件都已完整检查。** 加密压缩包、权限不足或扫描限制都可能影响检测范围。若任务中断或有文件被跳过，请核对原因后重新检查。
 
-- [ClamAV](https://github.com/Cisco-Talos/clamav) — GPL-3.0
-- [YARA-X](https://github.com/VirusTotal/yara-x) — BSD-3-Clause
-- [YARA-Forge](https://github.com/YARAHQ/yara-forge) 规则合集 — GPL-3.0
-- [Kaspersky KVRT](https://www.kaspersky.com/downloads/free-virus-removal-tool) — Kaspersky Freeware License，不随包分发，开启时从官方直链下载
+文件监控在写入后触发检测，不能保证其他设备打开文件前扫描已经完成，也不能阻止受感染的电脑通过共享目录加密文件。请同时保留终端防护、最小共享权限、快照和独立备份。
 
-</div>
+## 产品界面与支持
+
+[查看产品截图与操作演示](https://github.com/pm-parker/runiu-security/tree/main/docs/screenshots) · [历史性能测试](https://github.com/pm-parker/runiu-security/blob/main/docs/2026-12-18-performance-inventory.md) · [技术文档](https://github.com/pm-parker/runiu-security/tree/main/docs)
+
+- [版本更新记录](https://github.com/pm-parker/runiu-security/releases)：查看版本变化、兼容性和升级说明。存放重要数据的设备请优先使用正式版。
+- [反馈使用问题](https://github.com/pm-parker/runiu-security/issues)：请提供应用版本、fnOS 版本、已启用的引擎和复现步骤。公开日志前请移除用户名、私人路径及敏感信息。
+- [报告安全漏洞](https://github.com/pm-parker/runiu-security/security/policy)：请按安全政策提交，避免公开披露敏感细节。
+
+## 开源许可
+
+儒牛安全自身源码采用 [MIT 许可证](https://github.com/pm-parker/runiu-security/blob/main/LICENSE)。第三方组件及规则库遵循各自许可，详见[第三方声明](https://github.com/pm-parker/runiu-security/blob/main/THIRD-PARTY-NOTICES.md)。Kaspersky 组件不随安装包分发，不适用本项目的 MIT 许可证。
 
 [![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)
