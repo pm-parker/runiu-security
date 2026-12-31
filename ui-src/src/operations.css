@@ -21,7 +21,11 @@
 .sc-page .sc-actions { margin-left: auto; }
 .sc-page .sc-meta, .sc-bar { color: var(--muted); font-size: 13px; }
 .sc-bar, .sc-toolbar, .sc-foot { padding: 12px 18px; gap: 10px; }
-.sc-page .sc-bar:has(.sc-rule) { padding-inline: 30px; }
+.sc-page .sc-bar.sc-bar--rule { padding-inline: 30px; }
+/* 嵌入模式固定头内滚（#111）：sc-scroll 自身承担 flex:1 + 内滚，豁免 .wb-page.is-fixscroll > * 的 flex:none */
+.wb-page.is-fixscroll > .sc-scroll.adm-fixscroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable }
+.wb-page.is-fixscroll > .sc-scroll.adm-fixscroll thead th { position: sticky; top: 0; z-index: 2; box-shadow: 0 1px 0 var(--line) }
+@media (max-width: 820px) { .wb-page.is-fixscroll > .sc-scroll.adm-fixscroll { flex: none; min-height: 0; overflow: visible } }
 .sc-toolbar + .sc-bar { padding-top: 0; }
 .sc-page .sc-fold, .sc-page .sc-start, .sc-switch button {
   background: var(--panel); border: 1px solid var(--primary); color: var(--primary);
@@ -106,13 +110,14 @@
   .page[data-view] .sc-page { height: auto; gap: 12px; }
   .sc-page .sc-launch, .sc-page .sc-progress { padding: 16px; }
   .sc-page .sc-grid, .sc-page .sc-scroll { flex: none; min-height: 0; overflow: visible; }
-  .sc-page .sc-bar, .sc-page .sc-toolbar, .sc-page .sc-foot, .sc-page .sc-bar:has(.sc-rule) { padding: 10px 12px; }
+  .sc-page .sc-bar, .sc-page .sc-toolbar, .sc-page .sc-foot, .sc-page .sc-bar.sc-bar--rule { padding: 10px 12px; }
   .sc-page .sc-foot { position: sticky; bottom: 0; z-index: 2; }
   .sc-pager { margin: 0; }
   .sc-page .sc-scroll :is(table,tbody) { display: block; }
   .sc-page .sc-scroll thead { display: none; }
   .sc-page .sc-scroll tr { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); border-top: 1px solid var(--line); padding: 10px 12px; gap: 6px 12px; position: relative; }
-  .sc-page .sc-scroll tr:has(.sc-check input) { padding-left: 42px; }
+  /* 每行都含复选框单元格，直接给 tr 留出复选框位置；不用 has 选择器（飞牛 WebView 不生效，见 #111） */
+  .sc-page .sc-scroll tr { padding-left: 42px; }
   .sc-page .sc-scroll tr.sc-selected { background: var(--soft); }
   .sc-page .sc-scroll tr td { display: block; width: auto; min-width: 0; border: 0; background: none; padding: 0; }
   .sc-page .sc-scroll tr td::before { content: attr(data-l); display: block; font-size: 12px; color: var(--muted); }

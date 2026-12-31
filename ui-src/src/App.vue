@@ -247,7 +247,9 @@ onBeforeUnmount(() => { compactScreen.removeEventListener?.('change',resizeMenu)
           <p class="conn-hint">如果刚刚打开应用，服务可能还在启动，几秒后会自动恢复；也可以手动重试。若反复出现，请在飞牛「应用中心」里重启或重装本应用。</p>
           <p style="margin-top:8px"><button type="button" class="btn" @click="bootstrap()">重试</button></p>
         </div>
-        <component v-else ref="pageComponent" :is="PAGES[view] || PageHome" :key="view + (route.param ? '/' + route.param : '')" />
+        <Transition v-else name="page" mode="out-in">
+          <component ref="pageComponent" :is="PAGES[view] || PageHome" :key="view + (route.param ? '/' + route.param : '')" />
+        </Transition>
       </main>
 
       <div v-if="store.stale" class="stale-bar" role="status">数据可能已过时（{{ fmt(store.staleAt) }}）{{ store.pollError ? ' · ' + store.pollError : '' }} <button type="button" class="btn quiet" @click="bootstrap()">重试</button></div>

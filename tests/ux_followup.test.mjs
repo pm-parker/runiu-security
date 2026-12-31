@@ -16,11 +16,13 @@ test('列表页固定头：不用 :has()，页面根显式 is-fixscroll，滚动
   assert.doesNotMatch(css, /:has\(/, ':has() 在飞牛 WebView 不生效（m08614 真机复现）')
   assert.match(css, /\.wb-page\.is-fixscroll\s*\{[^}]*flex:\s*1[^}]*min-height:\s*0/, '页面根必须参与高度链')
   assert.match(css, /\.adm-fixscroll\s*\{[^}]*flex:\s*1[^}]*min-height:\s*0/, '滚动容器必须吃掉剩余高度')
-  for (const p of ['Threats.vue', 'Monitor.vue']) {
+  // #97 重设计后：Monitor 改为 .mg-stack 卡片堆叠（不再有表格 + 固定头），不再要求内滚；Vault 隔离/信任两张表接入
+  for (const p of ['Threats.vue', 'Vault.vue']) {
     const vue = src(`pages/${p}`)
     assert.match(vue, /<div class="wb-page [^"]*is-fixscroll">/, `${p} 根节点要声明 is-fixscroll`)
-    assert.match(vue, /class="[^"]*adm-fixscroll|class="[^"]*ops-fixscroll/, `${p} 要有内滚容器`)
+    assert.match(vue, /class="sc-scroll adm-fixscroll/, `${p} 要有内滚容器`)
   }
+  assert.doesNotMatch(src('pages/Monitor.vue'), /<table[ >]/, 'Monitor 已改为卡片行列表，不再渲染表格')
   assert.doesNotMatch(src('pages/Threats.vue'), /adm-selbar\.is-empty\s*\{[^}]*visibility/, 'selbar 空态不该占位（白吃一行）')
 })
 function defer() {
@@ -78,16 +80,18 @@ test('安装 ID 立即锁定；弱网只重查同一个任务，卸载后不重�
 })
 
 test('总览：待处置优先，未就绪不等于用户双关，其余警告保留服务端原因', () => {
+  // #97 重设计：health 变为 [主文案, CTA 文案, 路由] 三元组；hasEngine 为 computed 包装
   const store = { overview: { health: 'warn', healthReason: '监听部分失败', availableEngines: [], clamav: true, yaraX: false, openDetectionCount: 1 } }
   const { health } = setup(src('pages/Home.vue').split('<script setup>')[1].split('</script>')[0], {
-    store, computed: fn => ({ get value() { return fn() } }), ref: value => ({ value }), num: String,
+    store, computed: fn => ({ get value() { return fn() } }), ref: value => ({ value }), num: String, onMounted() {}, scanTerminal: () => true,
+    hasEngine: { get value() { return !!(store.overview.clamav || store.overview.yaraX) } },
   }, 'health')
-  assert.equal(health.value.to, 'threats')
+  assert.deepEqual([...health.value], ['1 项威胁待处置', '前往处置', 'threats'])   // 跨 vm realm 的 Array 要先展开再 deepEqual
   store.overview.openDetectionCount = 0
-  assert.equal(health.value.to, 'settings'); assert.equal(health.value.lead, '监听部分失败')
-  store.overview.availableEngines = ['clamav']; assert.equal(health.value.to, 'monitor'); assert.equal(health.value.lead, '监听部分失败')
-  store.overview.health = 'off'; assert.notEqual(health.value.tone, 'off')
-  store.overview.clamav = false; assert.equal(health.value.tone, 'off')
+  assert.deepEqual([...health.value], ['目录防护需要检查', '查看详情', 'monitor'], '未就绪（availableEngines 空）不等于用户双关，保留服务端原因')
+  store.overview.availableEngines = ['clamav']; assert.equal(health.value[2], 'monitor')
+  store.overview.health = 'ok'; assert.equal(health.value[2], 'monitor', '健康时仍给 monitor 入口')
+  store.overview.clamav = false; assert.equal(health.value[0], '没有可用的检测引擎'); assert.equal(health.value[2], 'settings')
 })
 
 const requireUI = createRequire(new URL('../ui-src/package.json', import.meta.url))
@@ -101,40 +105,49 @@ async function renderPage(name, fields) {
   app.config.warnHandler = noop
   return renderToString(app)
 }
-for (const name of ['Plans', 'Monitor', 'Vault']) test(name + ' 刷新失败仍渲染上次表格', async () => {
-  const html = await renderPage(name, { list: { items: [{ id: 'one', displayPath: '/demo', name: 'plan' }], refreshFailed: 'offline' },
-    form: {}, picker: { items: [] }, prot: {}, alreadyWatched: () => true, blocked: () => '', MODE_LABEL: {}, MODE_OPTS: [], FREQ_OPTS: [], DOW: [],
-    fmtNext: () => '', fmt: () => '', fmtSize: () => '', num: String, signatureLabel, store: {}, enginesEnabled: [], scope: () => '',
-    // 4.1 Vault 信任列表面板（useList 同构）
-    trust: { items: [], loading: false, err: '', refreshFailed: '' }, trustMeta: { dpkgFiles: 0, dpkgPkgs: 0, fpkFiles: 0, fpkApps: 0 }, loadTrust: () => {}, removeTrust: () => {}, esc: String,
-  })
-  assert.match(html, /offline/); assert.match(html, /<table[ >]/)
+// #97 重设计：三页都从 <table> 改为 article.mg-row 行列表（卡片内行间细线，见 workbench.css adm/mg 注释）
+// renderPage 不跑 computed：Vault 的 matches（过滤后列表）/picked/trusted/query 要直接给值
+const LIST_FIELDS = () => ({ list: { items: [{ id: 'one', displayPath: '/demo', name: 'plan', fileName: 'plan', directoryId: 'one', enabled: true }], refreshFailed: 'offline' },
+  form: {}, picker: { items: [] }, prot: {}, alreadyWatched: () => true, blocked: () => '', MODE_LABEL: {}, MODE_OPTS: [], FREQ_OPTS: [], DOW: [],
+  fmtNext: () => '', fmt: () => '', fmtSize: () => '', num: String, signatureLabel, store: {}, enginesEnabled: [], scope: () => '', hasEngine: { value: true },
+  trusted: false, query: '', picked: [], processing: false, matches: [{ id: 'one', displayPath: '/demo', fileName: 'plan' }],
+  // 4.1 Vault 信任列表面板（useList 同构）
+  trust: { items: [], loading: false, err: '', refreshFailed: '' }, trustMeta: { dpkgFiles: 0, dpkgPkgs: 0, fpkFiles: 0, fpkApps: 0 }, loadTrust: () => {}, removeTrust: () => {}, esc: String,
+})
+for (const [name, sel] of [['Plans', 'mg-plan'], ['Monitor', 'mg-watch']]) test(name + ' 刷新失败仍渲染上次行列表', async () => {
+  const html = await renderPage(name, LIST_FIELDS())
+  assert.match(html, /offline/); assert.match(html, new RegExp(`<article class="[^"]*${sel}`), '上次数据仍渲染为 article 行')
+  assert.doesNotMatch(html, /<table[ >]/, '#97 后 Plans/Monitor 不再用 table')
+})
+test('Vault 刷新失败仍渲染上次表格（sc-scroll adm-fixscroll 内滚容器）', async () => {
+  const html = await renderPage('Vault', LIST_FIELDS())
+  assert.match(html, /offline/); assert.match(html, /class="sc-scroll adm-fixscroll"/, '#97/#111：Vault 两张表保留 table，挂在 adm-fixscroll 内滚容器里')
+  assert.match(html, /<table class="sc-table">/, '上次数据仍渲染为表格')
 })
 
-test('更新页：一个「检查并更新」按钮；引擎与病毒库两块；日志只留最新两条（m08306 ②③④）', async () => {
+test('更新页：一个「检查并更新」按钮；引擎与病毒库分组；日志只留最新两条（m08306 ②③④ → #97 mg 卡片）', async () => {
   const logs = { items: [{ version: '1.2.3', installedAt: 1 }, { version: '1.2.2', installedAt: 2 }, { version: '1.2.1', installedAt: 3 }] }
   const fields = { defs: { engines: { clamav: { current: '1.4.2', enabled: true }, yara: { current: '1.3.0', enabled: true }, kaspersky: { current: '20.0', enabled: true } },
       dbVersion: { main: '62', daily: '28211' }, currentVersion: '28211', installedAt: 1 }, logs, check: null, job: null, checking: false,
-    // renderPage 的 setup 直接返回 fields，computed 不会重算：这里给的是真实 computed 应产出的形态
-    recentLogs: logs.items.slice(0, 2),
-    engineRows: [{ key: 'clamav', label: 'ClamAV', current: '1.4.2', enabled: true }, { key: 'yara', label: 'YARA-X', current: '1.3.0', enabled: true }],
-    dbRows: [{ key: 'clamav-db', label: 'ClamAV（main + daily）', current: '62 / 28211' }, { key: 'kaspersky', label: 'Kaspersky Anti-Virus', current: '20.0' }],
+    // renderPage 的 setup 直接返回 fields，computed 不会重算：这里给的是真实 computed 应产出的形态（#97：groups 行列表）
+    recentLogs: logs.items.slice(0, 2), loadError: '', result: '', failed: false, scanBusy: false, progress: null, phase: '',
+    groups: [
+      { title: '引擎', rows: [{ key: 'clamav', label: 'ClamAV', current: '1.4.2', enabled: true }, { key: 'yara', label: 'YARA-X', current: '1.3.0', enabled: true }] },
+      { title: '病毒库', rows: [{ key: 'clamav-db', label: 'ClamAV（main + daily）', current: '62 / 28211' }, { key: 'kaspersky', label: 'Kaspersky Anti-Virus', current: '20.0' }] },
+    ],
     updateAll() {}, install() {}, pollJob() {}, showLog() {}, fmt: () => '', esc: String }
   const html = await renderPage('Updates', fields)
-  assert.equal((html.match(/<button[^>]*>[^<]*<[^>]+>检查并更新<\/button>/g) || []).length + (html.match(/<button[^>]*>[^<]*检查并更新/g) || []).length, 1, '只能有一个统一按钮，不再有分开的「检查」/「安装」')
-  assert.equal((html.match(/class="btn primary"/g) || []).length, 1, '只有一个 primary 动作按钮（日志行的「查看日志」是 quiet）')
-  assert.doesNotMatch(html, /病毒库更新|立即安装|检查更新到的新版本/, '旧入口文案不残留')
-  assert.match(html, /<h2>引擎<\/h2>/); assert.match(html, /<h2>病毒库<\/h2>/)
+  assert.equal((html.match(/检查并更新/g) || []).length, 1, '只能有一个统一按钮，不再有分开的「检查」/「安装」')
+  assert.equal((html.match(/class="btn primary"/g) || []).length, 1, '只有一个 primary 动作按钮（日志行的「查看日志」不是 primary）')
+  assert.doesNotMatch(html, />病毒库更新<|立即安装|检查更新到的新版本/, '旧入口文案不残留（标题「引擎与病毒库更新」是 #97 新文案，不算）')
+  assert.match(html, /<summary>引擎/, '引擎分组'); assert.match(html, /<summary>病毒库/, '病毒库分组')
   assert.match(html, /Kaspersky Anti-Virus/); assert.doesNotMatch(html, /卡巴斯基/)
   assert.match(html, /62 \/ 28211/, 'ClamAV 库显示 main / daily')
   assert.equal((html.match(/查看日志/g) || []).length, 2, '只渲染最新两条')
   assert.doesNotMatch(html, /1\.2\.1/, '第三条旧日志不渲染')
-  assert.match(html, /<h1>更新<\/h1>/)
-  assert.match(readFileSync(new URL('../ui-src/src/App.vue', import.meta.url), 'utf8'), /updates: \['更新', 'mg'\]/, '导航文案同步')
-  // 布局锁定（用户 2026-12-20 截图：两列方框卡右半空白、每个引擎一个小框、框内上下叠字间距大）：
-  // 引擎/库行必须用 adm-line 行列表（与设置页同套），不得再出现 .upd-grid / .upd-card 方框卡
+  assert.match(readFileSync(new URL('../ui-src/src/App.vue', import.meta.url), 'utf8'), /updates:\s*\['更新',\s*'settings'\]/, '导航文案同步（#97：更新归入 settings 分组）')
   assert.doesNotMatch(html, /upd-grid|upd-card/, '引擎/病毒库不再用方框卡片，行间细线即可')
-  assert.equal((html.match(/class="adm-line upd-row/g) || []).length, 6, '引擎 2 行 + 库 2 行 + 日志 2 行，全部是行列表')
+  assert.ok((html.match(/class="mg-row/g) || []).length >= 6, '引擎 2 行 + 库 2 行 + 日志 2 行，全部是 mg 行列表')
 })
 
 
@@ -148,13 +161,16 @@ test('设置页：第三方签名库不逐库暴露，统一为「增强防护�
     installed, loading: false, saving: false, dirty: false, upToDate: false, checking: false,
     draft: { clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 30, enhanced: true, detectPUA: true },
     saved: { clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 30, enhanced: true, detectPUA: true },
-    sigInstalled: 778, load() {}, doSave() {}, checkNow() {}, installNow() {}, cacheEntries: 0, cacheOn: false, clearCache() {},
+    // #97：模板改为 groups 分组卡片（details.panel）+ sigInstalled 计数；renderPage 不跑 computed，直接给结果值
+    groups: [{ title: '检测引擎', rows: [['enhanced', '第三方签名库', '补充脚本、钓鱼链接和恶意宏检测，命中记为可疑。'], ['detectPUA', '潜在不受欢迎程序（PUA）', '将可能被滥用的打包器、远程工具等记为可疑。']] }],
+    sigInstalled: 778, allOff: false, KVRT: {}, KSN: {}, Kaspersky: {}, tips: [], help: {}, tiers: [], unit: '', err: '',
+    load() {}, doSave() {}, checkNow() {}, installNow() {}, cacheEntries: 0, cacheOn: false, clearCache() {},
     fmt: () => '', fmtDur: () => '', enginesEnabled: [], store: {}, version: '4.1.5', defs: {}, defsBusy: false, upd: {}, sigLabel: signatureLabel, toast() {}, confirm() {},
   })
   assert.doesNotMatch(html, /adm-sig/, '不得再渲染逐库勾选行')
-  assert.match(html, /增强防护/)
+  assert.match(html, /第三方签名库/, '#97 后「增强防护」以「第三方签名库」分组行呈现，不再逐库暴露')
   assert.match(html, /已安装 778 条签名/)
-  assert.match(html, /PUA 检测/, 'PUA 开关保留为独立开关')
+  assert.match(html, /PUA/, 'PUA 开关保留为独立开关')
   assert.doesNotMatch(html, /目录尚未加载/)
 })
 
@@ -168,9 +184,10 @@ test('隔离区：/allowlist 的 dpkg/fpk 是对象，信任列表面板统计�
     return d?.user ?? []
   } })
   await list.load()
-  const html = await renderPage('Vault', {
-    list: { items: [], refreshFailed: '' }, form: {}, picker: { items: [] }, prot: {}, alreadyWatched: () => true, blocked: () => '', MODE_LABEL: {}, MODE_OPTS: [], FREQ_OPTS: [], DOW: [],
-    fmtNext: () => '', fmt: () => '', fmtSize: () => '', num: n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ','), signatureLabel, store: {}, enginesEnabled: [], scope: () => '',
+  const html = await renderPage('Vault', { ...LIST_FIELDS(),
+    trusted: true, matches: [],   // 信任列表面板在 v-if="trusted" 内，要切到信任页才能看到统计行
+    list: { items: [], refreshFailed: '' },
+    num: n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ','),
     trust: list, trustMeta: meta, loadTrust() {}, removeTrust() {}, esc: String,
   })
   assert.doesNotMatch(html, /NaN/)
@@ -205,17 +222,23 @@ test('关于页：运行环境块已移除（用户 m03874：不要展示）', a
   assert.doesNotMatch(html, /运行环境/)
   assert.doesNotMatch(html, /运行身份|产品更新时间/)
   assert.match(html, /引擎与授权/)
-  assert.match(html, /产品版本 4\.1\.11 · 构建于 2026-12-17/, '版本后跟构建日期')
+  assert.match(html, /版本 4\.1\.11 · 构建于 2026-12-17/, '#97 后版本号在品牌头部，紧眼构建日期（原「产品版本 …」dt 行已移除）')
+  assert.match(html, /class="panel mg-row mg-brand"/, '#97：品牌头部为 panel 行，不再单独 h1')
 })
 
 test('关于页：旧包无构建时间时不显示「构建于」段（不显示占位符）', async () => {
   const src2 = src('pages/About.vue').split('<script setup>')[1].split('</script>')[0]
   const { buildDate } = setup(src2, { store: { overview: { productVersion: '4.0.7', productUpdatedAt: null } }, ref: v => ({ value: v }), onMounted() {}, get() {}, modal() {}, Ic: {}, Empty: {} }, 'buildDate')
   assert.equal(buildDate(), '', 'productUpdatedAt 为 null 时返回空串')
-  assert.doesNotMatch(await renderPage('About', {
+  // #97：运行环境块已移除（m03874），版本行内联 buildDate()；无 h1 标题
+  const html = await renderPage('About', {
     comps: { items: [], loading: false, err: '' }, store: { overview: { productVersion: '4.0.7' } },
     stateLabel: {}, license() {}, buildDate,
-  }), /构建于|——/)
+  })
+  assert.doesNotMatch(html, /构建于|——/, '不显示占位符')
+  assert.match(html, /版本 4\.0\.7/, '#97 后版本号仍在关于页头部')
+  assert.doesNotMatch(html, /运行环境/, '运行环境块已移除')
+  assert.doesNotMatch(html, /<h1/, '关于页不再有大标题（#97 减少装饰层）')
 })
 
 test('页面切换有过渡（Transition out-in + key + CSS 类）', () => {
@@ -247,7 +270,7 @@ test('#3 重复目录：Monitor picker 就地提示并可改选，不关框', ()
   const add = s.slice(s.indexOf('async function addDir('), s.indexOf('\n}', s.indexOf('async function addDir(')))
   assert.match(add, /if \(alreadyWatched\(d\.id\)\) \{ picker\.err = '该目录已在防护列表中'; return \}/, '重复目录就地报错不关框')
   assert.match(add, /if \(!r\.ok\) \{ picker\.err = r\.error\.message; return \}/, '服务端拒绝也留框')
-  assert.match(add, /picker\.open = false[\s\S]*toast\('已添加防护目录'\)/, '成功才关框')
+  assert.match(add, /picker\.open = false[\s\S]*toast\('已启用目录配置'\)/, '成功才关框（#97 文案：添加 → 启用目录配置）')
   assert.match(s, /:disabled="adding \|\| !picker\.value \|\| alreadyWatched\(picker\.value\)"/, '重复项按钮置灰')
 })
 

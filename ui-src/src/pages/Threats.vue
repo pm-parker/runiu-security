@@ -248,7 +248,7 @@ async function ignoreMany(ids) {
 </script>
 
 <template>
-  <div class="wb-page sc-page">
+  <div class="wb-page sc-page is-fixscroll">
     <section class="sc-box sc-grid">
       <div v-if="scanId" class="sc-toolbar sc-scope"><span>任务范围：{{ scanId }}</span><button type="button" class="btn quiet" @click="goto('threats', { status: f.status })">清除任务范围</button></div>
       <div class="sc-toolbar">
@@ -262,7 +262,7 @@ async function ignoreMany(ids) {
       <Empty v-else-if="all.err" title="加载失败" :body="all.err" retry-label="重试" @retry="load" />
       <Empty v-else-if="!rows.length && (f.q || scanId || f.source || f.status)" title="没有匹配的记录" body="请更换关键词或清除筛选条件。" />
       <Empty v-else-if="!rows.length" title="暂无威胁记录" body="监控或扫描检出威胁后，会在这里留下记录。" />
-      <div v-else class="sc-scroll" :key="page"><table class="sc-table"><thead><tr>        <th class="sc-check"><input type="checkbox" aria-label="全选当前列表中的待处置项" :checked="openCount > 0 && selectedRows.length === openCount" :disabled="!openCount || moving || !!busy" :indeterminate="selectedRows.length > 0 && selectedRows.length < openCount" @change="toggleAll"></th>
+      <div v-else class="sc-scroll adm-fixscroll" :key="page"><table class="sc-table"><thead><tr>        <th class="sc-check"><input type="checkbox" aria-label="全选当前列表中的待处置项" :checked="openCount > 0 && selectedRows.length === openCount" :disabled="!openCount || moving || !!busy" :indeterminate="selectedRows.length > 0 && selectedRows.length < openCount" @change="toggleAll"></th>
         <th class="sc-wide">文件 / 原路径</th><th>检出名 / 方式</th><th>来源</th><th>检出时间</th><th>处置</th><th class="sc-tools">操作</th></tr></thead>
         <tbody><tr v-for="t in rows" :key="t.id" :class="{ 'sc-selected': isOpen(t) && selected.has(t.id) }">
           <td class="sc-check" data-l="选择"><input v-if="isOpen(t)" :disabled="!!busy || moving" type="checkbox" :aria-label="`选择 ${t.fileName}`" :checked="selected.has(t.id)" @change="toggle(t.id)"></td>

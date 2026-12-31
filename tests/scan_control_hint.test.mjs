@@ -14,10 +14,9 @@ test('顶栏任务条三按钮 + 任务详情页两按钮都有 title，文案�
   // 扫描中心发起页（ScanLaunch）已不再渲染当前任务区块，控制按钮只在任务详情页（ScanTask）
   const scanVue = readFileSync(new URL('../ui-src/src/pages/ScanTask.vue', import.meta.url), 'utf8')
   assert.doesNotMatch(readFileSync(new URL('../ui-src/src/pages/ScanLaunch.vue', import.meta.url), 'utf8'), /scanControl\(/, '发起页不应再有暂停/停止控制')
-  // 顶栏：暂停/继续、停止、详情
-  assert.match(app, /:title="scanControlHint\(active, active\.state === 'paused' \? 'resume' : 'pause'\)"/)
-  assert.match(app, /:title="scanControlHint\(active, 'stop'\)"/)
-  assert.match(app, /:title="scanControlHint\(active, 'details'\)"/)
+  // #97（Issue 原文：顶栏任务条整体移除）→ App.vue 不再有 scanControl 按钮；任务控制只在 ScanTask 详情页
+  assert.doesNotMatch(app, /scanControl\(/, '顶栏任务条已移除（#97），控制按钮不应再出现在 App.vue')
+  assert.doesNotMatch(app, /scanControlHint\(/, '顶栏不再引用 scanControlHint')
   // 任务详情页：暂停/继续、停止（无 aria-label，按钮文字可见，title 是补充）
   assert.match(scanVue, /:title="scanControlHint\(live, live\.state === 'paused' \? 'resume' : 'pause'\)"/)
   assert.match(scanVue, /:title="scanControlHint\(live, 'stop'\)"/)

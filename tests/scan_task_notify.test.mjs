@@ -42,6 +42,8 @@ function stubs({ last = null, current = null, route = { view: 'scan', param: '42
     ENGINE_LABEL: {}, SOURCE_LABEL: {}, DISPOSITION_LABEL: {},
     scanTerminal: outcomeOf ? (s) => !s || ['completed', 'stopped', 'failed'].includes(s.state) : null, refreshActive: async () => {}, onPoll: () => {}, startedScan: () => {}, scanCommandText: () => '', scanControl: () => {}, scanControlHint: () => '',
     modal: (o) => calls.modal.push(o), closeModal: () => { calls.modal.push('close') },
+    // #97：ScanTask 改用 core.js 的 dlg（reactive 对象，open/_onConfirm/confirmLabel 被 watch）；SSR 测试里给最小 reactive stub
+    dlg: vue.reactive({ open: false, _onConfirm: null, _dlgConfirm: null, confirmLabel: '', error: '', busy: false }),
     toast: (t, tone, opts) => calls.toast.push({ t, tone, opts }), dismissToastKey: () => { calls.dismissKey++ },
     esc: (s) => String(s ?? ''), icon: () => '',
   }
@@ -54,17 +56,22 @@ function stubs({ last = null, current = null, route = { view: 'scan', param: '42
   return { calls, store, scope, api, route, onMountedFns, run, async flush() { await new Promise((r) => setImmediate(r)) } }
 }
 
-test('ScanTask：活动任务终态到达本页 → 弹结果 modal（不重复弹），不发 toast', async () => {
+test('ScanTask：活动任务终态到达本页 → 页内 outcome 更新（不自动弹窗），点「查看报告」弹 modal；不发 toast', async () => {
   const s = stubs()
-  s.run(taskSrc, '{ showResult, task }')
+  const { showResult, task, outcome } = s.run(taskSrc, '{ showResult, task, outcome }')
   s.onMountedFns.forEach((fn) => fn())
   await s.flush()
   s.store.tasks.last = { id: '42', state: 'completed', detectedFiles: 0, scannedFiles: 5, skippedFiles: 1, mode: 'file', targetPath: '/x/a.exe' }
   await s.flush()
+  // #97：终态到达本页不再自动弹 modal，改为页内状态呈现（outcome 响应式渲染）；用户点「查看报告」才弹四档 modal
+  assert.equal(s.calls.modal.length, 0, '#97 终态到达不自动弹窗')
+  assert.equal(outcome.value, 'clean', '页内 outcome 落到 clean')
+  assert.ok(s.calls.dismissKey >= 1, '本页终态到达即清跨页 toast（避免与页内结果重复）')
+  showResult(task.value)   // 「查看报告」按钮 @click="showResult(task)"；模板自动解包 task ref
   assert.equal(s.calls.modal.length, 1)
-  assert.equal(s.calls.modal[0].title, '未发现威胁')
+  assert.equal(s.calls.modal[0].title, '已检查部分未发现威胁')
   assert.match(s.calls.modal[0].body, /已处理 <b>5<\/b> 个文件（跳过 1）/)
-  assert.equal(s.calls.modal[0].closeLabel, null, 'clean 档不渲染默认「关闭」，只有主按钮')
+  assert.equal(s.calls.modal[0].closeLabel, '返回')
   assert.equal(s.calls.modal[0].actions[0].primary, true)
   assert.equal(s.calls.toast.length, 0, '本页不 toast')
   assert.deepEqual(s.store.tasks.seen, ['42'])
@@ -119,6 +126,7 @@ test('watchScanOutcome：本页任务终态不在 App 层处理（交给 ScanTas
 test('ScanTask：直接打开已完成任务（历史/刷新）只标 seen、清 toast，不弹窗', async () => {
   const done = async () => ({ ok: true, data: { id: '7', state: 'stopped', detectedFiles: 0, scannedFiles: 3 } })
   const s = stubs({ get: done, route: { view: 'scan', param: '7' } })
+  s.store.tasks.last = { id: '7', state: 'stopped', detectedFiles: 0 }   // 跨页 toast 已由 App 发出，本任务即 last → 挂载即清
   s.run(taskSrc, '0')
   s.onMountedFns.forEach((fn) => fn())  // 直接打开页面：onMounted 跑 load()
   await s.flush()
@@ -126,18 +134,20 @@ test('ScanTask：直接打开已完成任务（历史/刷新）只标 seen、清
   assert.equal(s.calls.modal.length, 0)
   assert.deepEqual(s.store.tasks.seen, ['7'], '打开已终态任务只标 seen')
   assert.ok(s.calls.dismissKey >= 1, '挂载时清掉跨页 toast')
-  s.store.tasks.last = { id: '7', state: 'stopped', detectedFiles: 0 }
+  s.store.tasks.last = { id: '8', state: 'stopped', detectedFiles: 0 }   // 之后别的任务终态到达
   await s.flush()
-  assert.equal(s.calls.modal.length, 0, '之后 last 变成它也不弹')
+  assert.equal(s.calls.modal.length, 0, '之后别的任务终态到达也不弹')
   s.scope.stop()
 })
 
 test('ScanTask 四档文案：infected 列前 5 条 + 处置入口；stopped / failed 标题与按钮', async () => {
   const s = stubs()
-  const { showResult } = s.run(taskSrc, '{ showResult }')
+  const { showResult, task } = s.run(taskSrc, '{ showResult, task }')
   s.onMountedFns.forEach((fn) => fn())
   await s.flush()
-  showResult({ id: '42', state: 'completed', detectedFiles: 7, scannedFiles: 10, skippedFiles: 0, mode: 'quick' })
+  task.value = { id: '42', state: 'completed', detectedFiles: 7, scannedFiles: 10, skippedFiles: 0, mode: 'quick' }   // 四档文案按 task.value 渲染（detections/openCount 引用 task）
+  await s.flush()
+  showResult(task.value)
   assert.equal(s.calls.modal.at(-1).title, '发现 7 个威胁')
   assert.match(s.calls.modal.at(-1).body, /以及另外 7 个，见威胁记录/, '列表未到时仍按总数提示余量')
   showResult({ id: '42', state: 'stopped', detectedFiles: 1, scannedFiles: 4, skippedFiles: 0 })

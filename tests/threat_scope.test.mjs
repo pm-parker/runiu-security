@@ -25,15 +25,22 @@ test('历史入口编码任务 ID、刷新还原；总览 CTA 替换范围', () 
   const refreshed = router(r.location.hash)
   assert.equal(refreshed.useRoute().query.scanId, id)
   refreshed.goto('home')
-  click('Home', '{{ health.link }}', { goto: refreshed.goto, health: { to: 'threats' } })
+  // #97：总览 CTA 改为 openHealth()，走 health 三元组 [主文案, CTA, 路由]，有待处置时带 status=open
+  // 走 Home.vue 真实 computed：store.overview.openDetectionCount 驱动 pending，health[2] 决定路由
+  const store = vue.reactive({ overview: { openDetectionCount: 1, health: 'ok' } })   // reactive：改 openDetectionCount 后 health computed 才会重算
+  const home = setup('pages/Home.vue', { goto: refreshed.goto, bootstrap() {}, onMounted() {}, scanTerminal: () => true, hasEngine: { value: true }, store, ref: v => ({ value: v }), watch() {}, fmtAgo: () => '', get() {}, post() {}, startedScan() {}, toast() {}, num: String, MODE_LABEL: {}, pref: { get() {} } }, 'openHealth,health')
+  home.openHealth()
   assert.equal(refreshed.location.hash, 'threats?status=open')
+  store.overview.openDetectionCount = 0   // 无待处置 → health[2] 落到 monitor（health ok 但 effectiveDirectoryCount 等信息在），CTA 不带 status
+  home.openHealth()
+  assert.equal(refreshed.location.hash, 'monitor', '无待处置时 CTA 不带 status')
 })
 test('筛选或任务变化清除旧游标、勾选和迟到回包；批量仅提交本页可处置 ID', async () => {
   const r = router('#threats?scanId=A'), requests = [], posts = []
   let confirmation
-  const m = setup('pages/Threats.vue', { ...r, onPoll() {}, num: String, toast() {}, refreshActive() {},
+  const m = setup('pages/Threats.vue', { ...r, onPoll() {}, num: String, toast() {}, refreshActive() {}, esc: String, signatureLabel: () => '', detectionLabel: () => '',
     get(url) { return new Promise(resolve => requests.push({ params: new URL(url, 'http://local').searchParams, resolve })) },
-    post(url, body) { posts.push(body); return { ok: true, data: {} } }, confirm(c) { confirmation = c },
+    post(_url, body) { posts.push(body); return { ok: true, data: {} } }, confirm(c) { confirmation = c },
   }, 'turn,toggle,f,rows,page,visibleOpen,selectedRows,ignoreMany')
   const reply = (i, items, nextCursor) => requests[i].resolve({ ok: true, data: { items, filtered: 210, nextCursor } })
   assert.equal(requests[0].params.get('scanId'), 'A'); assert.ok(!requests[0].params.has('status'))
@@ -65,12 +72,13 @@ test('设置初载和保存回执保留较新的草稿', async () => {
 test('翻页器固定在 panel-head、页大小 50、跳页逐页取游标且单次最多前进 50 页', async () => {
   const text = src('pages/Threats.vue')
   assert.match(text, /limit: String\(PAGE_SIZE\)/); assert.match(text, /const PAGE_SIZE = 50\b/)
-  // 翻页器必须在 panel-head 内（固定不滚），不再挂在列表底部的 adm-count
-  const head = text.match(/<div class="panel-head">([\s\S]*?)<\/div>\s*<div v-if="scanId"/)?.[1] ?? ''
-  assert.match(head, /class="adm-pager"/, '翻页器要在 panel-head 里')
-  assert.doesNotMatch(text, /class="adm-count"/, '底部旧翻页器已移除')
+  // #97：翻页器改为 sc-foot 底栏内的 nav.sc-pager；sc-foot 在 is-fixscroll 高度链里 flex:none（固定不滚），功能等价于旧 panel-head 方案
+  const foot = text.match(/<div v-if="openCount[^\n]*class="sc-foot">([\s\S]*?)<\/div>\s*<\/template>/)?.[1] ?? ''
+  assert.match(foot, /<nav[^>]*class="sc-pager"[^>]*aria-label="翻页"/, '翻页器要在 sc-foot 底栏里（固定不滚）')
+  assert.match(src('workbench.css'), /\.wb-page\.is-fixscroll > \* \{ flex: none \}/, 'sc-foot 作为 is-fixscroll 直接子元素被锁 flex:none，不随列表滚')
+  assert.doesNotMatch(text, /class="adm-count"|class="adm-pager"/, '旧 panel-head/adm-count 翻页器已移除')
   const r = router('#threats'), requests = [], toasts = []
-  const m = setup('pages/Threats.vue', { ...r, onPoll() {}, num: String, toast(t) { toasts.push(t) }, refreshActive() {},
+  const m = setup('pages/Threats.vue', { ...r, onPoll() {}, num: String, toast(t) { toasts.push(t) }, refreshActive() {}, esc: String, signatureLabel: () => '', detectionLabel: () => '',
     get(url) { return new Promise(resolve => requests.push({ params: new URL(url, 'http://local').searchParams, resolve })) },
     post() { return { ok: true, data: {} } }, confirm() {},
   }, 'turn,jump,jumpTo,page,next,totalPages,f')
@@ -85,7 +93,7 @@ test('翻页器固定在 panel-head、页大小 50、跳页逐页取游标且单
   await tick(); assert.equal(requests.at(-1).params.has('cursor'), false); reply(requests.length - 1, 'c1')
   await back; assert.equal(m.page.value, 0)
   // 单次前进上限：filtered 很大时直接拒绝
-  const m2 = setup('pages/Threats.vue', { ...r, onPoll() {}, num: String, toast(t) { toasts.push(t) }, refreshActive() {},
+  const m2 = setup('pages/Threats.vue', { ...r, onPoll() {}, num: String, toast(t) { toasts.push(t) }, refreshActive() {}, esc: String, signatureLabel: () => '', detectionLabel: () => '',
     get() { return { ok: true, data: { items: [], filtered: 100000, nextCursor: 'x' } } }, post() {}, confirm() {},
   }, 'jump,jumpTo,page,totalPages')
   await tick(); assert.equal(m2.totalPages.value, 2000); m2.jumpTo.value = '60'; await m2.jump()   // 等初始 load 把 filtered 写入

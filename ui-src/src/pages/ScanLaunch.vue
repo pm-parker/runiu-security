@@ -151,7 +151,7 @@ watch(() => picker.open, (v) => {
     </section>
 
     <section v-if="!custom" class="sc-box sc-grid">
-      <div class="sc-bar"><h2 class="sc-rule">扫描历史</h2><span>最近完成优先</span></div>
+      <div class="sc-bar sc-bar--rule"><h2 class="sc-rule">扫描历史</h2><span>最近完成优先</span></div>
       <div v-if="history.refreshFailed" class="ops-note adm-warn">刷新失败：{{ history.refreshFailed }}。已保留上次数据。<button type="button" class="btn quiet" @click="history.load">重试</button></div>
       <Empty v-if="history.err" title="加载失败" :body="history.err" retry-label="重试" @retry="history.load" />
       <Empty v-else-if="history.loading" title="加载中" />

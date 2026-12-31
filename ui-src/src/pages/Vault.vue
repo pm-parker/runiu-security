@@ -116,7 +116,7 @@ function disposePicked(restore) {
 </script>
 
 <template>
-  <div class="wb-page sc-page">
+  <div class="wb-page sc-page is-fixscroll">
     <section class="sc-box sc-grid">
       <div class="sc-toolbar">
         <div class="sc-switch"><button :aria-pressed="!trusted" @click="trusted = false">隔离记录 {{ list.items.length }}</button><button :aria-pressed="trusted" @click="trusted = true">信任列表 {{ trust.items.length }}</button></div>
@@ -129,7 +129,7 @@ function disposePicked(restore) {
       <Empty v-else-if="list.err" title="加载失败" :body="list.err" retry-label="重试" @retry="load" />
       <Empty v-else-if="!list.items.length" title="隔离区为空" body="没有待处置的隔离文件。历史处置可在威胁记录中查看。" />
       <Empty v-else-if="!matches.length" title="没有匹配的记录" />
-      <div v-else class="sc-scroll"><table class="sc-table"><thead><tr><th class="sc-check"><input type="checkbox" aria-label="全选本页隔离文件" :disabled="processing" :checked="picked.length === matches.length" :indeterminate="picked.length > 0 && picked.length < matches.length" @change="toggleAll"></th><th class="sc-wide">文件 / 原路径</th><th>检出名</th><th>大小</th><th>隔离时间</th><th>操作</th></tr></thead>
+      <div v-else class="sc-scroll adm-fixscroll"><table class="sc-table"><thead><tr><th class="sc-check"><input type="checkbox" aria-label="全选本页隔离文件" :disabled="processing" :checked="picked.length === matches.length" :indeterminate="picked.length > 0 && picked.length < matches.length" @change="toggleAll"></th><th class="sc-wide">文件 / 原路径</th><th>检出名</th><th>大小</th><th>隔离时间</th><th>操作</th></tr></thead>
         <tbody><tr v-for="q in matches" :key="q.id" :class="{ 'sc-selected': picked.includes(q.id) }">
           <td class="sc-check"><input type="checkbox" v-model="picked" :value="q.id" :disabled="processing" :aria-label="'选择 ' + q.fileName"></td>
           <td data-l="文件"><div class="sc-file"><span class="sc-glyph"><Ic k="file" :n="16" /></span><div><strong>{{ q.fileName }}</strong><small class="sc-path" :title="q.displayPath">{{ q.displayPath }}</small></div></div></td>
@@ -155,7 +155,7 @@ function disposePicked(restore) {
       <Empty v-else-if="trust.err" title="信任列表加载失败" :body="trust.err" retry-label="重试" @retry="loadTrust" />
       <Empty v-else-if="!trust.items.length" title="暂无用户信任项" body="在威胁记录中对误报文件点「信任」，同内容文件不再告警。" />
       <Empty v-else-if="!matches.length" title="没有匹配的记录" />
-      <div v-else class="sc-scroll"><table class="sc-table"><thead><tr><th>文件 / 路径</th><th>SHA-256</th><th>信任时间</th><th>操作</th></tr></thead>
+      <div v-else class="sc-scroll adm-fixscroll"><table class="sc-table"><thead><tr><th>文件 / 路径</th><th>SHA-256</th><th>信任时间</th><th>操作</th></tr></thead>
         <tbody><tr v-for="it in matches" :key="it.sha256">
           <td data-l="文件"><div class="sc-file"><span class="sc-glyph"><Ic k="shield" :n="16" /></span><div><strong>{{ it.path.split('/').pop() || it.path }}</strong><small class="sc-path" :title="it.path">{{ it.path }}</small><small v-if="it.note" class="muted">{{ it.note }}</small></div></div></td>
           <td class="mono sc-sha" data-l="SHA-256">{{ it.sha256 }}</td>
