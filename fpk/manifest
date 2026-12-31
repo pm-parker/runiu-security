@@ -1,5 +1,5 @@
 appname               = runiu-security
-version = "4.3.0-6"
+version = "4.3.0-8"
 display_name          = Runiu Antivirus
 desc                  = Runiu Antivirus 儒牛安全：本地文件安全扫描与实时监控工具。集成 ClamAV 病毒引擎、YARA-X 规则引擎与 Kaspersky 引擎（可选启用）三重检测，内置启发式扫描；支持快速扫描、全盘扫描、指定目录扫描与定时任务；仅在用户授权的目录范围内工作，非 root 权限运行，不开放网络端口，不修改系统配置
 maintainer            = pm-parker
@@ -13,4 +13,4 @@ desktop_uidir         = ui
 desktop_applaunchname = runiu-security.main
 micro_app             = true
 ctl_stop              = true
-changelog             = V4.3.0-6: 品牌图标迭代——低饱和青灰底、完整牛角R主体+落影（不裁切）、胶囊+紧凑字标块（ESET 版式校准）
+changelog             = V4.3.0-8: 应用图标回归原始版本——蓝色渐变圆角方底+白色牛角R（无盾牌）
