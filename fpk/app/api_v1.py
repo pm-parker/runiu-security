@@ -1102,6 +1102,97 @@ def allowlist_delete(srv, uid, sha):
     return {"ok": True}, 200
 
 
+# ------------------------------------------------------------------ CVAP 复核查询（Issue #99 接 UI）
+# 独立第三方服务：只传 SHA-256 查已有报告，不上传文件。两层闸：cvap_consent（用户明示同意）+ api_key。
+# key 只存 settings.json（DATA_DIR 0700），GET 永不回显，只回 hasKey；历史记录不记 key。
+import cvap as _cvap  # noqa: E402  —— 契约层显式引用；扫描链（engine/scheduler/watcher/tasks/guard）仍不得 import（test_cvap 锁定）
+import re as _re_c  # noqa: E402
+
+
+def cvap_status(srv, uid):
+    """GET /cvap：配置状态（不回显 key）。"""
+    s = srv.settings()
+    key = (s.get("cvap_api_key") or "").strip()
+    return {
+        "hasKey": bool(key),
+        "keyHint": (key[:4] + "…" + key[-4:]) if len(key) >= 12 else ("已设置" if key else ""),
+        "consent": bool(s.get("cvap_consent", False)),
+        "baseUrl": _cvap.BASE_URL,
+    }
+
+
+def cvap_put(srv, uid, body):
+    """PUT /cvap {apiKey?, consent?}：保存 key / 同意或撤回。
+    consent=true 必须同时有 key（先存 key 再同意，或一次传齐）；清 key 自动撤回同意。"""
+    s = srv.settings()
+    patch = {}
+    if "apiKey" in body:
+        k = body["apiKey"]
+        if k is None or k == "":
+            patch["cvap_api_key"], patch["cvap_consent"] = "", False
+        else:
+            if not isinstance(k, str) or not (8 <= len(k) <= 256) or not k.isprintable():
+                err("VALIDATION", "API Key 格式不正确", 422, apiKey="required")
+            patch["cvap_api_key"] = k.strip()
+    if "consent" in body:
+        if not isinstance(body["consent"], bool):
+            err("VALIDATION", "consent 必须是布尔值", 422, consent=body["consent"])
+        if body["consent"]:
+            if not (patch.get("cvap_api_key") or s.get("cvap_api_key")):
+                err("CVAP_KEY_REQUIRED", "同意前请先填写 API Key", 409, apiKey="required")
+            patch["cvap_consent"] = True
+        else:
+            patch["cvap_consent"] = False
+    if not patch:
+        return cvap_status(srv, uid)
+    srv.save_settings(patch)
+    # 历史只记「做了什么」，不记 key
+    srv._append_history({"kind": "cvap", **{k: (bool(v) if k == "cvap_consent" else ("set" if v else "cleared")) for k, v in patch.items()}})
+    return cvap_status(srv, uid)
+
+
+def cvap_lookup(srv, uid, body):
+    """POST /cvap/lookup {sha256 | detectionId}：查平台已有报告（不上传文件）。
+    - detectionId：从检出记录取 sha256（UI 入口用这个；前端永远拿不到哈希与 key）
+    - sha256：64 位十六进制（设置页自检 / 高级调用方）
+    任何失败/无结论返回 conclusive=false，不作安全判定。"""
+    did = (body.get("detectionId") or "").strip()
+    if did:
+        d = srv._dets.get(did) if hasattr(srv, "_dets") else None
+        if not d:
+            err("DETECTION_NOT_FOUND", "检出不存在", 404, detectionId=did)
+        # 路径授权复用检出详情同一套：无权看该检出就无权查它
+        p = d.get("path") or ""
+        if p and hasattr(srv, "path_allowed_for") and not srv.path_allowed_for(uid)(p):
+            err("FORBIDDEN", "无权查看该检出", 403)
+        sha = (d.get("sha256") or "").lower().strip()
+        if not _re_c.fullmatch(r"[0-9a-f]{64}", sha):
+            err("CVAP_NO_HASH", "该检出记录没有可用的 SHA-256（旧版本记录或文件已变更），请在设置页用哈希自检或升级后重新扫描", 409, detectionId=did)
+    else:
+        sha = (body.get("sha256") or "").lower().strip()
+        if not _re_c.fullmatch(r"[0-9a-f]{64}", sha):
+            err("VALIDATION", "sha256 必须是 64 位十六进制", 422, sha256=body.get("sha256"))
+    s = srv.settings()
+    if not s.get("cvap_consent", False):
+        err("CVAP_CONSENT_REQUIRED", "请先在设置中同意把文件哈希发往 CVAP 平台", 409, consent="required")
+    key = (s.get("cvap_api_key") or "").strip()
+    if not key:
+        err("CVAP_KEY_REQUIRED", "请先在设置中填写 CVAP API Key", 409, apiKey="required")
+    try:
+        res = _cvap.lookup(key, sha)
+    except _cvap.CvapError as e:
+        # 参数级失败（不发网的那种）；message 不含 key
+        return {"sha256": sha, "reputation": {"error": {"kind": e.kind, "message": str(e)}}, "multiscan": {"error": {"kind": e.kind, "message": str(e)}}}
+    res["sha256"] = sha
+    if did:
+        res["detectionId"] = did
+    srv._append_history({"kind": "cvap_lookup", "sha256": sha, "detection_id": did or None,
+                         "trust": res.get("reputation", {}).get("trust"),
+                         "positives": res.get("multiscan", {}).get("positives"),
+                         "total": res.get("multiscan", {}).get("total")})
+    return res
+
+
 # ------------------------------------------------------------------ 病毒库（契约：单对象 + check/install job）
 _defs_lock = threading.Lock()
 _install_jobs = {}   # jobId → job dict（内存；进程重启即丢，契约未要求持久化）

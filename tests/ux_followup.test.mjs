@@ -166,6 +166,9 @@ test('设置页：第三方签名库不逐库暴露，统一为「增强防护�
     sigInstalled: 778, allOff: false, KVRT: {}, KSN: {}, Kaspersky: {}, tips: [], help: {}, tiers: [], unit: '', err: '',
     load() {}, doSave() {}, checkNow() {}, installNow() {}, cacheEntries: 0, cacheOn: false, clearCache() {},
     fmt: () => '', fmtDur: () => '', enginesEnabled: [], store: {}, version: '4.1.5', defs: {}, defsBusy: false, upd: {}, sigLabel: signatureLabel, toast() {}, confirm() {},
+    // Issue #99：CVAP 面板是独立 details（不进草稿），renderPage 不跑 onMounted，直接给初始态
+    cvap: { loading: false, hasKey: false, keyHint: '', consent: false, saving: false, apiKey: '', showKey: false, testing: false, testOk: null, testMsg: '' },
+    CVAP_DOCS: 'https://virus.cverc.org.cn/#/api/info', cvapSaveKey() {}, cvapClearKey() {}, cvapAgree() {}, cvapRevoke() {}, cvapTest() {},
   })
   assert.doesNotMatch(html, /adm-sig/, '不得再渲染逐库勾选行')
   assert.match(html, /第三方签名库/, '#97 后「增强防护」以「第三方签名库」分组行呈现，不再逐库暴露')
@@ -291,4 +294,41 @@ test('#3 Plans 表单：保存成功先关框再 load，慢刷新不拖住表单
   const iLoad = save.indexOf('await load()'), iClose = save.indexOf('form.open = false')
   assert.ok(iClose > 0 && iLoad > 0, 'save 必须同时有 load 和关框')
   assert.ok(iClose < iLoad, '关框必须在 await load() 之前，否则慢回包时表单多挂几秒（用户会重复点保存）')
+})
+
+// Issue #99：CVAP 云端复核接 UI（设置页独立面板 + 威胁详情入口）。锁定：
+// ① key 永不回显——输入框 value 空、只显示掩码 keyHint；② 未同意时是「待同意」且没有「测试连通」；
+// ③ 同意后才有「测试连通 / 撤回同意」；④ 面板不依赖草稿保存（有独立的「保存 Key」按钮，不在 mg-save 里）
+const CVAP_BASE = { loading: false, hasKey: false, keyHint: '', consent: false, saving: false, apiKey: '', showKey: false, testing: false, testOk: null, testMsg: '' }
+const SETTINGS_FIELDS = (cvap) => ({
+  SIZE_TIERS: [], IDLE_TIERS: [], installed: [], loading: false, saving: false, dirty: false,
+  draft: { clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 30, enhanced: true, detectPUA: true, kaspersky: false, heuristic: true },
+  saved: { clamav: true, yaraX: true, maxFileMiB: 100, clamavIdleMinutes: 30, enhanced: true, detectPUA: true, kaspersky: false, kvrtConsent: false, heuristic: true },
+  groups: [], limits: [], sigInstalled: 0, allOff: false, tips: [], help: '', err: '', cacheEntries: 0,
+  load() {}, doSave() {}, clearCache() {}, store: {},
+  cvap, CVAP_DOCS: 'https://virus.cverc.org.cn/#/api/info', cvapSaveKey() {}, cvapClearKey() {}, cvapAgree() {}, cvapRevoke() {}, cvapTest() {},
+})
+test('设置页 CVAP：Key 永不回显，输入框无 value；未同意时无「测试连通」入口（Issue #99）', async () => {
+  const html = await renderPage('Settings', SETTINGS_FIELDS({ ...CVAP_BASE, hasKey: true, keyHint: 'unit…6789' }))
+  assert.match(html, /CVAP 云端复核/)
+  assert.match(html, /已保存 unit…6789/, '只显示掩码，不显示明文')
+  assert.match(html, /待同意/, '有 Key 未同意 → 待同意')
+  assert.match(html, /查看并同意/)
+  assert.doesNotMatch(html, /测试连通/, '未同意不得出现自检入口')
+  assert.doesNotMatch(html, /value="unit/, '输入框不得回填 key')
+  // 「保存 Key」按钮在 CVAP 面板内，不在底部 mg-save 里
+  const saveBar = html.slice(html.indexOf('mg-save'))
+  assert.doesNotMatch(saveBar, /CVAP|保存 Key/)
+})
+test('设置页 CVAP：同意后露出「测试连通 / 撤回同意」；未配置时引导填 Key（Issue #99）', async () => {
+  const on = await renderPage('Settings', SETTINGS_FIELDS({ ...CVAP_BASE, hasKey: true, keyHint: 'unit…6789', consent: true, testOk: true, testMsg: '连通正常' }))
+  assert.match(on, /已同意发送哈希到 CVAP/)
+  assert.match(on, /测试连通/)
+  assert.match(on, /撤回同意/)
+  assert.match(on, /连通正常/)
+  const off = await renderPage('Settings', SETTINGS_FIELDS(CVAP_BASE))
+  assert.match(off, /未配置/)
+  assert.match(off, /填写 Key 后可开启/)
+  assert.doesNotMatch(off, /查看并同意|测试连通|撤回同意/)
+  assert.match(off, /粘贴 API Key/)
 })

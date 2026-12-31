@@ -31,6 +31,12 @@
 .mg .btn:not(.quiet,.primary,.danger):hover { background-color: var(--soft) }
 .mg .mg-limit select { width: 192px; max-width: 100%; min-height: 32px }
 .mg .mg-consent { background: var(--soft); padding-left: calc(var(--mg-pad) + 28px) }
+/* CVAP Key 行（设置页）：输入框占满剩余宽度，眼睛按钮在右侧；不进草稿流程，独立提交 */
+.mg .cv-key { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex: 1; min-width: 0; padding: 0; cursor: default }
+.mg .cv-key > span:first-child { display: grid; gap: 3px; min-width: 0 }
+.mg .cv-key small { display: block; font-size: 12px; color: var(--muted); line-height: 1.5 }
+.mg .cv-key-input { display: flex; align-items: center; gap: 4px; flex: 1; max-width: 420px; min-width: 180px }
+.mg .cv-key-input input { flex: 1; width: 100%; font-family: var(--mono, ui-monospace, monospace); font-size: 12.5px }
 .mg .mg-save { position: sticky; bottom: 0; z-index: 2; font-size: 13px; color: var(--muted) }
 .mg .mg-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px }
 .mg .mg-plan { display: grid; grid-template-columns: minmax(0,1fr) minmax(145px,.68fr) auto }

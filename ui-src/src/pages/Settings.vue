@@ -134,7 +134,7 @@ function clearCache() {
     },
   })
 }
-onMounted(() => { load(); loadCache() })
+onMounted(() => { load(); loadCache(); cvapLoad() })
 onUnmounted(() => { if (kvTimer) clearInterval(kvTimer); store.settingsDirty = false })
 function save() {
   if (saving.value || loading.value) return
@@ -187,6 +187,83 @@ const limits = [
   ['maxFileMiB', '单文件扫描上限', SIZE_TIERS, 'MiB'],
   ['clamavIdleMinutes', 'ClamAV 空闲回收', IDLE_TIERS, '分钟'],
 ]
+
+/* CVAP 复核查询（Issue #99 接 UI）：独立第三方服务，不进草稿/保存流程 —— key 即时保存、同意单独闸。
+   GET /cvap 永不回显 key（只 hasKey + 掩码），所以输入框永远是空的，只在新输入时提交。 */
+const CVAP_DOCS = 'https://virus.cverc.org.cn/#/api/info'
+const cvap = reactive({ hasKey: false, keyHint: '', consent: false, loading: true, saving: false, apiKey: '', showKey: false, testing: false, testOk: null, testMsg: '' })
+async function cvapLoad() {
+  cvap.loading = true
+  const r = await get('/cvap')
+  if (r.ok) { cvap.hasKey = !!r.data?.hasKey; cvap.keyHint = r.data?.keyHint || ''; cvap.consent = !!r.data?.consent }
+  cvap.loading = false
+}
+async function cvapSaveKey() {
+  const k = cvap.apiKey.trim()
+  if (!k) return
+  cvap.saving = true
+  try {
+    const r = await put('/cvap', { apiKey: k })
+    cvap.apiKey = ''; cvap.showKey = false
+    if (!r.ok) { toast(`保存失败：${r.error.message}`, 'danger'); return }
+    cvap.hasKey = true; cvap.keyHint = r.data?.keyHint || ''
+    toast('CVAP API Key 已保存（不会显示明文）')
+  } finally { cvap.saving = false }
+}
+function cvapClearKey() {
+  confirm({
+    title: '清除 CVAP API Key？',
+    body: '<div class="ops-note"><span>将同时撤回数据发送同意；威胁详情页的「CVAP 复核」入口会隐藏。Key 不会保存在本机其他位置。</span></div>',
+    confirmLabel: '清除', danger: true,
+    onConfirm: async () => {
+      const r = await put('/cvap', { apiKey: '' })
+      if (!r.ok) { toast(r.error.message, 'danger'); return false }
+      Object.assign(cvap, { hasKey: false, keyHint: '', consent: false })
+      toast('已清除 CVAP API Key 并撤回同意')
+    },
+  })
+}
+// 同意闸正文：说清楚「发什么、发给谁、不发什么、能撤回」
+const cvapConsentBody = () => '<div class="ops-note"><span>CVAP 是国家计算机病毒应急处理中心运营的第三方平台。开启后，<strong>只在你手动点击「CVAP 复核」时</strong>，儒牛安全会把该文件的 <strong>SHA-256 哈希（64 位十六进制）</strong> 通过 HTTPS 发往 <code>virus.cverc.org.cn</code> 查询已有分析报告。</span></div>'
+  + '<ul class="adm-terms"><li><strong>不会上传文件本身、文件名或路径</strong>，也不会触发平台重新扫描</li><li>不会接入默认扫描、实时监控或自动处置，纯属手动复核</li><li>平台无收录 / 无结论时，不等于文件安全</li><li>API Key 由你在 CVAP 官网申请，存在本机应用数据目录，不进日志</li></ul>'
+  + `<p class="muted" style="margin:8px 0 0">接口说明见 <a href="${CVAP_DOCS}" target="_blank" rel="noopener">CVAP 官方文档</a>。同意后可随时在本页撤回或清除 Key。</p>`
+function cvapAgree() {
+  confirm({
+    title: '同意把文件哈希发往 CVAP 平台', confirmLabel: '同意并开启', cancelLabel: '暂不',
+    body: cvapConsentBody(),
+    onConfirm: async () => {
+      const r = await put('/cvap', { consent: true })
+      if (!r.ok) { toast(r.error.message, 'danger'); return false }
+      cvap.consent = true
+      toast('已同意，威胁详情页可使用「CVAP 复核」')
+    },
+  })
+}
+function cvapRevoke() {
+  confirm({
+    title: '撤回 CVAP 同意？', confirmLabel: '撤回同意', danger: true,
+    body: '<div class="ops-note"><span>撤回后不再发送任何哈希到 CVAP；已保存的 Key 保留（方便重新开启），也可下方「清除」。</span></div>',
+    onConfirm: async () => {
+      const r = await put('/cvap', { consent: false })
+      if (!r.ok) { toast(r.error.message, 'danger'); return false }
+      cvap.consent = false
+      toast('已撤回 CVAP 同意')
+    },
+  })
+}
+// 用 EICAR 公开摘要做连通性/鉴权自检（不涉及用户文件）
+const CVAP_TEST_SHA = '275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f'
+async function cvapTest() {
+  cvap.testing = true; cvap.testOk = null; cvap.testMsg = ''
+  try {
+    const r = await post('/cvap/lookup', { sha256: CVAP_TEST_SHA })
+    if (!r.ok) { cvap.testOk = false; cvap.testMsg = r.error.message; return }
+    const rep = r.data?.reputation, ms = r.data?.multiscan
+    if (rep?.error && ms?.error) { cvap.testOk = false; cvap.testMsg = rep.error.message; return }
+    cvap.testOk = true
+    cvap.testMsg = `连通正常 · 平台信誉 ${rep?.conclusive ? 'trust=' + rep.trust : '无结论'} · 多引擎 ${ms?.positives ?? 0}/${ms?.total ?? 0} 检出`
+  } finally { cvap.testing = false }
+}
 </script>
 
 <template>
@@ -214,6 +291,30 @@ const limits = [
             <small v-else>保存时确认</small>
           </div>
         </template>
+      </details>
+      <details open class="panel">
+        <summary>CVAP 云端复核<small>{{ cvap.loading ? '读取中…' : cvap.consent ? '已开启' : cvap.hasKey ? '待同意' : '未配置' }}</small></summary>
+        <div class="mg-row"><span><strong>独立的第二意见</strong><small>本地引擎结论不一致时，把文件 <strong>SHA-256 哈希</strong>发往国家计算机病毒应急处理中心平台查已有报告。只在你手动点击时发生，<strong>不上传文件</strong>，不接入扫描或监控。</small></span>
+          <a class="btn quiet" :href="CVAP_DOCS" target="_blank" rel="noopener">官方文档</a></div>
+        <form class="mg-row" @submit.prevent="cvapSaveKey">
+          <label class="cv-key"><span><strong>API Key</strong>
+            <small v-if="cvap.hasKey" class="mg-good">已保存 {{ cvap.keyHint }}（不显示明文）</small>
+            <small v-else>在 CVAP 官网申请个人 Key，粘贴到此处。仅存本机应用数据目录，不进日志。</small></span>
+            <span class="cv-key-input"><input v-model="cvap.apiKey" :type="cvap.showKey ? 'text' : 'password'" autocomplete="off" spellcheck="false" placeholder="{{ cvap.hasKey ? '输入新 Key 以替换' : '粘贴 API Key' }}" :disabled="cvap.saving">
+              <button type="button" class="icon-btn" :aria-label="cvap.showKey ? '隐藏' : '显示'" @click="cvap.showKey = !cvap.showKey"><Ic :k="cvap.showKey ? 'eyeOff' : 'eye'" /></button></span></label>
+          <button class="btn" :disabled="cvap.saving || !cvap.apiKey.trim()">{{ cvap.saving ? '保存中…' : cvap.hasKey ? '替换 Key' : '保存 Key' }}</button>
+          <button v-if="cvap.hasKey" type="button" class="btn quiet" :disabled="cvap.saving" @click="cvapClearKey">清除</button>
+        </form>
+        <div class="mg-row mg-consent">
+          <span><strong :class="cvap.consent ? 'mg-good' : 'mg-warn'">{{ cvap.consent ? '已同意发送哈希到 CVAP' : cvap.hasKey ? '未同意，复核入口不可用' : '填写 Key 后可开启' }}</strong>
+            <small>只发送 64 位哈希到 virus.cverc.org.cn；不发文件、文件名或路径。平台无收录不等于安全。</small>
+            <small v-if="cvap.testMsg" :class="cvap.testOk ? 'mg-good' : 'mg-warn'" role="status">{{ cvap.testMsg }}</small></span>
+          <div class="mg-actions">
+            <button v-if="cvap.consent" type="button" class="btn" :disabled="cvap.testing" @click="cvapTest">{{ cvap.testing ? '测试中…' : '测试连通' }}</button>
+            <button v-if="cvap.consent" type="button" class="btn quiet" :disabled="cvap.saving" @click="cvapRevoke">撤回同意</button>
+            <button v-else-if="cvap.hasKey" type="button" class="btn" :disabled="cvap.saving" @click="cvapAgree">查看并同意</button>
+          </div>
+        </div>
       </details>
       <details open class="panel">
         <summary>资源与缓存</summary>

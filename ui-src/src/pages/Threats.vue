@@ -3,7 +3,7 @@
    - 扫描/监控检出后列在这里，由用户确认处理：单个隔离 / 一键全部隔离 / 忽略（关闭后当没发生）
    - 忽略 = status:ignored，不计入待处置角标，记录保留可审计；已隔离项去隔离区恢复/删除
    - 批量接口 POST /detections/actions {action, ids}，仅提交确认的 ID */
-import { ref, reactive, computed, watch } from 'vue'
+import { ref, reactive, computed, watch, onMounted } from 'vue'
 import { fmt, fmtSize, num, esc, SOURCE_LABEL, DISPOSITION_LABEL, onPoll, modal, confirm, toast, refreshActive } from '../core.js'
 import { get, post } from '../api.js'
 import { signatureLabel, detectionLabel, evidence } from '../detectionDisplay.js'
@@ -131,6 +131,7 @@ function detail(t) {
       actions.push({ label: '文件详情', icon: 'file', onClick: () => openDetails(t.displayPath) })
     }
   }
+  if (cvapReady.value) actions.push({ label: 'CVAP 复核', icon: 'search', onClick: () => cvapCheck(t) })
   modal({
     title: '威胁详情',
     body: `<dl class="adm-detail">
@@ -171,6 +172,66 @@ function confirmTrust(t) {
       </dl>
       <div class="ops-note"><span>${TRUSTED_NOTE}</span></div>`,
     onConfirm: () => trustOne(t),
+  })
+}
+
+/* CVAP 云端复核（Issue #99）：仅当用户已在设置页同意 + 配了 Key 才露出入口（GET /cvap）。
+   两步：①确认弹窗说清「只发哈希」；②POST /cvap/lookup {detectionId}（服务端取 sha256，前端不经手哈希与 Key）。
+   结果语义：平台无收录 / 无结论 / 失败 → 不作判定，文案不说「安全」。 */
+const cvapReady = ref(false)
+onMounted(async () => { const r = await get('/cvap'); cvapReady.value = !!(r.ok && r.data?.hasKey && r.data?.consent) })
+const CVAP_TRUST = { yes: '平台信誉：可信', no: '平台信誉：恶意', suspicious: '平台信誉：可疑', unknown: '平台未判定' }
+const cvapErrorText = (e) => ({
+  auth: 'CVAP 鉴权失败：API Key 无效或已失效，请到设置页更换', network: '无法连接 CVAP 平台（网络不可达 / 超时）',
+  http: 'CVAP 返回 HTTP 错误（可能配额超限）', api: 'CVAP 平台未返回数据', protocol: 'CVAP 返回了无法解析的内容', invalid: '请求参数不合法',
+}[e?.kind] || 'CVAP 查询失败')
+function cvapResultRows(res) {
+  const rep = res?.reputation, ms = res?.multiscan
+  const rows = []
+  if (rep?.error) rows.push(`<div><dt>平台信誉</dt><dd class="mg-warn">查询失败 · ${esc(cvapErrorText(rep.error))}</dd></div>`)
+  else if (!rep?.conclusive) rows.push(`<div><dt>平台信誉</dt><dd>${esc(CVAP_TRUST.unknown)}${rep?.reason ? ' · ' + esc(rep.reason) : ''}</dd></div>`)
+  else rows.push(`<div><dt>平台信誉</dt><dd class="${rep.trust === 'no' ? 'mg-warn' : rep.trust === 'yes' ? 'mg-good' : ''}">${esc(CVAP_TRUST[rep.trust] || rep.trust)}${rep.malware_name ? ' · ' + esc(rep.malware_name) : ''}</dd></div>`)
+  if (ms?.error) rows.push(`<div><dt>多引擎</dt><dd class="mg-warn">查询失败 · ${esc(cvapErrorText(ms.error))}</dd></div>`)
+  else if (!ms?.conclusive && !ms?.total) rows.push(`<div><dt>多引擎</dt><dd>无数据</dd></div>`)
+  else {
+    const det = (ms.detected || []).map(e => `${esc(e.name)}${e.malname && e.malname !== 'Undetected' ? ' → ' + esc(e.malname) : ''}`)
+    rows.push(`<div><dt>多引擎</dt><dd><strong class="${ms.positives ? 'mg-warn' : ''}">${num(ms.positives)} / ${num(ms.total)}</strong> 引擎检出${ms.reason === 'no_engine_verdict' ? '（各引擎均未给出结论）' : ''}</dd></div>`)
+    if (det.length) rows.push(`<div><dt>检出引擎</dt><dd>${det.join('<br>')}</dd></div>`)
+  }
+  return rows.join('')
+}
+function cvapCheck(t) {
+  confirm({
+    title: '发送到 CVAP 复核？', eyebrow: '云端第二意见', confirmLabel: '发送哈希并查询', cancelLabel: '取消',
+    body: `<dl class="adm-detail">
+        <div><dt>文件名</dt><dd>${esc(t.fileName)}</dd></div>
+        <div><dt>本地检出</dt><dd>${esc(signatureLabel(t.signature))} · ${esc(detectionLabel(t))}</dd></div>
+      </dl>
+      <div class="ops-note"><span>将把该文件的 <strong>SHA-256 哈希</strong>发往国家计算机病毒应急处理中心平台查询已有报告。<strong>不会上传文件、文件名或路径</strong>，不触发平台重新扫描。平台无收录不等于文件安全。</span></div>`,
+    onConfirm: async () => {
+      const r = await post('/cvap/lookup', { detectionId: t.id })
+      if (!r.ok) { toast(`CVAP 复核失败：${r.error.message}`, 'danger'); return false }
+      cvapShow(t, r.data)
+    },
+  })
+}
+function cvapShow(t, res) {
+  const rep = res?.reputation, ms = res?.multiscan
+  const bad = rep?.conclusive && rep.trust === 'no' || (ms?.conclusive && ms.positives > 0)
+  const note = bad
+    ? '<div class="ops-note"><span>平台多引擎同样判定为恶意，建议隔离或删除；仍以本地处置流程为准。</span></div>'
+    : (rep?.conclusive && rep.trust === 'yes')
+      ? '<div class="ops-note"><span>平台判定可信；本地检出可能为误报，可考虑「信任此文件」，但请自行确认。</span></div>'
+      : '<div class="ops-note"><span><strong>无结论不等于安全</strong>：平台未收录或引擎未判定时，请以本地引擎结论与文件来源判断。</span></div>'
+  modal({
+    title: 'CVAP 复核结果', eyebrow: '云端第二意见 · 仅为参考', closeLabel: '关闭',
+    body: `<dl class="adm-detail">
+      <div><dt>文件名</dt><dd>${esc(t.fileName)}</dd></div>
+      <div><dt>SHA-256</dt><dd class="mono" style="word-break:break-all;font-size:11px">${esc(res?.sha256 || '')}</dd></div>
+      ${cvapResultRows(res)}
+      ${res?.fetchedAt ? `<div><dt>查询时间</dt><dd>${fmt(res.fetchedAt)}</dd></div>` : ''}
+    </dl>${note}`,
+    actions: [{ label: '再查一次', icon: 'refresh', onClick: () => cvapCheck(t) }],
   })
 }
 

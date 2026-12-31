@@ -133,6 +133,9 @@ DEFAULTS = {
     # 卡巴斯基反病毒引擎（第三引擎，方案 P1）：默认关闭——不随包分发、开启时才从官方直链拉取部署
     "engine_kvrt": False,
     "kvrt_consent": False,              # KVRT 三协议同意（EULA/隐私政策/KSN）；-accepteula 会代签 KSN，必须用户明确同意
+    # CVAP 复核查询（Issue #99）：独立第三方服务，仅 SHA-256 查已有报告；默认无 key、未同意
+    "cvap_api_key": "",                 # 明文存 settings.json（DATA_DIR 0700）；GET 接口永不回显
+    "cvap_consent": False,               # 用户明示同意「把哈希发往 CVERC 平台」；lookup 两层闸之一
     "yara_auto_update": True,           # YARA 规则每日自动更新（仅访问 github.com/YARAHQ）
     "yara_update_time": "03:45",
     "realtime_protect": True,
@@ -217,7 +220,7 @@ def settings():
 def save_settings(patch):
     with _lock:
         cur = settings()
-        for k in ("realtime_protect", "watch_enabled", "engine_av", "engine_yara", "engine_heuri", "engine_kvrt", "kvrt_consent", "av_auto_update", "yara_auto_update", "av_pua", "scan_cache"):
+        for k in ("realtime_protect", "watch_enabled", "engine_av", "engine_yara", "engine_heuri", "engine_kvrt", "kvrt_consent", "av_auto_update", "yara_auto_update", "av_pua", "scan_cache", "cvap_consent"):
             if k in patch:
                 cur[k] = bool(patch[k])
         if "av_thirdparty" in patch:
@@ -225,6 +228,9 @@ def save_settings(patch):
             if isinstance(ids, list):
                 valid = {c[0] for c in clamd.THIRD_PARTY_CATALOG}
                 cur["av_thirdparty"] = [i for i in ids if i in valid]
+        # CVAP API Key（字符串）：仅 cvap_put 调用；空串 = 清除
+        if "cvap_api_key" in patch and isinstance(patch["cvap_api_key"], str):
+            cur["cvap_api_key"] = patch["cvap_api_key"].strip()
         for k in ("max_read_bps", "max_file_size", "quick_depth", "av_idle_stop_min"):
             if k in patch:
                 try:
@@ -2038,6 +2044,14 @@ class Handler(BaseHTTPRequestHandler):
                 return A.get_settings(srv, uid)
             if method == "PUT":
                 return A.put_settings(srv, uid, body)
+        if r0 == "cvap":
+            # CVAP 复核查询（Issue #99）：GET 状态 / PUT 配置 / POST lookup；全部需要用户已登录（uid 校验在入口）
+            if method == "GET" and not r1:
+                return A.cvap_status(srv, uid)
+            if method == "PUT" and not r1:
+                return A.cvap_put(srv, uid, body)
+            if r1 == "lookup" and method == "POST":
+                return A.cvap_lookup(srv, uid, body)
         if r0 == "definitions":
             if method == "GET" and not r1:
                 return A.definitions(srv)

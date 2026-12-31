@@ -325,11 +325,17 @@ class CvapTest(unittest.TestCase):
     # ---------- 不接入扫描链 ----------
     def test_not_imported_by_scan_pipeline(self):
         root = os.path.join(os.path.dirname(__file__), "..", "fpk", "app")
+        # api_v1 / server 是契约层（用户显式点击才调用），允许；扫描链 / 后台 / 处置模块仍禁止 import
         for mod in ("engine.py", "scheduler.py", "watcher.py", "tasks.py", "guard.py", "engine_kvrt.py",
-                    "engine_yara.py", "clamd.py", "api_v1.py", "server.py"):
+                    "engine_yara.py", "clamd.py", "quarantine.py", "verdict.py", "detections.py"):
             with open(os.path.join(root, mod), encoding="utf-8") as f:
                 src = f.read()
             self.assertNotRegex(src, r"^\s*(import|from)\s+cvap\b", "%s 不得 import cvap（Issue #99：不接默认扫描/后台/处置）" % mod)
+        # 扫描链里也不得绕道契约层
+        for mod in ("engine.py", "scheduler.py", "watcher.py", "tasks.py", "guard.py"):
+            with open(os.path.join(root, mod), encoding="utf-8") as f:
+                src = f.read()
+            self.assertNotRegex(src, r"\bcvap_lookup\b|\bcvap\.lookup\b", "%s 不得调用 CVAP lookup" % mod)
 
     def test_no_persistence_of_key(self):
         src = open(os.path.join(os.path.dirname(cvap.__file__), "cvap.py"), encoding="utf-8").read()
