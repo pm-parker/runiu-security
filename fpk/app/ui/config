@@ -1,8 +1,8 @@
 {
   ".url": {
     "runiu-security.main": {
-      "title": "Runiu Antivirus",
-      "desc": "本地文件安全扫描与实时监控：快速/全盘/指定目录/定时扫描，ClamAV + YARA-X + Kaspersky 三引擎检测，非 root 权限运行",
+      "title": "儒牛安全 · Runiu Antivirus",
+      "desc": "本地扫描与写入后监控 / Local scans and post-write monitoring",
       "icon": "images/icon_{0}.png",
       "type": "iframe",
       "protocol": "http",
@@ -15,8 +15,8 @@
       }
     },
     "runiu-security.scan": {
-      "title": "用 Runiu Antivirus 扫描",
-      "desc": "在文件管理器里对单个文件进行病毒扫描",
+      "title": "用儒牛安全扫描 / Scan with Runiu Antivirus",
+      "desc": "扫描所选文件 / Scan the selected file",
       "icon": "images/icon_{0}.png",
       "type": "iframe",
       "protocol": "http",

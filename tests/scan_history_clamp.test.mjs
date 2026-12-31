@@ -1,10 +1,11 @@
+import { tr } from '../ui-src/src/i18n/index.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 
 const text = readFileSync(new URL('../ui-src/src/scanOutcome.js', import.meta.url), 'utf8')
-const { coverageNotice, coverageShort } = runInNewContext(text.replace(/^export /gm, '') + '\n;({ coverageNotice, coverageShort })', {})
+const { coverageNotice, coverageShort } = runInNewContext(text.replace(/^import .*$/gm, '').replace(/^export /gm, '') + '\n;({ coverageNotice, coverageShort })', { tr })
 
 // 真机实测样本（4.0.12 / fnos-testbox）：历史表 192px 列里堆到 79px 高
 const sample = { engineStats: { av_errors: 27, yara_errors: 0, identity_errors: 0 } }

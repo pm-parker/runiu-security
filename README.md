@@ -2,9 +2,11 @@
 
 # 儒牛安全 · Runiu Antivirus
 
+**简体中文 · [English](README.en.md)**
+
 **面向飞牛 fnOS（国内版）与 FygoOS（海外版）的多引擎 NAS 文件安全防护软件**
 
-[下载正式版](https://github.com/pm-parker/runiu-security/releases/latest) · [系统要求](#系统要求) · [快速安装](#快速安装) · [更新日志](https://github.com/pm-parker/runiu-security/releases)
+[查看版本](https://github.com/pm-parker/runiu-security/releases) · [系统要求](#系统要求) · [快速安装](#快速安装) · [更新日志](https://github.com/pm-parker/runiu-security/releases)
 
 <img src="docs/screenshots/runiu-fnos-fygoos.png" width="460" alt="儒牛安全：ClamAV、YARA-X 和可选的 Kaspersky 本地和云引擎">
 
@@ -44,7 +46,9 @@
 
 ## 快速安装
 
-1. 从[最新正式版](https://github.com/pm-parker/runiu-security/releases/latest)的 **Assets** 下载 `.fpk`，在飞牛应用中心选择「手动安装」。
+本文描述当前源码，具体功能以对应版本说明为准。
+
+1. 在[版本列表](https://github.com/pm-parker/runiu-security/releases)确认有兼容的正式版后，从该版本的 **Assets** 下载 `.fpk`，在飞牛应用中心选择「手动安装」。
 2. 打开儒牛安全，在「应用访问权限」中只勾选需要检查的目录，例如下载目录和公共共享目录。
 3. 联网时先更新病毒库与规则。离线时可以使用安装包内置的初始库，恢复联网后请及时更新。
 4. 扫描一个已授权的小目录，确认任务完成，并检查是否有跳过或无法读取的文件。
@@ -71,9 +75,9 @@
 
 ## 联网与隐私
 
-- **可选的 CVAP 复核查询**：这项独立功能默认关闭。仅在你明确提供个人 API Key 后，才会向国家计算机病毒应急处理中心平台发送文件的 SHA-256 哈希，查询已有报告。不发送文件、文件名或路径，密钥不写入磁盘或日志。详见 [CVAP 复核查询说明](docs/CVAP-复核查询.md)。
-
-- **标准防护**：ClamAV 和 YARA-X 在 NAS 本机分析文件，无需上传原文件进行云端扫描。更新检测库和规则需要联网。
+- **CVAP 复核**：默认关闭，独立于扫描。明确同意并配置个人 API Key 后，手动复核通过 HTTPS 向 `virus.cverc.org.cn` 查询已有报告。请求体仅含文件 SHA-256，请求头携带密钥，不发送文件内容、文件名或路径。哈希可能识别已知文件。查不到报告不代表安全。
+- **密钥存储**：应用将 CVAP 密钥明文保存在 `settings.json`，本地历史记录包含查询的哈希。请保护应用数据及备份。撤回同意不会删除密钥，需另行清除。详见 [CVAP 复核查询说明](docs/CVAP-复核查询.md)。
+- **标准防护**：ClamAV 和 YARA-X 在 NAS 本机分析文件，无需上传原文件进行云端扫描。病毒库与规则默认每日自动联网更新，来源包括 ClamAV 和 GitHub。离线可扫描不等于应用不会联网。
 - **增强防护**：Kaspersky 组件需要单独下载。启用前需确认许可协议、隐私政策和 KSN 声明。KSN 会向卡巴斯基发送检测对象相关信息，具体范围以启用时的声明为准。云端服务可达不代表每个文件都经过云端查询。若不允许向第三方发送这类信息，请保持该选项关闭。
 - **文件权限**：应用以非 root 身份运行，检查范围受目录授权和文件权限限制。隔离会移动文件，恢复会写回文件，操作前请核对路径和权限。
 

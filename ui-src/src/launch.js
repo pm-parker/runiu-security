@@ -1,3 +1,4 @@
+import { tr } from './i18n/index.js'
 /* 文件管理器右键「用 Runiu Antivirus 扫描」：飞牛打开 /app/runiu-security/?path=<file>（query 在 search，不在 hash）。
    解析与清 URL 分离，便于单测；只认单文件、绝对路径、非空。 */
 export function parseLaunchRequest(search) {
@@ -21,13 +22,13 @@ export function takeLaunchRequest(location, replace = (u) => history.replaceStat
 /** 启动失败归因（toast 文案用）。后端 409 SCAN_REJECTED 带 msg：越界 / 未选文件 / 引擎全关 / Kaspersky 未就绪。 */
 export function launchFailure(r) {
   const code = r?.error?.code, msg = r?.error?.message || ''
-  if (code === 'NETWORK') return { reason: 'network', text: '无法连接安全中心，请稍后重试。' }
-  if (code === 'VALIDATION') return { reason: 'invalid', text: msg || '文件路径无效。' }
-  if (code === 'SCAN_SLOT_BUSY') return { reason: 'busy', text: '已有扫描在进行中，请等它完成或停止后再试。' }
+  if (code === 'NETWORK') return { reason: 'network', text: tr('无法连接安全中心，请稍后重试。', 'Cannot reach Security Center. Try again later.') }
+  if (code === 'VALIDATION') return { reason: 'invalid', text: msg || tr('文件路径无效。', 'Invalid file path.') }
+  if (code === 'SCAN_SLOT_BUSY') return { reason: 'busy', text: tr('已有扫描在进行中，请等它完成或停止后再试。', 'A scan is running. Wait for it to finish or stop it before trying again.') }
   if (code === 'SCAN_REJECTED') {
     if (/授权/.test(msg)) return { reason: 'forbidden', text: msg }
     if (/引擎/.test(msg)) return { reason: 'no_engine', text: msg, to: 'settings' }
-    return { reason: 'rejected', text: msg || '无法扫描该文件。' }
+    return { reason: 'rejected', text: msg || tr('无法扫描该文件。', 'Cannot scan this file.') }
   }
-  return { reason: 'failed', text: msg || '无法扫描该文件。' }
+  return { reason: 'failed', text: msg || tr('无法扫描该文件。', 'Cannot scan this file.') }
 }

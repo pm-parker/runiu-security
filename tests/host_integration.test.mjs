@@ -131,7 +131,7 @@ test('App.vue：onMounted 启动宿主握手；标题随页面；脏状态驱动
   assert.match(app, /import \{ initHost, setTitle, setExitTips, inHost, pickAuthorizedDirs \} from '\.\/host\.js'/)
   assert.match(app, /void initHost\(\)/)
   assert.match(app, /watch\(windowTitle, \(t\) => setTitle\(t\), \{ immediate: true \}\)/)
-  assert.match(app, /setExitTips\(dirty \? \{ title: '有未保存的设置'/)
+  assert.match(app, /setExitTips\(dirty \? \{ title: tr\('有未保存的设置'/)
   assert.match(app, /v-else-if="dlg\.actions && dlg\.actions\.length"/, '对话框 actions 渲染分支')
 })
 
@@ -145,7 +145,7 @@ test('Threats.vue / Vault.vue：宿主内且路径已授权时才渲染打开入
   const t = read('../ui-src/src/pages/Threats.vue')
   assert.match(t, /if \(inHost\.value && t\.displayPath\)/)
   assert.match(t, /if \(fileStillAtOriginalPath\(t\)\)/)
-  assert.match(t, /\{ label: '打开所在目录', icon: 'folder'/)
+  assert.match(t, /\{ label: tr\('打开所在目录',\s*'[^']+'\), icon: 'folder'/)
   const v = read('../ui-src/src/pages/Vault.vue')
   assert.match(v, /v-if="inHost && q\.displayPath"[^>]*打开原所在目录/)
   assert.match(v, /v-if="inHost && it\.path"[^>]*打开所在目录/)

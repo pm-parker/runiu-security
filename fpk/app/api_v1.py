@@ -19,6 +19,7 @@ import tasks
 import detections as detmod
 import quarantine
 import fnos_api
+import api_messages
 import engine  # 只取 STATS_KEYS（engineStats 白名单唯一来源）；engine 不反向 import api_v1
 from tasks import TaskError, rfc3339
 from threadname import NamedThread
@@ -1378,7 +1379,7 @@ def install_job(srv, jid):
     return dict(j)
 
 
-def update_logs(srv, q):
+def update_logs(srv, q, *, english=False):
     limit = _as_int(q.get("limit"), 50)
     hist = srv._history(limit=max(limit * 4, 200))
     items = []
@@ -1390,15 +1391,16 @@ def update_logs(srv, q):
             for key, label in (("clamav", "ClamAV"), ("yara", "YARA-X"), ("kaspersky", "Kaspersky")):
                 r = (h.get("results") or {}).get(key)
                 if r == "updated":
-                    notes.append("%s：已更新" % label)
+                    notes.append(("%s: Updated" if english else "%s：已更新") % label)
                 elif r == "latest":
-                    notes.append("%s：已是最新" % label)
+                    notes.append(("%s: Already up to date" if english else "%s：已是最新") % label)
                 elif r == "skipped":
-                    notes.append("%s：未启用" % label)
+                    notes.append(("%s: Disabled" if english else "%s：未启用") % label)
                 else:
-                    notes.append("%s：更新失败" % label)
+                    notes.append(("%s: Update failed" if english else "%s：更新失败") % label)
             items.append({
-                "version": str(h.get("summary") or "统一更新"),
+                "version": (api_messages.update_summary(str(h.get("summary") or "Combined update"))
+                            if english else str(h.get("summary") or "统一更新")),
                 "installedAt": rfc3339(h.get("ts")),
                 "notes": notes,
             })
@@ -1408,16 +1410,16 @@ def update_logs(srv, q):
                    "kvrt_update": "Kaspersky", "kvrt_update_failed": "Kaspersky"}[k]
             notes = []
             if h.get("changed") and not isinstance(h.get("changed"), list):
-                notes.append("%s：已更新 %s 项" % (eng, h.get("changed")))
+                notes.append(("%s: Items updated: %s" if english else "%s：已更新 %s 项") % (eng, h.get("changed")))
             elif h.get("version") and not k.endswith("_failed"):
-                notes.append("%s：已更新到 %s" % (eng, h.get("version")))
+                notes.append(("%s: Updated to %s" if english else "%s：已更新到 %s") % (eng, h.get("version")))
             if h.get("error"):
-                notes.append("%s：%s" % (eng, h.get("error")))
+                notes.append("%s: %s" % (eng, api_messages.message(h["error"])) if english else "%s：%s" % (eng, h["error"]))
             if not notes:
-                notes.append("%s：已是最新" % eng)
+                notes.append(("%s: Already up to date" if english else "%s：已是最新") % eng)
             items.append({
                 # 旧版更新记录没存 version/daily（4.2.9 之前），回退空串会让 UI 显示空标题（真机 4.2.10「20261213」条目）
-                "version": str(h.get("version") or h.get("daily") or "（版本未记录）"),
+                "version": str(h.get("version") or h.get("daily") or ("(Version not recorded)" if english else "（版本未记录）")),
                 "installedAt": rfc3339(h.get("ts")),
                 "notes": notes,
             })

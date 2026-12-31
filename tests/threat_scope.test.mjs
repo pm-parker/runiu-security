@@ -1,3 +1,4 @@
+import { tr, isEnglish } from '../ui-src/src/i18n/index.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -7,7 +8,7 @@ const vue = createRequire(new URL('../ui-src/package.json', import.meta.url))('v
 const src = p => readFileSync(new URL('../ui-src/src/' + p, import.meta.url), 'utf8')
 function setup(p, env, exports) {
   const text = src(p), script = text.match(/<script setup>([\s\S]*?)<\/script>/)?.[1] ?? text
-  return runInNewContext(script.replace(/^import .*$/gm, '').replace(/^export /gm, '') + `\n;({${exports}})`, { ...vue, URLSearchParams, ...env })
+  return runInNewContext(script.replace(/^import .*$/gm, '').replace(/^export /gm, '') + `\n;({${exports}})`, { tr, isEnglish, ...vue, URLSearchParams, ...env })
 }
 const tick = () => new Promise(setImmediate)
 function router(hash = '#home') {
@@ -16,7 +17,7 @@ function router(hash = '#home') {
   return { ...api, location }
 }
 function click(page, label, env) {
-  const code = src(`pages/${page}.vue`).match(new RegExp(`@click="([^"]+)"[^>]*>${label}`))[1]
+  const code = src(`pages/${page}.vue`).match(new RegExp(`@click="([^"]+)"[^>]*>(?:\\{\\{\\s*tr\\(')?${label}`))[1]
   runInNewContext(code, env)
 }
 test('历史入口编码任务 ID、刷新还原；总览 CTA 替换范围', () => {
@@ -74,7 +75,7 @@ test('翻页器固定在 panel-head、页大小 50、跳页逐页取游标且单
   assert.match(text, /limit: String\(PAGE_SIZE\)/); assert.match(text, /const PAGE_SIZE = 50\b/)
   // #97：翻页器改为 sc-foot 底栏内的 nav.sc-pager；sc-foot 在 is-fixscroll 高度链里 flex:none（固定不滚），功能等价于旧 panel-head 方案
   const foot = text.match(/<div v-if="openCount[^\n]*class="sc-foot">([\s\S]*?)<\/div>\s*<\/template>/)?.[1] ?? ''
-  assert.match(foot, /<nav[^>]*class="sc-pager"[^>]*aria-label="翻页"/, '翻页器要在 sc-foot 底栏里（固定不滚）')
+  assert.match(foot, /<nav[^>]*class="sc-pager"[^>]*:aria-label="tr\('翻页',\s*'Pagination'\)"/, '翻页器要在 sc-foot 底栏里（固定不滚）')
   assert.match(src('workbench.css'), /\.wb-page\.is-fixscroll > \* \{ flex: none \}/, 'sc-foot 作为 is-fixscroll 直接子元素被锁 flex:none，不随列表滚')
   assert.doesNotMatch(text, /class="adm-count"|class="adm-pager"/, '旧 panel-head/adm-count 翻页器已移除')
   const r = router('#threats'), requests = [], toasts = []

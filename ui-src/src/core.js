@@ -1,3 +1,4 @@
+import { tr } from './i18n/index.js'
 /* 儒牛安全 · 共享层：图标、弹窗、提示、轮询存储（Vue 3 组合式）。无外部请求。 */
 import { reactive, ref, computed, getCurrentInstance, onBeforeUnmount, watch } from 'vue'
 
@@ -27,13 +28,13 @@ export function icon(k, n = 16) {
 }
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
-export const num = (n) => Number(n || 0).toLocaleString('zh-CN')
+export const num = (n) => Number(n || 0).toLocaleString(tr('zh-CN', 'en-US'))
 export const p2 = (n) => String(n).padStart(2, '0')
 export function fmt(t) {
   const d = new Date(t)
   return Number.isNaN(+d) ? '—' : `${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`
 }
-export const modeLabel = (m) => ({ quick: '快速扫描', custom: '指定目录扫描', full: '全盘扫描', file: '单文件扫描' }[m] || '扫描')
+export const modeLabel = (m) => ({ quick: tr('快速扫描', 'Quick scan'), custom: tr('指定目录扫描', 'Custom scan'), full: tr('全盘扫描', 'Full scan'), file: tr('单文件扫描', 'File scan') }[m] || tr('扫描', 'Scan'))
 
 /* ---------- Toast（polite 状态区） ---------- */
 const toasts = ref([])
@@ -87,25 +88,25 @@ const commands = createScanControls({
   publish: (id, text) => text ? commandText.set(id, text) : commandText.delete(id),
 })
 export function scanCommandText(scan) {
-  return commandText.get(scan?.id) || (scan?.state === 'stopping' ? '正在停止' : scan?.pendingAction === 'pause' ? '正在暂停' : '')
+  return commandText.get(scan?.id) || (scan?.state === 'stopping' ? tr('正在停止', 'Stopping') : scan?.pendingAction === 'pause' ? tr('正在暂停', 'Pausing') : '')
 }
 /* PR-E：顶栏任务条与任务详情页（ScanTask）的暂停/继续/停止按钮共用同一组悬浮提示。
    <580px 时顶栏按钮文字隐藏只剩图标，aria-label 只服务读屏，title 是唯一可见提示。 */
 export function scanControlHint(scan, op) {
   if (!scan) return ''
-  const scope = `${MODE_LABEL[scan.mode] || '扫描'}（已扫 ${num(scan.scannedFiles)}、检出 ${num(scan.detectedFiles)}）`
-  if (op === 'pause') return `暂停${scope}；已处理的结果保留，可随时继续`
-  if (op === 'resume') return `从暂停处继续${scope}`
-  if (op === 'stop') return `停止${scope}；已处理的结果和检出记录保留，未检查部分不再执行`
-  if (op === 'details') return `查看${scope}的进度和详情`
+  const scope = tr(`${MODE_LABEL[scan.mode] || tr('扫描', 'Scan')}（已扫 ${num(scan.scannedFiles)}、检出 ${num(scan.detectedFiles)}）`, `${MODE_LABEL[scan.mode] || tr('扫描', 'Scan')} (${num(scan.scannedFiles)} scanned, ${num(scan.detectedFiles)} detected)`)
+  if (op === 'pause') return tr(`暂停${scope}；已处理的结果保留，可随时继续`, `Pause ${scope}. Results are kept and you can resume at any time.`)
+  if (op === 'resume') return tr(`从暂停处继续${scope}`, `Resume ${scope} from where it paused`)
+  if (op === 'stop') return tr(`停止${scope}；已处理的结果和检出记录保留，未检查部分不再执行`, `Stop ${scope}. Results and detections are kept. Remaining files will not be scanned.`)
+  if (op === 'details') return tr(`查看${scope}的进度和详情`, `View progress and details for ${scope}`)
   return ''
 }
 export function scanControl(scan, op) {
   if (!scan || scanCommandText(scan)) return
   const id = scan.id
   if (op !== 'stop') return commands.send(id, op).catch(e => toast(e.message, 'danger'))
-  confirm({ title: '停止本次扫描？', danger: true, confirmLabel: '停止扫描',
-    body: `<p>已处理的文件计数（已扫 ${num(scan.scannedFiles)}、跳过 ${num(scan.skippedFiles)}、检出 ${num(scan.detectedFiles)}）和检出记录会保留，未检查部分不再执行。</p>`,
+  confirm({ title: tr('停止本次扫描？', 'Stop this scan?'), danger: true, confirmLabel: tr('停止扫描', 'Stop scan'),
+    body: tr(`<p>已处理的文件计数（已扫 ${num(scan.scannedFiles)}、跳过 ${num(scan.skippedFiles)}、检出 ${num(scan.detectedFiles)}）和检出记录会保留，未检查部分不再执行。</p>`, `<p>File counts (${num(scan.scannedFiles)} scanned, ${num(scan.skippedFiles)} skipped, ${num(scan.detectedFiles)} detected) and detections will be kept. Remaining files will not be scanned.</p>`),
     onConfirm: () => commands.send(id, op),
   })
 }
@@ -154,7 +155,7 @@ async function tick() {
       // 首载失败：应用刚启动时 socket 可能尚未就绪，前 5 次（约 10s）静默重试，不打扰用户
       bootFailures += 1
       if (bootFailures <= 5) { store.failed = null; return }
-      store.failed = r.error.message || '加载失败'
+      store.failed = r.error.message || tr('加载失败', 'Failed to load')
     }
   } finally { pollInFlight = false }
 }
@@ -244,7 +245,7 @@ export function watchScanOutcome({ isTaskPage = () => false, navigate = () => {}
     if (store.tasks.seen.length > 50) store.tasks.seen.shift()
     const t = outcomeToast(l, MODE_LABEL[l.mode])
     if (!t) return
-    toast(t.text, t.tone, { sticky: true, key: TOAST_KEY, icon: t.icon, action: { label: '查看', onClick: () => { dismissToastKey(TOAST_KEY); navigate('scan', key, {}) } } })
+    toast(t.text, t.tone, { sticky: true, key: TOAST_KEY, icon: t.icon, action: { label: tr('查看', 'View'), onClick: () => { dismissToastKey(TOAST_KEY); navigate('scan', key, {}) } } })
   }, { immediate: true })
 }
 async function readScan(id) {
@@ -273,10 +274,10 @@ onPoll(() => { if (activeId) void readScan(activeId) })
 export { useList } from './useList.js'
 
 /* ---------- 文案常量（与后端枚举一一对应） ---------- */
-export const MODE_LABEL = { quick: '快速扫描', custom: '指定目录扫描', full: '全盘扫描', 'kvrt-rescan': 'Kaspersky 补扫', file: '单文件扫描' }
-export const DOW = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+export const MODE_LABEL = { quick: tr('快速扫描', 'Quick scan'), custom: tr('指定目录扫描', 'Custom scan'), full: tr('全盘扫描', 'Full scan'), 'kvrt-rescan': tr('Kaspersky 补扫', 'Kaspersky rescan'), file: tr('单文件扫描', 'File scan') }
+export const DOW = [tr('周日', 'Sun'), tr('周一', 'Mon'), tr('周二', 'Tue'), tr('周三', 'Wed'), tr('周四', 'Thu'), tr('周五', 'Fri'), tr('周六', 'Sat')]
 export const ENGINE_LABEL = { clamav: 'ClamAV', yaraX: 'YARA-X' }
-export const SOURCE_LABEL = { scan: '扫描任务', monitor: '实时监控' }
-export const DISPOSITION_LABEL = { quarantined: '已隔离', restored: '已恢复', deleted: '已删除', ignored: '已忽略', trusted: '已信任', quarantine_failed: '隔离失败', not_quarantined: '未处置' }
-export const SCAN_STATE_LABEL = { queued: '排队中', running: '进行中', paused: '已暂停', stopping: '正在停止', completed: '已完成', stopped: '已停止', failed: '失败' }
+export const SOURCE_LABEL = { scan: tr('扫描任务', 'Scan task'), monitor: tr('实时监控', 'Real-time monitoring') }
+export const DISPOSITION_LABEL = { quarantined: tr('已隔离', 'Quarantined'), restored: tr('已恢复', 'Restored'), deleted: tr('已删除', 'Deleted'), ignored: tr('已忽略', 'Ignored'), trusted: tr('已信任', 'Trusted'), quarantine_failed: tr('隔离失败', 'Quarantine failed'), not_quarantined: tr('未处置', 'Pending') }
+export const SCAN_STATE_LABEL = { queued: tr('排队中', 'Queued'), running: tr('进行中', 'Running'), paused: tr('已暂停', 'Paused'), stopping: tr('正在停止', 'Stopping'), completed: tr('已完成', 'Completed'), stopped: tr('已停止', 'Stopped'), failed: tr('失败', 'Failed') }
 export { fmtSize, fmtDur, fmtNext } from './api.js'

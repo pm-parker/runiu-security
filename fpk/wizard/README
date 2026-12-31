@@ -1,2 +1,9 @@
-# 本应用无安装向导（无需用户填写端口/路径）
-# fnpack 打包检查要求 wizard/ 目录存在，保留本文件占位。
+# 安装提示 / Installation notes
+
+`install` 使用只读提示，不收集端口、路径、密钥或同意选项。中英并列，不依赖未确认的语言字段。
+
+The installer shows bilingual tips only. It collects no settings, credentials or consent.
+
+[向导 / Wizard](https://developer.fnnas.com/docs/core-concepts/wizard/) · [Manifest](https://developer.fnnas.com/docs/core-concepts/manifest/) · [入口 / App entry](https://developer.fnnas.com/docs/core-concepts/app-entry/)
+
+[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)

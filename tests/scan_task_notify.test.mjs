@@ -1,3 +1,4 @@
+import { tr, isEnglish } from '../ui-src/src/i18n/index.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -52,7 +53,7 @@ function stubs({ last = null, current = null, route = { view: 'scan', param: '42
   const router = { goto: (...a) => calls.goto.push(a), useRoute: () => vue.readonly(route) }
   const onMountedFns = []
   const vueShim = { ...vue, defineProps: () => ({ id: route.param }), defineEmits: () => () => {}, defineExpose: () => {}, onMounted: (fn) => onMountedFns.push(fn), onBeforeUnmount: () => {}, nextTick: (fn) => fn ? fn() : Promise.resolve() }
-  const run = (src, exported) => scope.run(() => runInNewContext(src + `\n;\n;(${exported})`, { ...vueShim, URLSearchParams, console, ...core, ...api, ...router, outcomeOf, outcomeToast, TOAST_KEY, coverageNotice: () => '', progressOf: (t) => t?.progressPercent ?? null, OUTCOME_LABEL: {}, useList, Ic: {}, Badge: {}, Empty: {}, PageHome: {}, ROUTES: {}, BRAND: 'x' }))
+  const run = (src, exported) => scope.run(() => runInNewContext(src + `\n;\n;(${exported})`, { tr, isEnglish, ...vueShim, URLSearchParams, console, ...core, ...api, ...router, outcomeOf, outcomeToast, TOAST_KEY, coverageNotice: () => '', progressOf: (t) => t?.progressPercent ?? null, OUTCOME_LABEL: {}, useList, Ic: {}, Badge: {}, Empty: {}, PageHome: {}, ROUTES: {}, BRAND: 'x' }))
   return { calls, store, scope, api, route, onMountedFns, run, async flush() { await new Promise((r) => setImmediate(r)) } }
 }
 

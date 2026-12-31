@@ -1,21 +1,22 @@
 <script setup>
+import { tr } from '../i18n/index.js'
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { get } from '../api.js'
 import { confirm, modal, esc, toast, onPoll } from '../core.js'
 import Ic from '../components/Ic.vue'
 
 const kinds = new Map(Object.entries({
-  scan: '扫描', schedule: '计划任务', protection: '实时防护', detection: '威胁检测',
-  quarantine: '隔离区', definitions: '病毒库', setting: '设置',
+  scan: tr('扫描', 'Scan'), schedule: tr('计划任务', 'Scheduled tasks'), protection: tr('实时防护', 'Real-time protection'), detection: tr('威胁检测', 'Threat detection'),
+  quarantine: tr('隔离区', 'Quarantine'), definitions: tr('病毒库', 'Virus definitions'), setting: tr('设置', 'Settings'),
 }))
 const outcomes = new Map(Object.entries({
-  success: '成功', ok: '成功', completed: '已完成', clean: '未发现威胁',
-  started: '已启动', running: '进行中', stopped: '已停止', cancelled: '已取消',
-  enabled: '已启用', disabled: '已禁用', updated: '已更新', saved: '已保存',
-  detected: '发现威胁', blocked: '已拦截', quarantined: '已隔离', restored: '已恢复',
-  deleted: '已删除', failed: '失败', error: '错误', warning: '警告', info: '信息',
+  success: tr('成功', 'Success'), ok: tr('成功', 'Success'), completed: tr('已完成', 'Completed'), clean: tr('未发现威胁', 'No threats found'),
+  started: tr('已启动', 'Started'), running: tr('进行中', 'Running'), stopped: tr('已停止', 'Stopped'), cancelled: tr('已取消', 'Canceled'),
+  enabled: tr('已启用', 'Enabled'), disabled: tr('已禁用', 'Disabled'), updated: tr('已更新', 'Updated'), saved: tr('已保存', 'Saved'),
+  detected: tr('发现威胁', 'Threat detected'), blocked: tr('已拦截', 'Blocked'), quarantined: tr('已隔离', 'Quarantined'), restored: tr('已恢复', 'Restored'),
+  deleted: tr('已删除', 'Deleted'), failed: tr('失败', 'Failed'), error: tr('错误', 'Error'), warning: tr('警告', 'Warning'), info: tr('信息', 'Info'),
 }))
-const columns = [ ['date', '日期'], ['component', '组件'], ['action', '操作'], ['summary', '详情'] ]
+const columns = [ ['date', tr('日期', 'Date')], ['component', tr('组件', 'Component')], ['action', tr('操作', 'Action')], ['summary', tr('详情', 'Details')] ]
 const entries = shallowRef([])
 const hidden = ref(new Set())
 const query = ref('')
@@ -74,13 +75,13 @@ async function load() {
     const r = await get('/activities?limit=200')
     if (!r.ok || !Array.isArray(r.data?.items)) {
       if (r.status === 401 || r.status === 403) entries.value = []
-      error.value = r.error?.message || '无法读取活动日志'
+      error.value = r.error?.message || tr('无法读取活动日志', 'Could not read activity logs')
       return
     }
     entries.value = normalize(r.data.items)
     error.value = ''
   } catch {
-    error.value = '无法读取活动日志'
+    error.value = tr('无法读取活动日志', 'Could not read activity logs')
   } finally {
     busy.value = false
   }
@@ -113,19 +114,19 @@ function sortBy(key) {
 function details(row) {
   if (!row) return
   selected.value = row.id
-  modal({ eyebrow: '活动日志', title: '日志详情',
-    body: `<dl style="display:grid;grid-template-columns:3em minmax(0,1fr);gap:12px;margin:0">
+  modal({ eyebrow: tr('活动日志', 'Activity log'), title: tr('日志详情', 'Log details'),
+    body: `<dl style="display:grid;grid-template-columns:max-content minmax(0,1fr);gap:12px;margin:0">
       ${columns.map(([key, label]) => `<dt style="color:var(--muted)">${label}</dt><dd style="margin:0;white-space:pre-wrap;overflow-wrap:anywhere">${esc(row[key] || '—')}</dd>`).join('')}
     </dl>` })
 }
 function clearView() {
   const ids = rows.value.map(row => row.id)
   if (!ids.length) return
-  confirm({ title: '清除当前视图？', confirmLabel: '清除',
-    body: `<p>仅在本页隐藏当前显示的 ${ids.length} 条记录，可点击“复原”重新显示。不会删除 NAS 上的日志。</p>`,
+  confirm({ title: tr('清除当前视图？', 'Clear current view?'), confirmLabel: tr('清除', 'Clear'),
+    body: tr(`<p>仅在本页隐藏当前显示的 ${ids.length} 条记录，可点击“复原”重新显示。不会删除 NAS 上的日志。</p>`, `<p>Records hidden on this page: ${ids.length}. Choose Undo to show them again. Logs on the NAS will not be deleted.</p>`),
     onConfirm() {
       for (const id of ids) hidden.value.add(id)
-      toast(`已在本页隐藏 ${ids.length} 条记录`)
+      toast(tr(`已在本页隐藏 ${ids.length} 条记录`, `Records hidden on this page: ${ids.length}`))
     },
   })
 }
@@ -140,7 +141,7 @@ function exportCsv() {
   const csv = lines.map(line => line.map(csvField).join(',')).join('\r\n')
   const url = URL.createObjectURL(new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' }))
   const link = document.createElement('a')
-  link.download = `活动日志-${formatDate(new Date()).slice(0, 10)}.csv`
+  link.download = tr(`活动日志-${formatDate(new Date()).slice(0, 10)}.csv`, `Activity-log-${formatDate(new Date()).slice(0, 10)}.csv`)
   link.href = url
   link.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
@@ -149,23 +150,23 @@ function exportCsv() {
 
 <template>
   <div class="wb-page logs">
-    <section class="log-panel" aria-label="活动日志">
+    <section class="log-panel" :aria-label="tr('活动日志', 'Activity log')">
       <div class="filters">
         <label class="search-box">
           <Ic k="search" :n="16" />
-          <input v-model="query" type="search" aria-label="搜索日志" placeholder="搜索日志" />
+          <input v-model="query" type="search" :aria-label="tr('搜索日志', 'Search logs')" :placeholder="tr('搜索日志', 'Search logs')" />
         </label>
-        <select v-model="kind" aria-label="按组件筛选">
-          <option value="">所有组件</option>
+        <select v-model="kind" :aria-label="tr('按组件筛选', 'Filter by component')">
+          <option value="">{{ tr('所有组件', 'All components') }}</option>
           <option v-for="[key, label] in options" :key="key" :value="key">{{ label }}</option>
         </select>
       </div>
       <div v-if="error" class="load-error" role="status">
-        <span>{{ error }}{{ entries.length ? '，当前显示上次读取的记录' : '' }}</span>
-        <button class="btn quiet" :disabled="busy" @click="load">重试</button>
+        <span>{{ error }}{{ entries.length ? tr('，当前显示上次读取的记录', '. Showing previously loaded records.') : '' }}</span>
+        <button class="btn quiet" :disabled="busy" @click="load">{{ tr('重试', 'Retry') }}</button>
       </div>
       <div ref="viewport" class="log-grid">
-        <table aria-label="活动日志记录">
+        <table :aria-label="tr('活动日志记录', 'Activity log entries')">
           <colgroup><col class="date-col"><col class="kind-col"><col class="action-col"><col></colgroup>
           <thead><tr>
             <th v-for="[key, label] in columns" :key="key" scope="col"
@@ -188,15 +189,15 @@ function exportCsv() {
           </tbody>
         </table>
         <div v-if="!rows.length && !error" class="empty" role="status">
-          {{ busy && !entries.length ? '正在读取日志…' : hidden.size ? '当前视图没有记录' : query || kind ? '未找到匹配的记录' : '暂无活动日志' }}
+          {{ busy && !entries.length ? tr('正在读取日志…', 'Reading logs…') : hidden.size ? tr('当前视图没有记录', 'No records in this view') : query || kind ? tr('未找到匹配的记录', 'No matching records') : tr('暂无活动日志', 'No activity yet') }}
         </div>
       </div>
       <div class="actions">
-        <button class="btn" :disabled="!rows.length" title="将当前视图导出为 CSV" @click="exportCsv">导出</button>
-        <button class="btn" :disabled="!current" @click="details(current)">查看详情</button>
+        <button class="btn" :disabled="!rows.length" :title="tr('将当前视图导出为 CSV', 'Export current view as CSV')" @click="exportCsv">{{ tr('导出', 'Export') }}</button>
+        <button class="btn" :disabled="!current" @click="details(current)">{{ tr('查看详情', 'View details') }}</button>
         <div class="clear-actions">
-          <button v-if="hidden.size" class="btn" @click="hidden.clear()">复原</button>
-          <button class="btn" :disabled="!rows.length" @click="clearView">清除</button>
+          <button v-if="hidden.size" class="btn" @click="hidden.clear()">{{ tr('复原', 'Undo') }}</button>
+          <button class="btn" :disabled="!rows.length" @click="clearView">{{ tr('清除', 'Clear') }}</button>
         </div>
       </div>
     </section>

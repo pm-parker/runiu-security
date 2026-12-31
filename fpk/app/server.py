@@ -35,6 +35,7 @@ import engine_kvrt  # noqa: E402
 import tasks  # noqa: E402
 import detections as detmod  # noqa: E402
 import api_v1  # noqa: E402
+import api_messages  # noqa: E402
 import allowlist  # noqa: E402
 import perf  # noqa: E402
 from threadname import NamedThread, set_thread_name  # noqa: E402
@@ -1912,7 +1913,12 @@ class Handler(BaseHTTPRequestHandler):
             # BrokenPipe / ConnectionReset / socket.timeout 都是 OSError 子类：客户端断开或超时，不是服务端错误
             self.close_connection = True
 
+    def _english(self):
+        return api_messages.wants_english(getattr(self, "headers", {}).get("Accept-Language"))
+
     def _json(self, obj, code=200):
+        if self._english():
+            obj = api_messages.english_response(self._norm_path(self.path).rstrip("/"), obj)
         self._send(code, obj)
 
     def _read_json(self):
@@ -2060,7 +2066,7 @@ class Handler(BaseHTTPRequestHandler):
             if r1 == "install" and method == "POST":
                 return A.install_definitions(srv, body)
             if r1 == "logs" and method == "GET":
-                return A.update_logs(srv, q)
+                return A.update_logs(srv, q, english=self._english())
             if r1 == "jobs" and r2 and method == "GET":
                 return A.install_job(srv, r2)
         if r0 == "components" and method == "GET":

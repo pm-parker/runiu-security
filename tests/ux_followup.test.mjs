@@ -1,3 +1,4 @@
+import { tr, isEnglish } from '../ui-src/src/i18n/index.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
@@ -46,7 +47,7 @@ test('旧记录保留规则标识；可按中文方式、多命中证据和真�
 // Exercise the real handlers with controlled responses; no DOM, network or installer.
 function setup(source, bindings, exports) {
   const js = source.replace(/^import .*$/gm, '').replace(/^export /gm, '')
-  return runInNewContext(`${js}\n;({${exports}})`, bindings)
+  return runInNewContext(`${js}\n;({${exports}})`, { tr, isEnglish, ...bindings })
 }
 for (const outcome of ['success', 'false', 'throw']) test(`迟到确认 ${outcome} 不修改新弹窗`, async () => {
   const m = dialog
@@ -100,7 +101,7 @@ const { parse } = requireUI('@vue/compiler-sfc')
 async function renderPage(name, fields) {
   const template = parse(src('pages/' + name + '.vue')).descriptor.template.content
   const noop = () => {}, stub = { render: () => null }
-  const app = Vue.createSSRApp({ render: Vue.compile(template), setup: () => fields })
+  const app = Vue.createSSRApp({ render: Vue.compile(template), setup: () => ({ tr, isEnglish, ...fields }) })
   for (const tag of ['Ic', 'Empty', 'Switch', 'Badge']) app.component(tag, stub)
   app.config.warnHandler = noop
   return renderToString(app)
@@ -145,7 +146,7 @@ test('更新页：一个「检查并更新」按钮；引擎与病毒库分组�
   assert.match(html, /62 \/ 28211/, 'ClamAV 库显示 main / daily')
   assert.equal((html.match(/查看日志/g) || []).length, 2, '只渲染最新两条')
   assert.doesNotMatch(html, /1\.2\.1/, '第三条旧日志不渲染')
-  assert.match(readFileSync(new URL('../ui-src/src/App.vue', import.meta.url), 'utf8'), /updates:\s*\['更新',\s*'settings'\]/, '导航文案同步（#97：更新归入 settings 分组）')
+  assert.match(readFileSync(new URL('../ui-src/src/App.vue', import.meta.url), 'utf8'), /updates:\s*\[tr\('更新',\s*'Updates'\),\s*'settings'\]/, '导航文案同步（#97：更新归入 settings 分组）')
   assert.doesNotMatch(html, /upd-grid|upd-card/, '引擎/病毒库不再用方框卡片，行间细线即可')
   assert.ok((html.match(/class="mg-row/g) || []).length >= 6, '引擎 2 行 + 库 2 行 + 日志 2 行，全部是 mg 行列表')
 })
@@ -271,9 +272,9 @@ test('#3 删除回执：Plans/Monitor 的 remove 失败 return false 留框，�
 test('#3 重复目录：Monitor picker 就地提示并可改选，不关框', () => {
   const s = src('pages/Monitor.vue')
   const add = s.slice(s.indexOf('async function addDir('), s.indexOf('\n}', s.indexOf('async function addDir(')))
-  assert.match(add, /if \(alreadyWatched\(d\.id\)\) \{ picker\.err = '该目录已在防护列表中'; return \}/, '重复目录就地报错不关框')
+  assert.match(add, /if \(alreadyWatched\(d\.id\)\) \{ picker\.err = tr\('该目录已在防护列表中',\s*'[^']+'\); return \}/, '重复目录就地报错不关框')
   assert.match(add, /if \(!r\.ok\) \{ picker\.err = r\.error\.message; return \}/, '服务端拒绝也留框')
-  assert.match(add, /picker\.open = false[\s\S]*toast\('已启用目录配置'\)/, '成功才关框（#97 文案：添加 → 启用目录配置）')
+  assert.match(add, /picker\.open = false[\s\S]*toast\(tr\('已启用目录配置',\s*'[^']+'\)\)/, '成功才关框（#97 文案：添加 → 启用目录配置）')
   assert.match(s, /:disabled="adding \|\| !picker\.value \|\| alreadyWatched\(picker\.value\)"/, '重复项按钮置灰')
 })
 

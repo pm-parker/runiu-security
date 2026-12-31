@@ -1,10 +1,11 @@
+import { tr } from '../ui-src/src/i18n/index.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 
 const text = readFileSync(new URL('../ui-src/src/detectionDisplay.js', import.meta.url), 'utf8')
-const mod = runInNewContext(text.replace(/^export /gm, '') + '\n;({ signatureLabel, detectionLabel, evidence, matchesDetection, heuristicRules, ruleNames })', {})
+const mod = runInNewContext(text.replace(/^import .*$/gm, '').replace(/^export /gm, '') + '\n;({ signatureLabel, detectionLabel, evidence, matchesDetection, heuristicRules, ruleNames })', { tr })
 const { signatureLabel, detectionLabel, evidence, matchesDetection, heuristicRules, ruleNames } = mod
 
 // 真机实测样本（4.0.12 / fnos-testbox）：修复前 evidence 返回 '内置规则 · 启发式规则 · 启发式规则 · r_windows_binary'

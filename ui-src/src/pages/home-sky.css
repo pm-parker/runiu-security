@@ -52,3 +52,19 @@ html.reduce .tile-art .lens-move,html.reduce .tile-art .doc-lines line,html.redu
 @media(prefers-reduced-motion:reduce){.tile-art .lens-move,.tile-art .doc-lines line,.live-dot{animation:none!important}}
 @media(max-width:730px){.sky-home{--tile-h:clamp(205px,31dvh,265px);padding:18px 16px}.home-tiles{grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}.tile-art,.tile-gear{width:clamp(48px,7.5dvh,62px)}.tile-title{font-size:20px;top:44%}.tile-sub,.tile-menu{font-size:13px;top:62%}.tile-menu{top:58.5%}.tile-menu button{min-height:clamp(25px,3.8dvh,32px)}.action-tile:after{top:56%}.home-status{margin:16px 0 0;flex-direction:column;gap:3px;font-size:13px}.status-pair{width:100%;min-height:35px}.home-divider{font-size:12px;gap:10px;margin-top:6px}.home-floor{gap:8px 12px;flex-wrap:wrap;font-size:13px}.home-tip{min-width:calc(100% - 82px)}.tip-nav button,.home-themes button{width:30px;height:30px;flex-basis:30px}.home-themes{margin-left:auto}.tile-menu svg{width:16px;height:16px}}
 @media(max-width:360px){.sky-home{padding:12px 10px}.tile-title{font-size:18px}.home-tiles{gap:10px}.home-tip button{font-size:12px}.tile-art{top:7%}}
+
+html:lang(en) .tile-title{font-size:clamp(17px,2.1vw,24px);letter-spacing:normal}
+html:lang(en) .action-tile{min-height:230px}
+html:lang(en) .tile-sub{padding-inline:6px;overflow-wrap:anywhere}
+html:lang(en) .home-tip button{white-space:normal;text-align:start;overflow-wrap:anywhere}
+html:lang(en) .status-pair{flex-wrap:wrap;row-gap:0}
+html:lang(en) .updated{flex-wrap:wrap;row-gap:0}
+@media(max-width:930px){
+  html:lang(en) .home-status{flex-direction:column;gap:4px}
+  html:lang(en) .status-pair{width:100%}
+}
+@media(max-width:360px){
+  html:lang(en) .tile-title{font-size:15px}
+  html:lang(en) .tile-menu button{padding-inline:3px;gap:3px}
+  html:lang(en) .home-divider{white-space:normal;text-align:center}
+}

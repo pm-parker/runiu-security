@@ -1,0 +1,33 @@
+.sky-window-actions .language-picker {
+  align-self: center;
+  width: auto;
+  min-width: 0;
+  padding: 4px;
+  font-size: 13px;
+  background: var(--panel);
+  color: var(--chromeText);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  cursor: pointer;
+}
+@media (max-width: 420px) {
+  .sky-mast .brand-type { display: none; }
+  .sky-mast .sky-node-link, .sky-mast .demo-open { padding-inline: 5px; }
+}
+html:lang(en) .subnav {
+  gap: clamp(16px, 3vw, 36px);
+  padding-inline: var(--pad-x);
+}
+html:lang(en) .sub-tab { flex: none; }
+html:lang(en) .rail-control { font-size: 14px; gap: 10px; }
+html:lang(en) :is(.dialog-head h2, .toast, .empty, .auth-banner, .stale-bar) {
+  overflow-wrap: anywhere;
+}
+html:lang(en) :is(.btn, .badge, th) {
+  white-space: normal;
+  height: auto;
+  line-height: 1.35;
+  letter-spacing: normal;
+}
+html:lang(en) .btn svg { flex-shrink: 0; }
+html:lang(en) .dialog-footer .btn { max-width: 100%; }

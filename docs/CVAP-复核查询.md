@@ -15,9 +15,9 @@
 | 只传哈希 | 请求体固定 `{"hash": "..."}`，模块没有任何接收文件 / 文件名 / 路径的参数 |
 | 固定官方 HTTPS | `BASE_URL = "https://virus.cverc.org.cn/api"`，常量 |
 | 不重定向 | 自定义 `_NoRedirect` handler，任何 3xx 直接报错——防止密钥被带到第三方 |
-| 密钥不持久化、不进日志 | 只在调用栈内存活；异常文本只含错误类型名，不含 `reason` 原文（可能回显请求） |
+| 密钥处理 | HTTPS 请求头携带 `X-API-Key`；应用将密钥明文保存到 `settings.json`，CVAP 状态接口不回显完整密钥 |
 | 失败 / 空 / unknown **不作判定** | 一律 `conclusive: False`；异常也**不**等于「安全」 |
-| 不接默认扫描 / 后台 / 处置 | `engine / scheduler / watcher / tasks / guard / api_v1 / server` 均不 import 本模块，有测试锁定 |
+| 不接默认扫描 / 后台 / 处置 | `api_v1.py` 接入手动查询，不由扫描、监控或计划任务自动触发 |
 
 ## 接口依据
 
@@ -94,11 +94,11 @@ except cvap.CvapError as e:
 
 **单引擎「检出」判定**（`_is_detected`）：`trust ∈ {no, suspicious}` **或** 给出了真实病毒名（排除 `Undetected / Clean / TimeOut` 等占位词）。官方示例里大量条目 `trust` 都是 `unknown`，病毒名比 `trust` 字段更可信。
 
-## 接 UI 之前（Issue #99 明确留给后续）
+## 应用内复核
 
-- 用户同意：CVAP 是**第三方服务**，首次使用需明示「会把哈希发往 CVERC」并取得同意（参照 `engine_kvrt.set_consent_fn` 的单点闸模式）
-- 配额：平台对 API Key 有调用限制，UI 需展示剩余配额 / 限流提示（HTTP 429 → `kind=http`）
-- 密钥存储：当前**刻意不实现**持久化；接 UI 时若要「记住 Key」，需走飞牛的凭据存储而非明文配置，并在设置页提供一键清除
+默认关闭。需先配置个人密钥并明确同意向平台发送哈希，再手动查询。文件哈希可能识别已知文件，本地历史记录也会保留查询哈希。平台可能限制配额，请勿把超限或请求失败视为安全结论。
+
+保护应用数据和备份。仅撤回同意会停止查询，不会删除已保存的密钥；清除密钥会同时撤回同意。以上存储行为指应用设置，独立命令行示例从环境变量取密钥。
 
 ## 测试
 
@@ -106,4 +106,6 @@ except cvap.CvapError as e:
 python3 -m pytest tests/test_cvap.py -q          # 27 项，全程离线（socket.create_connection 被禁）
 ```
 
-覆盖：请求体只含 hash、固定 HTTPS 域名、不跟随重定向、key 不进异常/结果、hash/key 格式校验不发网、平台 code 语义、非 JSON / 超大响应、unknown/empty 不判定、检出判定、lookup 容错、**扫描链不 import 本模块**、源码无 key 持久化痕迹。
+覆盖：请求体只含 hash、固定 HTTPS 域名、不跟随重定向、key 不进异常/结果、hash/key 格式校验不发网、平台 code 语义、非 JSON / 超大响应、unknown/empty 不判定、检出判定、lookup 容错、**扫描链不 import 本模块**。
+
+[![Powered by Alma](https://alma.now/badge.svg)](https://alma.now)

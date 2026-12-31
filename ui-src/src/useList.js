@@ -1,3 +1,4 @@
+import { tr } from './i18n/index.js'
 // U1：列表页加载原语（无浏览器依赖，可被 node 直接 import 测试）。
 // 语义：
 //   - 首载失败：loading=false, err 有值, items=[] → 模板显示 Empty + 重试按钮
@@ -13,7 +14,7 @@ export function sameItems(a, b) {
 }
 
 function _fail(state, r) {
-  const msg = r.error?.message || '请求失败'
+  const msg = r.error?.message || tr('请求失败', 'Request failed')
   if (state.items.length) { state.refreshFailed = msg; return r }   // 保留表格/勾选/滚动
   state.err = msg; return r
 }

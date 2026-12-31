@@ -1,15 +1,16 @@
 <script setup>
+import { tr } from '../i18n/index.js'
 import { computed, nextTick, reactive, ref } from 'vue'
 import { pref } from '../preferences.js'
 
 const checks = [
-  { key: 'hints', name: '在首页底部显示建议', help: '关闭后，首页底部不再显示使用建议。' },
-  { key: 'reduced', name: '减少界面动画', help: '减少页面切换和控件的动画效果。' },
-  { key: 'expand', name: '宽屏时展开导航栏', help: '窗口足够宽时，在导航图标旁显示栏目名称。窄屏布局不变。' },
-  { key: 'review', name: '更新后复查隔离文件', help: '此选项用于演示更新后重新判断隔离文件是否仍有风险。不会读取、恢复或删除任何文件。' }
+  { key: 'hints', name: tr('在首页底部显示建议', 'Show tips at the bottom of Home'), help: tr('关闭后，首页底部不再显示使用建议。', 'Turn this off to hide usage tips at the bottom of Home.') },
+  { key: 'reduced', name: tr('减少界面动画', 'Reduce motion'), help: tr('减少页面切换和控件的动画效果。', 'Reduce animations for page transitions and controls.') },
+  { key: 'expand', name: tr('宽屏时展开导航栏', 'Expand navigation on wide screens'), help: tr('窗口足够宽时，在导航图标旁显示栏目名称。窄屏布局不变。', 'Show labels beside navigation icons when the window is wide enough. Narrow layouts are unchanged.') },
+  { key: 'review', name: tr('更新后复查隔离文件', 'Recheck quarantined files after updates'), help: tr('此选项用于演示更新后重新判断隔离文件是否仍有风险。不会读取、恢复或删除任何文件。', 'This simulates checking whether quarantined files still pose a risk after an update. No files are read, restored or deleted.') }
 ]
-const preview = reactive({ review: false, channel: '稳定版', proxy: '不使用代理', port: 8080 })
-const folders = ['示例盘 / 设计素材', '示例盘 / 构建缓存', '示例盘 / 测试副本']
+const preview = reactive({ review: false, channel: tr('稳定版', 'Stable'), proxy: tr('不使用代理', 'No proxy'), port: 8080 })
+const folders = [tr('示例盘 / 设计素材', 'Sample drive / Design assets'), tr('示例盘 / 构建缓存', 'Sample drive / Build cache'), tr('示例盘 / 测试副本', 'Sample drive / Test copies')]
 const excluded = ref([])
 const available = computed(() => folders.filter(path => !excluded.value.includes(path)))
 const folder = ref('')
@@ -18,7 +19,7 @@ const port = ref(8080)
 const modal = ref(null)
 const mode = ref('')
 const help = ref(null)
-const titles = { add: '添加扫描排除项', remove: '移除扫描排除项', proxy: '代理设置' }
+const titles = { add: tr('添加扫描排除项', 'Add scan exclusion'), remove: tr('移除扫描排除项', 'Remove scan exclusion'), proxy: tr('代理设置', 'Proxy settings') }
 
 async function open(kind, item) {
   mode.value = kind
@@ -36,7 +37,7 @@ async function open(kind, item) {
 function confirm() {
   if (mode.value === 'proxy') {
     preview.proxy = proxy.value
-    if (proxy.value === '示例代理') preview.port = port.value
+    if (proxy.value === tr('示例代理', 'Sample proxy')) preview.port = port.value
   } else if (mode.value === 'add' && available.value.includes(folder.value)) {
     excluded.value.push(folder.value)
   } else if (mode.value === 'remove') {
@@ -49,51 +50,51 @@ function confirm() {
 <template>
   <div class="wb-page advanced" :class="{ compact: pref.density === 'compact' }">
     <details>
-      <summary>扫描排除项<span class="note">预览{{ excluded.length ? ` · ${excluded.length} 项` : '' }}</span></summary>
+      <summary>{{ tr('扫描排除项', 'Scan exclusions') }}<span class="note">{{ tr('预览', 'Preview') }}{{ excluded.length ? ` · ${excluded.length}${tr(' 项', '')}` : '' }}</span></summary>
       <div class="body exclusions">
-        <p>这里只演示虚拟目录，未应用于真实扫描。实际排除目录可能导致威胁漏检。</p>
+        <p>{{ tr('这里只演示虚拟目录，未应用于真实扫描。实际排除目录可能导致威胁漏检。', 'These virtual folders are for demonstration only. Real scans are unchanged. Excluding real folders can leave threats undetected.') }}</p>
         <div aria-live="polite">
-          <p v-if="!excluded.length" class="empty-list">暂无排除项</p>
+          <p v-if="!excluded.length" class="empty-list">{{ tr('暂无排除项', 'No exclusions') }}</p>
           <div v-for="path in excluded" :key="path" class="entry">
             {{ path }}
-            <button type="button" class="outline" :aria-label="`移除 ${path}`" @click="open('remove', path)">移除</button>
+            <button type="button" class="outline" :aria-label="`${tr('移除', 'Remove')} ${path}`" @click="open('remove', path)">{{ tr('移除', 'Remove') }}</button>
           </div>
         </div>
         <button type="button" class="outline" :disabled="!available.length" @click="open('add')">
-          {{ available.length ? '添加示例目录' : '已添加全部示例目录' }}
+          {{ available.length ? tr('添加示例目录', 'Add sample folder') : tr('已添加全部示例目录', 'All sample folders added') }}
         </button>
       </div>
     </details>
 
     <details open>
-      <summary>高级设置</summary>
+      <summary>{{ tr('高级设置', 'Advanced settings') }}</summary>
       <div class="body">
         <div v-for="item in checks" :key="item.key" class="check-row">
           <label>
             <input v-if="item.key === 'review'" v-model="preview.review" type="checkbox">
             <input v-else v-model="pref[item.key]" type="checkbox">
-            <span>{{ item.name }}<span v-if="item.key === 'review'" class="note">预览</span></span>
+            <span>{{ item.name }}<span v-if="item.key === 'review'" class="note">{{ tr('预览', 'Preview') }}</span></span>
           </label>
-          <button class="info" type="button" aria-haspopup="dialog" :aria-label="`${item.name}的说明`" @click="open('help', item)">i</button>
+          <button class="info" type="button" aria-haspopup="dialog" :aria-label="item.name + tr('的说明', ' help')" @click="open('help', item)">i</button>
         </div>
         <div class="fields">
-          <label class="field">外观主题
+          <label class="field">{{ tr('外观主题', 'Theme') }}
             <select v-model="pref.theme">
-              <option value="light">浅色</option><option value="dark">深色</option><option value="auto">跟随系统</option>
+              <option value="light">{{ tr('浅色', 'Light') }}</option><option value="dark">{{ tr('深色', 'Dark') }}</option><option value="auto">{{ tr('跟随系统', 'Use system settings') }}</option>
             </select>
           </label>
-          <label class="field">界面密度
+          <label class="field">{{ tr('界面密度', 'Interface density') }}
             <select v-model="pref.density">
-              <option value="normal">标准</option><option value="compact">紧凑</option>
+              <option value="normal">{{ tr('标准', 'Standard') }}</option><option value="compact">{{ tr('紧凑', 'Compact') }}</option>
             </select>
           </label>
           <div class="field">
-            <span>代理设置<span class="note">预览</span></span>
-            <button class="outline" type="button" aria-haspopup="dialog" :aria-label="`代理设置预览，当前${preview.proxy}`" @click="open('proxy')">{{ preview.proxy }}…</button>
+            <span>{{ tr('代理设置', 'Proxy settings') }}<span class="note">{{ tr('预览', 'Preview') }}</span></span>
+            <button class="outline" type="button" aria-haspopup="dialog" :aria-label="tr('代理设置预览，当前', 'Proxy settings preview, current setting: ') + preview.proxy" @click="open('proxy')">{{ preview.proxy }}…</button>
           </div>
           <label class="field">
-            <span>更新通道<span class="note">预览</span></span>
-            <select v-model="preview.channel"><option>稳定版</option><option>测试版</option><option>延迟更新版</option></select>
+            <span>{{ tr('更新通道', 'Update channel') }}<span class="note">{{ tr('预览', 'Preview') }}</span></span>
+            <select v-model="preview.channel"><option>{{ tr('稳定版', 'Stable') }}</option><option>{{ tr('测试版', 'Beta') }}</option><option>{{ tr('延迟更新版', 'Deferred') }}</option></select>
           </label>
         </div>
       </div>
@@ -104,22 +105,22 @@ function confirm() {
         <h2 id="advanced-title">{{ mode === 'help' ? help.name : titles[mode] }}</h2>
         <p v-if="mode === 'help'" id="advanced-description">{{ help.help }}</p>
         <template v-else-if="mode === 'proxy'">
-          <p id="advanced-description">仅供预览，不会连接代理或更改系统网络设置。</p>
-          <label>连接方式<select v-model="proxy"><option>不使用代理</option><option>跟随系统</option><option>示例代理</option></select></label>
-          <label v-if="proxy === '示例代理'">示例代理端口（proxy.example）
+          <p id="advanced-description">{{ tr('仅供预览，不会连接代理或更改系统网络设置。', 'Preview only. No proxy connection will be made and system network settings will not change.') }}</p>
+          <label>{{ tr('连接方式', 'Connection type') }}<select v-model="proxy"><option>{{ tr('不使用代理', 'No proxy') }}</option><option>{{ tr('跟随系统', 'Use system settings') }}</option><option>{{ tr('示例代理', 'Sample proxy') }}</option></select></label>
+          <label v-if="proxy === tr('示例代理', 'Sample proxy')">{{ tr('示例代理端口（proxy.example）', 'Sample proxy port (proxy.example)') }}
             <input v-model.number="port" type="number" min="1" max="65535" step="1" required>
           </label>
         </template>
         <template v-else>
-          <p id="advanced-description">仅更改本页的预览列表，不影响真实扫描。实际排除目录可能导致威胁漏检。</p>
-          <label v-if="mode === 'add'">选择虚拟目录
+          <p id="advanced-description">{{ tr('仅更改本页的预览列表，不影响真实扫描。实际排除目录可能导致威胁漏检。', 'Only the preview list on this page changes. Real scans are unaffected. Excluding real folders can leave threats undetected.') }}</p>
+          <label v-if="mode === 'add'">{{ tr('选择虚拟目录', 'Choose a virtual folder') }}
             <select v-model="folder" required><option v-for="path in available" :key="path">{{ path }}</option></select>
           </label>
-          <p v-else>确定移除「{{ folder }}」吗？</p>
+          <p v-else>{{ tr('确定移除「', 'Remove “') }}{{ folder }}{{ tr('」吗？', '”?') }}</p>
         </template>
         <footer>
-          <button v-if="mode !== 'help'" type="button" class="outline" @click="modal.close()">取消</button>
-          <button class="outline" type="submit">{{ ({ help: '知道了', add: '确认添加', remove: '确认移除', proxy: '确认预览' })[mode] }}</button>
+          <button v-if="mode !== 'help'" type="button" class="outline" @click="modal.close()">{{ tr('取消', 'Cancel') }}</button>
+          <button class="outline" type="submit">{{ ({ help: tr('知道了', 'Got it'), add: tr('确认添加', 'Add'), remove: tr('确认移除', 'Remove'), proxy: tr('确认预览', 'Apply preview') })[mode] }}</button>
         </footer>
       </form>
     </dialog>

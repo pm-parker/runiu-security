@@ -1,0 +1,19 @@
+[
+  {
+    "stepTitle": "安装提示 / Installation notes",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "安装后仅授权需要扫描的目录。ClamAV 和 YARA-X 在本机扫描，默认每日联网更新。文件监控在写入后触发，不会拦截打开操作。"
+      },
+      {
+        "type": "tips",
+        "helpText": "After installation, grant access only to folders you want scanned. ClamAV and YARA-X scan locally. Daily online updates are on by default. Monitoring checks files after writes and does not block access."
+      },
+      {
+        "type": "tips",
+        "helpText": "Kaspersky 与 CVAP 默认关闭，启用前请阅读数据共享说明。 / Kaspersky and CVAP are off by default. Review data sharing before enabling either service."
+      }
+    ]
+  }
+]
