@@ -61,6 +61,8 @@ function mock() {
       if (path === '/detections') { m.filters.push(url.searchParams.get('status')); return send({ items, filtered: items.length, nextCursor: null }) }
       if (path === '/scans') return send({ items: Object.values(m.scans) })
       if (path === '/activities') return send({ items: [] })   // #97 总览「最近活动」拉取（本 e2e 不覆盖活动流内容）
+      // Threats.vue onMounted 拉 CVAP 状态（露出「CVAP 复核」入口的前提）；本 e2e 不覆盖 CVAP，固定回「未配置」
+      if (path === '/cvap') return send({ hasKey: false, keyHint: '', consent: false, baseUrl: 'https://demo.virus.cverc.org.cn' })
       const id = /^\/scans\/([A-Z])$/.exec(path)?.[1]
       if (m.scans[id]) {
         if (m.blockReads) { m.reads.push(() => send(m.scans[id])); return }
@@ -119,8 +121,11 @@ async function exercise(call, origin, m) {
   await page('Page.bringToFront')
   await page('Emulation.setDeviceMetricsOverride', { width:1024, height:620, deviceScaleFactor:1, mobile:false })
   // i18n 的 auto 模式按 navigator.language 判定（非 zh* → 英文）；CI runner 是 en-US，下方中文锚点会全部失配。
-  // 固定 zh-CN：setLocaleOverride 管 navigator.language，localStorage 管 readPreference()，两条路径都锁死。
-  await page('Emulation.setLocaleOverride', { locale: 'zh-CN' })
+  // 固定 zh-CN，两条判定路径都锁死（CFT 159 实测：setLocaleOverride / --lang 都不改 navigator.language）：
+  //   setUserAgentOverride.acceptLanguage → navigator.language；Page.enable+addScriptToEvaluateOnNewDocument → localStorage → readPreference()
+  await page('Page.enable')
+  const userAgent = (await page('Runtime.evaluate', { expression: 'navigator.userAgent', returnByValue: true })).result.value
+  await page('Emulation.setUserAgentOverride', { userAgent, acceptLanguage: 'zh-CN' })
   await page('Page.addScriptToEvaluateOnNewDocument', { source: "try { localStorage.setItem('runiu-language', 'zh-CN') } catch {}" })
   const nav = await page('Page.navigate', { url: origin + '/app/runiu-security/' })
   assert.ok(!nav.errorText, nav.errorText)
