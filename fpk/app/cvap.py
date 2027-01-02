@@ -165,8 +165,23 @@ def _post(path, api_key, hash_hex, timeout=TIMEOUT):
     return data
 
 
-def _check_envelope(data):
-    """校验 {code, msg, data}。code==0 返回 data；否则抛 CvapError(kind='api')。"""
+def _contains_secret(obj, secret, depth=0):
+    """递归检查响应数据里是否有字符串包含 API Key（服务端回显请求头的异常情况）。
+    深度上限防深层嵌套炸弹；只比较 str，数字/布尔不参与。"""
+    if depth > 8:
+        return True  # 嵌套过深按可疑处理
+    if isinstance(obj, str):
+        return secret in obj
+    if isinstance(obj, dict):
+        return any(_contains_secret(v, secret, depth + 1) for k, v in obj.items())
+    if isinstance(obj, (list, tuple)):
+        return any(_contains_secret(v, secret, depth + 1) for v in obj)
+    return False
+
+
+def _check_envelope(data, api_key=None):
+    """校验 {code, msg, data}。code==0 返回 data；否则抛 CvapError(kind='api')。
+    传入 api_key 时，额外拒绝 data 中同显了密钥的响应（不透传到 UI / 日志）。"""
     code = data.get("code")
     if not isinstance(code, int):
         # 平台声明 code 为 string，实际返回 int；兼容 "0"
@@ -176,8 +191,14 @@ def _check_envelope(data):
             raise CvapError("protocol", "CVAP 响应缺少 code")
     if code != 0:
         msg = data.get("msg") or CODE_TABLE.get(code, "未知返回码")
+        # 失败信封的 msg 同样不得回显密钥：命中则只报 code，不透传 msg
+        if api_key and _contains_secret(msg, api_key):
+            raise CvapError("api", "CVAP: code=%d（响应消息已屏蔽）" % code, code=code)
         raise CvapError("api", "CVAP: code=%d %s" % (code, msg), code=code)
-    return data.get("data")
+    payload = data.get("data")
+    if api_key and _contains_secret(payload, api_key):
+        raise CvapError("protocol", "CVAP 响应疑似回显密钥，已丢弃")
+    return payload
 
 
 def _inconclusive(reason):
@@ -192,7 +213,7 @@ def reputation(api_key, hash_hex, timeout=TIMEOUT):
     """
     h, algo = _validate_hash(hash_hex)
     key = _validate_api_key(api_key)
-    data = _check_envelope(_post(PATH_REPUTATION, key, h, timeout))
+    data = _check_envelope(_post(PATH_REPUTATION, key, h, timeout), api_key=key)
     if not isinstance(data, dict) or not data:
         return _inconclusive("empty")
     trust = (data.get("trust") or "").strip().lower()
@@ -225,7 +246,7 @@ def multiscan(api_key, hash_hex, timeout=TIMEOUT):
     """
     h, _ = _validate_hash(hash_hex)
     key = _validate_api_key(api_key)
-    data = _check_envelope(_post(PATH_MULTISCAN, key, h, timeout))
+    data = _check_envelope(_post(PATH_MULTISCAN, key, h, timeout), api_key=key)
     if not isinstance(data, list):
         return {"conclusive": False, "reason": "empty", "engines": [], "detected": [],
                 "undetected": [], "positives": 0, "total": 0}

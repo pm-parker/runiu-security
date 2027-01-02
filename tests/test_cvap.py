@@ -254,6 +254,46 @@ class CvapTest(unittest.TestCase):
             self.assertTrue(r["conclusive"])
             self.assertEqual(r["trust"], trust.lower())
 
+    def test_key_echoed_in_success_payload_is_rejected(self):
+        """服务端在 data 里回显请求头（含密钥）属异常：按 protocol 错误丢弃，不透传到 UI / 日志。"""
+        for poisoned in (dict(REP["data"], file_name="x-" + KEY + ".exe"),
+                         dict(REP["data"], tags=["clean", {"note": "key=" + KEY}])):
+            rec, p = _capture({"/v1/file/report": {"code": 0, "msg": "", "data": poisoned}})
+            with p:
+                with self.assertRaises(cvap.CvapError) as cm:
+                    cvap.reputation(KEY, SHA)
+            self.assertEqual(cm.exception.kind, "protocol")
+            self.assertNotIn(KEY, str(cm.exception))
+
+    def test_key_echoed_in_multiscan_rows_is_rejected(self):
+        rows = [dict(r, malname=r["malname"] + " " + KEY) for r in MS["data"]]
+        rec, p = _capture({"/v1/file/multiscan/report": {"code": 0, "msg": "", "data": rows}})
+        with p:
+            with self.assertRaises(cvap.CvapError) as cm:
+                cvap.multiscan(KEY, SHA)
+        self.assertEqual(cm.exception.kind, "protocol")
+
+    def test_key_echoed_in_error_msg_is_masked(self):
+        """失败信封的 msg 也不得透传密钥：仍报 api 错误并保留 code，但 msg 屏蔽。"""
+        rec, p = _capture({"/v1/file/report": {"code": 401, "msg": "bad key: " + KEY, "data": None}})
+        with p:
+            with self.assertRaises(cvap.CvapError) as cm:
+                cvap.reputation(KEY, SHA)
+        self.assertEqual(cm.exception.kind, "api")
+        self.assertEqual(cm.exception.code, 401)
+        self.assertNotIn(KEY, str(cm.exception))
+        self.assertIn("已屏蔽", str(cm.exception))
+
+    def test_clean_key_not_falsely_rejected(self):
+        """正常响应不含密钥：不误伤（与 KEY 无公共子串的常规字段照常透传）。"""
+        rec, p = _capture({"/v1/file/report": REP, "/v1/file/multiscan/report": MS})
+        with p:
+            r = cvap.lookup(KEY, SHA)
+        self.assertNotIn("error", r["reputation"])
+        self.assertNotIn("error", r["multiscan"])
+        self.assertTrue(r["reputation"]["conclusive"])
+        self.assertTrue(r["multiscan"]["conclusive"])
+
     def test_multiscan_counts_and_inconclusive(self):
         rec, p = _capture({"/v1/file/multiscan/report": MS})
         with p:
