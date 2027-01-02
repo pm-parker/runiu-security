@@ -41,7 +41,7 @@ const buildDate = () => {
 <template>
   <div class="wb-page mg mg-stack">
     <header class="panel mg-row mg-brand">
-      <img src="/runiu-desktop-orange.svg" width="56" height="56" :alt="tr('双角 R', 'R logo with two horns')">
+      <img src="/runiu-desktop-orange.svg" width="56" height="56" alt="Runiu Antivirus">
       <span><strong>Runiu Antivirus</strong><small>{{ tr('版本 ', 'Version ') }}{{ store.overview?.productVersion || '—' }}{{ buildDate() }}</small></span>
     </header>
     <details class="panel" open>

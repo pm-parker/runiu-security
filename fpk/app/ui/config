@@ -1,7 +1,7 @@
 {
   ".url": {
     "runiu-security.main": {
-      "title": "儒牛安全 · Runiu Antivirus",
+      "title": "Runiu Antivirus",
       "desc": "本地扫描与写入后监控 / Local scans and post-write monitoring",
       "icon": "images/icon_{0}.png",
       "type": "iframe",
@@ -15,7 +15,7 @@
       }
     },
     "runiu-security.scan": {
-      "title": "用儒牛安全扫描 / Scan with Runiu Antivirus",
+      "title": "用 Runiu Antivirus 扫描 / Scan with Runiu Antivirus",
       "desc": "扫描所选文件 / Scan the selected file",
       "icon": "images/icon_{0}.png",
       "type": "iframe",

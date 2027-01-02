@@ -64,7 +64,7 @@ class BrandNaming(unittest.TestCase):
         about = read("ui-src/src/pages/About.vue")
         # #97 重设计：产品区改为 header.mg-brand（柑橙 R 标 + 主名 strong + 版本行），不再是 h2
         self.assertIn('<strong>Runiu Antivirus</strong>', about)
-        self.assertIn('alt="双角 R"', about, "产品区必须带 R 图标（图标承担 R）")
+        self.assertIn('alt="Runiu Antivirus"', about, "产品区必须带 R 图标（图标承担 R）；品牌名不参与 i18n，不走 tr()")
         self.assertNotIn("儒牛安全", about, "关于页不再显示中文副标题")
         self.assertNotIn("NAS 版", about, "关于页不再显示版本说明")
 
@@ -75,9 +75,10 @@ class BrandNaming(unittest.TestCase):
         self.assertNotIn("NAS 版", app)
         self.assertNotIn('class="edition"', app)
         # #97：wordmark 拆成两行小型大写，R 由 svg.brand-mark 承担；按钮 aria-label 给读屏完整名
+        # 品牌名不参与 i18n（中英读屏用户都应听到同一个产品名），断言静态属性而非 tr() 表达式
         self.assertIn('<b>RUNIU</b><small>ANTIVIRUS</small>', app, "顶栏文字应为分段式 RUNIU / ANTIVIRUS（R 由图标承担）")
         self.assertIn('class="brand-mark"', app, "R 图标 svg 必须存在")
-        self.assertIn('aria-label="Runiu Antivirus 总览"', app, "读屏完整名：Runiu Antivirus")
+        self.assertIn('aria-label="Runiu Antivirus"', app, "读屏完整名：Runiu Antivirus")
         self.assertNotIn('class="sr-only">R</span>', app, "旧版 sr-only R 已由 aria-label 取代")
         css = read("ui-src/src/glass.css")
         self.assertNotIn(".edition", css, "NAS 版微标样式应删除")

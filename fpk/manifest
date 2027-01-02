@@ -1,7 +1,7 @@
 appname               = runiu-security
 version = "4.3.0-11"
-display_name          = 儒牛安全 · Runiu Antivirus
-desc                  = 在授权目录本地扫描并监控写入后的文件。默认使用 ClamAV 和 YARA-X，可选 Kaspersky。 / Scan authorized folders locally and monitor files after writes. ClamAV and YARA-X by default; Kaspersky optional.
+display_name          = Runiu Antivirus
+desc                  = Runiu Antivirus 儒牛安全：在授权目录本地扫描并监控写入后的文件，默认使用 ClamAV 和 YARA-X，可选 Kaspersky。 / Runiu Antivirus: local scans and post-write monitoring in authorized folders. ClamAV and YARA-X by default; Kaspersky optional.
 maintainer            = pm-parker
 maintainer_url        = https://github.com/pm-parker/runiu-security
 source                = thirdparty
