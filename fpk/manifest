@@ -1,5 +1,5 @@
 appname               = runiu-security
-version = "4.3.0-11"
+version = "4.3.0"
 display_name          = Runiu Antivirus
 desc                  = Runiu Antivirus 儒牛安全：在授权目录本地扫描并监控写入后的文件，默认使用 ClamAV 和 YARA-X，可选 Kaspersky。 / Runiu Antivirus: local scans and post-write monitoring in authorized folders. ClamAV and YARA-X by default; Kaspersky optional.
 maintainer            = pm-parker
@@ -13,4 +13,4 @@ desktop_uidir         = ui
 desktop_applaunchname = runiu-security.main
 micro_app             = true
 ctl_stop              = true
-changelog             = V4.3.0-11: 可选 CVAP 哈希复核、密钥与同意设置；修复图标透明背景。 / Optional CVAP hash lookups with API key and consent settings; fixed icon transparency.
+changelog             = V4.3.0: 全新晴蓝版界面；完整中英双语界面与英文指南；可选 CVAP 哈希复核；扫描并发流水线与大文件限流；Kaspersky 按目录分批提速。 / V4.3.0: New sky-blue UI; full Chinese/English interface with English guide; optional CVAP hash lookups; concurrent scan pipeline with large-file throttling; faster Kaspersky batched scans.
